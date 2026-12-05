@@ -24,11 +24,10 @@ import sys
 import importlib.metadata as importlib_metadata
 
 licenses_path, allowlist_path, inventory_path = sys.argv[1:4]
-# Allowlist entries are either generic license-family tokens (case-insensitive
-# substrings) or package-scoped copyleft exceptions written as
-# "pkg:<package>=<license token>". A package-scoped exception only matches the
-# named package with that token; the same license text on any other package
-# still fails the copyleft guard.
+# Allowlist entries are either generic license-family tokens or package-scoped
+# copyleft exceptions written as "pkg:<package>=<license token>". A package
+# may list several exception tokens; each only matches the named package, and
+# the same license text on any other package still fails the copyleft guard.
 allowed = []
 package_exceptions = {}
 for raw in open(allowlist_path, encoding='utf-8'):
@@ -38,25 +37,47 @@ for raw in open(allowlist_path, encoding='utf-8'):
     if line.lower().startswith('pkg:'):
         package, _, token = line[4:].partition('=')
         if package.strip() and token.strip():
-            package_exceptions[package.strip().lower()] = token.strip().lower()
+            package_exceptions.setdefault(
+                package.strip().lower(), []).append(token.strip().lower())
         continue
     allowed.append(line.lower())
 
 
+def token_matches(token, lowered):
+    # Match at a word start only: "permit" must not satisfy the MIT token.
+    return re.search(r'(?<![a-z0-9])' + re.escape(token), lowered) is not None
+
+
 def is_lgpl(lowered):
-    return 'lgpl' in lowered or 'lesser general public license' in lowered
+    return (token_matches('lgpl', lowered)
+            or 'lesser general public license' in lowered)
+
+
+def is_non_lgpl_copyleft(lowered):
+    return any(token_matches(token, lowered) for token in (
+        'agpl', 'gpl', 'gnu affero general public license',
+        'gnu general public license'))
 
 
 # License prose (a License-File body or a legacy License field carrying the
 # full text) must never be substring-matched: GPLv3 body text mentions "LGPL"
 # and contains words like "permit" (which contains the MIT token), so prose
 # would slip past the copyleft guard. Long values are therefore reduced to a
-# recognizable license title; unrecognized prose becomes an empty string and
-# fails the gate (fail closed).
-LICENSE_TITLE_PATTERNS = [
-    (r'gnu affero general public license', 'GNU Affero General Public License'),
-    (r'gnu lesser general public license', 'GNU Lesser General Public License'),
-    (r'gnu general public license', 'GNU General Public License'),
+# canonical license title; unrecognized prose becomes an empty string and
+# fails the gate (fail closed). A body naming more than one copyleft family
+# is ambiguous -- LGPL texts quote the GPL, and a forged compatibility note
+# can precede the real GPL title -- so it also fails closed.
+COPYLEFT_TITLE_PATTERNS = [
+    ('agpl', r'gnu affero general public license'),
+    ('lgpl', r'gnu lesser general public license'),
+    ('gpl', r'gnu general public license'),
+]
+COPYLEFT_TITLE_LABELS = {
+    'agpl': 'GNU Affero General Public License',
+    'lgpl': 'GNU Lesser General Public License',
+    'gpl': 'GNU General Public License',
+}
+PERMISSIVE_TITLE_PATTERNS = [
     (r'the mit license|\bmit license', 'MIT License'),
     (r'\bapache license', 'Apache License 2.0'),
     (r'\bmozilla public license', 'Mozilla Public License 2.0'),
@@ -73,7 +94,15 @@ def classify_license_text(text):
     if len(collapsed) <= MAX_IDENTIFIER_LENGTH:
         return collapsed
     head = collapsed[:400].lower()
-    for pattern, label in LICENSE_TITLE_PATTERNS:
+    families = sorted({
+        family for family, pattern in COPYLEFT_TITLE_PATTERNS
+        if re.search(pattern, head)
+    })
+    if len(families) > 1:
+        return ''
+    if families:
+        return COPYLEFT_TITLE_LABELS[families[0]]
+    for pattern, label in PERMISSIVE_TITLE_PATTERNS:
         if re.search(pattern, head):
             return label
     return ''
@@ -133,8 +162,8 @@ for entry in entries:
         license_text = resolve_metadata_license(name)
     license_text = classify_license_text(license_text)
     lowered = license_text.lower()
-    # Keep the evidence line readable when the fallback returned a license file
-    # body rather than a short identifier.
+    # Keep the evidence line readable: short identifiers and canonical titles
+    # are shown as-is, trimmed only when unusually long.
     display_text = ' '.join(license_text.split())
     if len(display_text) > 80:
         display_text = display_text[:77] + '...'
@@ -142,12 +171,15 @@ for entry in entries:
     if not license_text:
         failures.append(f'{name}@{version}: missing license')
         continue
-    exception_token = package_exceptions.get(name.strip().lower(), '')
-    exception_matches = bool(exception_token and exception_token in lowered)
-    if 'gpl' in lowered and not is_lgpl(lowered) and not exception_matches:
+    exception_tokens = package_exceptions.get(name.strip().lower(), [])
+    exception_matches = any(
+        token_matches(token, lowered) for token in exception_tokens)
+    if (is_non_lgpl_copyleft(lowered) and not is_lgpl(lowered)
+            and not exception_matches):
         failures.append(f'{name}@{version}: {display_text}')
         continue
-    if not exception_matches and not any(token in lowered for token in allowed):
+    if not exception_matches and not any(
+            token_matches(token, lowered) for token in allowed):
         failures.append(f'{name}@{version}: {display_text}')
         continue
 

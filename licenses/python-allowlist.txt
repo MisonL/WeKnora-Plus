@@ -1,11 +1,14 @@
 # License families allowed in the docreader Python environment.
-# Matching is case-insensitive substring matching; GPL/AGPL are rejected unless
-# explicitly listed here (LGPL is treated separately from GPL).
+# Tokens match case-insensitively at word starts; GPL/AGPL are rejected unless
+# a package-scoped exception below names that package (LGPL is a separate
+# family from GPL). Long license bodies are reduced to canonical titles before
+# matching; a body naming both LGPL and GPL/AGPL fails closed.
 MIT
 BSD
 Apache
 ISC
 MPL
+Mozilla Public License
 PSF
 Python Software Foundation
 CC0
@@ -16,10 +19,13 @@ LGPL-2.1
 LGPL-3.0
 # LGPL long form without the "(LGPL...)" suffix; the LGPL family is allowed.
 GNU Lesser General Public License
-# Package-scoped copyleft exception: "pkg:<name>=<license token limited to that
-# package>". Only the named package may match the token; the same license text
-# on any other package still fails. ebooklib (EPUB parsing in docreader,
-# parser/epub_parser.py, with a ZIP fallback) is AGPL-3.0+; its component
-# entry, license text and corresponding-source pointer are recorded in
-# THIRD_PARTY_NOTICES.md and licenses/ebooklib-AGPL-3.0.txt.
-pkg:ebooklib=GNU Affero General Public License v3
+# Package-scoped copyleft exceptions: "pkg:<name>=<license token limited to
+# that package>". Only the named package may match a token; the same license
+# text on any other package still fails. Multiple lines may name one package.
+# ebooklib (EPUB parsing in docreader, parser/epub_parser.py, with a ZIP
+# fallback) is AGPL-3.0+; its component entry, license text and
+# corresponding-source pointer are recorded in THIRD_PARTY_NOTICES.md and
+# licenses/ebooklib-AGPL-3.0.txt. The token carries no version suffix because
+# a long AGPL license body is classified to the bare title.
+pkg:ebooklib=GNU Affero General Public License
+pkg:ebooklib=AGPL-3.0
