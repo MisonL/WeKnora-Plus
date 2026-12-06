@@ -45,14 +45,28 @@ for raw in open(allowlist_path, encoding='utf-8'):
 
 # Only the GNU family uses the "vN" shorthand in real metadata ("GPLv2",
 # "LGPLv2+", "AGPLv3"); every other token must end at a word boundary, so
-# "mitv2", "apachev2" and "mplv2" do not match. The version digits themselves
-# must also end at a boundary, so "LGPLv2foo" does not match.
-VERSION_SUFFIX_TOKENS = {'gpl', 'agpl', 'lgpl', 'lgpl-2.1', 'lgpl-3.0'}
+# "mitv2", "apachev2" and "mplv2" do not match. The GNU tail is a complete
+# version grammar: version digits, an optional dotted part, then "+",
+# "-or-later" or "-only" (each needing its own end boundary), so
+# "LGPLv2.1foo", "LGPLv2+foo" and "LGPL-3.0foo" do not match.
+GNU_FAMILY_TOKENS = {'gpl', 'agpl', 'lgpl'}
+GNU_VERSION_TOKENS = {'lgpl-2.1', 'lgpl-3.0'}
+GNU_VERSION_TAIL = (
+    r'(?=$|[^a-z0-9.+-]'
+    r'|\.(?![a-z0-9])|\+(?![a-z0-9])|-(?![a-z0-9])'
+    r'|(?:v[0-9]+(?:\.[0-9]+)*|-[0-9]+(?:\.[0-9]+)*)'
+    r'(?:\+(?=$|[^a-z0-9])'
+    r'|-(?:or-later|only)(?=$|[^a-z0-9])'
+    r'|(?=$|[^a-z0-9.+-]|\.(?![a-z0-9])))'
+    r')')
+VERSION_SUFFIX_TOKENS = GNU_FAMILY_TOKENS | GNU_VERSION_TOKENS
 
 
 def token_tail(token):
-    if token in VERSION_SUFFIX_TOKENS:
-        return r'(?=$|[^a-z0-9]|v[0-9]+(?:\+)?(?:$|[^a-z0-9]))'
+    if token in GNU_FAMILY_TOKENS:
+        return GNU_VERSION_TAIL
+    if token in GNU_VERSION_TOKENS:
+        return r'(?=$|[^a-z0-9]|-(?:or-later|only)(?=$|[^a-z0-9]))'
     return r'(?=$|[^a-z0-9])'
 
 
@@ -169,12 +183,20 @@ def classify_license_text(text):
         family for family, pattern in COPYLEFT_TITLE_PATTERNS.items()
         if re.search(pattern, lowered)
     }
-    if 'agpl' in families:
+    # Short SPDX identifiers ("GPL-3.0-only", "AGPLv3", "LGPL-2.1-or-later")
+    # in the body count as their family even when the long title never
+    # appears; otherwise a permissive head would hide them.
+    has_agpl = 'agpl' in families or token_matches('agpl', lowered)
+    has_lgpl = 'lgpl' in families or token_matches('lgpl', lowered)
+    has_gpl = 'gpl' in families or token_matches('gpl', lowered)
+    if has_agpl:
         family = 'agpl'
-    elif 'lgpl' in families and 'gpl' in families:
+    elif has_gpl and has_lgpl:
         return '', True
-    elif families:
-        family = sorted(families)[0]
+    elif has_gpl:
+        return 'GNU General Public License', False
+    elif has_lgpl:
+        return 'GNU Lesser General Public License', False
     else:
         head = lowered[:400]
         for pattern, label in PERMISSIVE_TITLE_PATTERNS:
@@ -217,15 +239,16 @@ def resolve_metadata_license(name):
         for member in dist.files or []:
             if wanted and member.name in wanted:
                 try:
-                    text = dist.locate_file(str(member)).read_text(
-                        encoding='utf-8', errors='replace')
+                    raw = dist.locate_file(str(member)).read_bytes()
                 except OSError:
                     continue
+                # The cap is on the file's bytes, before decoding.
+                if len(raw) > MAX_LICENSE_FILE_BYTES:
+                    # Too large to classify as a license body; fail closed
+                    # rather than trusting a truncated prefix.
+                    return ''
+                text = raw.decode('utf-8', errors='replace')
                 if text.strip():
-                    if len(text) > MAX_LICENSE_FILE_BYTES:
-                        # Too large to classify as a license body; fail
-                        # closed rather than trusting a truncated prefix.
-                        return ''
                     return text
     except importlib_metadata.PackageNotFoundError:
         pass
@@ -288,10 +311,11 @@ for entry in entries:
     if (not is_long and not has_expression_operators
             and not exception_matches
             and re.search(r'\s+(?:or|and|with)\s+', lowered)
-            and not re.search(r'v?\d+(?:\.\d+)*\s+or\s+later\b', lowered)):
-        # Lowercase "or later" after a version is ordinary license prose
-        # ("... v2 or later (LGPLv2+)"); any other lowercase operator text
-        # must not ride the allowlist.
+            and not (re.search(r'\bv\d+(?:\.\d+)*\s+or\s+later\b', lowered)
+                     and 'lesser general public license' in lowered)):
+        # Only the known LGPL classifier prose ("GNU Lesser General Public
+        # License v2 or later (LGPLv2+)") may keep a lowercase operator; any
+        # other lowercase operator text must not ride the allowlist.
         failures.append(f'{name}@{version}: {display_text}')
         continue
     if is_non_lgpl_copyleft(lowered) and not exception_matches:
