@@ -38,6 +38,28 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: bash scripts/validate-release.sh --tag "$TAG"
 
+      # Tag pushes do not trigger the branch-only frontend/docreader gates.
+      # Release artifacts must carry the same dependency-license verdict.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies for license check
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+      - name: Check npm dependency licenses
+        working-directory: frontend
+        run: node ../scripts/collect-npm-licenses.mjs --check
+
+      - uses: astral-sh/setup-uv@v4
+      - name: Install the pinned Python interpreter
+        run: uv python install 3.10.18
+      - name: Install Python dependencies for license check
+        run: uv sync --project docreader --locked --no-dev --python 3.10.18
+      - name: Check Python dependency licenses
+        run: bash scripts/check-python-licenses.sh
+
   # ── 1. Build frontend once, share as artifact (for Web CLI) ──
   build-frontend:
     needs: validate

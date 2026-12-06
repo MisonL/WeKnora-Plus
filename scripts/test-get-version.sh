@@ -52,4 +52,16 @@ ci_sha="89abcdef0123456789abcdef0123456789abcdef"
 ci="$(cd "${fixture}" && GITHUB_SHA="${ci_sha}" bash scripts/get_version.sh json)"
 expect_contains "${ci}" "\"commit_id\": \"${ci_sha}\"" "GITHUB_SHA fallback"
 
+# The env output is eval'd by build scripts and workflows. An override must
+# never become executable shell, and must be rejected early.
+injection='$(printf INJECTED >&2)'
+if injected="$(cd "${fixture}" && EDITION="${injection}" bash scripts/get_version.sh env 2>&1)"; then
+    echo "FAIL: malicious EDITION was accepted" >&2
+    exit 1
+fi
+if grep -Fq INJECTED <<< "${injected}"; then
+    echo "FAIL: malicious EDITION was echoed" >&2
+    exit 1
+fi
+
 echo "get_version tests passed"

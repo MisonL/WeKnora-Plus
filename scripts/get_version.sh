@@ -17,6 +17,10 @@ COMMIT_ID_EXPLICIT="${COMMIT_ID:-}"
 COMMIT_ID="unknown"
 COMMIT_SHORT="unknown"
 EDITION="${EDITION:-standard}"
+# This value is emitted by the "env" format, which consumers eval. Keep it
+# to a plain identifier instead of escaping arbitrary shell into the build.
+[[ "${EDITION}" =~ ^[A-Za-z0-9._-]+$ ]] || {
+    echo "EDITION must match [A-Za-z0-9._-]+" >&2; exit 1; }
 BUILD_TIME="unknown"
 GO_VERSION="unknown"
 
@@ -97,17 +101,19 @@ fi
 # build consumers keep working while the new fields are adopted.
 case "${1:-env}" in
     "env")
-        echo "VERSION=${RELEASE_VERSION}"
-        echo "UPSTREAM_VERSION=${UPSTREAM_VERSION}"
-        echo "UPSTREAM_COMMIT=${UPSTREAM_COMMIT}"
-        echo "RELEASE_TAG=${RELEASE_TAG}"
-        echo "RELEASE_VERSION=${RELEASE_VERSION}"
-        echo "RELEASE_SEQUENCE=${RELEASE_SEQUENCE}"
-        echo "COMMIT_ID=${COMMIT_ID}"
-        echo "COMMIT_SHORT=${COMMIT_SHORT}"
-        echo "EDITION=${EDITION}"
-        echo "BUILD_TIME=\"${BUILD_TIME}\""
-        echo "GO_VERSION=\"${GO_VERSION}\""
+        # All values are shell-quoted: a future override that slips past its
+        # own validator still cannot execute code in an eval consumer.
+        printf 'VERSION=%q\n' "${RELEASE_VERSION}"
+        printf 'UPSTREAM_VERSION=%q\n' "${UPSTREAM_VERSION}"
+        printf 'UPSTREAM_COMMIT=%q\n' "${UPSTREAM_COMMIT}"
+        printf 'RELEASE_TAG=%q\n' "${RELEASE_TAG}"
+        printf 'RELEASE_VERSION=%q\n' "${RELEASE_VERSION}"
+        printf 'RELEASE_SEQUENCE=%q\n' "${RELEASE_SEQUENCE}"
+        printf 'COMMIT_ID=%q\n' "${COMMIT_ID}"
+        printf 'COMMIT_SHORT=%q\n' "${COMMIT_SHORT}"
+        printf 'EDITION=%q\n' "${EDITION}"
+        printf 'BUILD_TIME=%q\n' "${BUILD_TIME}"
+        printf 'GO_VERSION=%q\n' "${GO_VERSION}"
         ;;
     "json")
         cat << EOF
