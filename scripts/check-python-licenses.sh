@@ -50,7 +50,7 @@ for raw in open(allowlist_path, encoding='utf-8'):
 # "-or-later" or "-only" (each needing its own end boundary), so
 # "LGPLv2.1foo", "LGPLv2+foo" and "LGPL-3.0foo" do not match.
 GNU_FAMILY_TOKENS = {'gpl', 'agpl', 'lgpl'}
-GNU_VERSION_TOKENS = {'lgpl-2.1', 'lgpl-3.0'}
+GNU_VERSION_TOKENS = {'lgpl-2.1', 'lgpl-3.0', 'agpl-3.0'}
 GNU_VERSION_TAIL = (
     r'(?=$|[^a-z0-9.+-]'
     r'|\.(?![a-z0-9])|\+(?![a-z0-9])|-(?![a-z0-9])'
@@ -66,7 +66,11 @@ def token_tail(token):
     if token in GNU_FAMILY_TOKENS:
         return GNU_VERSION_TAIL
     if token in GNU_VERSION_TOKENS:
-        return r'(?=$|[^a-z0-9]|-(?:or-later|only)(?=$|[^a-z0-9]))'
+        # Same no-fallback rule as the family tail: "LGPL-2.1+" stays valid
+        # at the end, but "LGPL-2.1+foo" and "AGPL-3.0-or-laterfoo" do not.
+        return (r'(?=$|[^a-z0-9.+-]|\.(?![a-z0-9])'
+                r'|\+(?=$|[^a-z0-9])'
+                r'|-(?:or-later|only)(?=$|[^a-z0-9]))')
     return r'(?=$|[^a-z0-9])'
 
 
