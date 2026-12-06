@@ -141,7 +141,12 @@ func (c *LongConnClient) handleEvent(ctx context.Context, eventsAPIEvent slackev
 	}
 }
 
-func (c *LongConnClient) processMessage(ctx context.Context, user, channel, text, messageTS, threadTS string, chatType im.ChatType, files []slack.File) {
+func (c *LongConnClient) processMessage(
+	ctx context.Context,
+	user, channel, text, messageTS, threadTS string,
+	chatType im.ChatType,
+	files []slack.File,
+) {
 	incoming := parseIncomingMessage(user, channel, text, messageTS, threadTS, chatType, files)
 
 	if err := c.handler(ctx, incoming); err != nil {

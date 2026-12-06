@@ -50,7 +50,11 @@ func NewWebhookAdapter(api *slack.Client, signingSecret string) *Adapter {
 	}
 }
 
-func parseIncomingMessage(user, channel, text, messageTS, threadTS string, chatType im.ChatType, files []slack.File) *im.IncomingMessage {
+func parseIncomingMessage(
+	user, channel, text, messageTS, threadTS string,
+	chatType im.ChatType,
+	files []slack.File,
+) *im.IncomingMessage {
 	content := text
 	if chatType == im.ChatTypeGroup {
 		// Slack mentions are in the format <@U12345678>
@@ -153,7 +157,9 @@ func (a *Adapter) ParseCallback(c *gin.Context) (*im.IncomingMessage, error) {
 			if threadTs == "" {
 				threadTs = ev.TimeStamp
 			}
-			return parseIncomingMessage(ev.User, ev.Channel, ev.Text, ev.TimeStamp, threadTs, im.ChatTypeGroup, files), nil
+			return parseIncomingMessage(
+				ev.User, ev.Channel, ev.Text, ev.TimeStamp, threadTs, im.ChatTypeGroup, files,
+			), nil
 		case *slackevents.MessageEvent:
 			if ev.BotID != "" || (ev.SubType != "" && ev.SubType != "file_share") {
 				return nil, nil
