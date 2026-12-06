@@ -1780,10 +1780,14 @@ func (s *Service) GetChannelByIDAndTenant(channelID string, tenantID uint64) (*I
 //
 // Single-instance mode (no Redis): uses a local sync.Map, which is sufficient
 // when only one instance receives messages.
-func (s *Service) isDuplicate(ctx context.Context, channelID, messageID string) bool {
+func (s *Service) isDuplicate(ctx context.Context, channelID, chatID, messageID string) bool {
 	// Message ids are only unique within their platform conversation (Telegram
-	// numbers them per chat), so the key carries the channel that received it.
+	// numbers them per chat), so the key carries both the channel and the
+	// chat. An empty chat id falls back to the channel-level key.
 	key := RedisKeyDedup + channelID + ":" + messageID
+	if chatID != "" {
+		key = RedisKeyDedup + channelID + ":" + chatID + ":" + messageID
+	}
 	if s.redis != nil {
 		ok, err := s.redis.SetNX(ctx, key, "1", dedupTTL).Result()
 		if err == nil {
@@ -1803,7 +1807,7 @@ func (s *Service) isDuplicate(ctx context.Context, channelID, messageID string) 
 func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, channelID string) error {
 	// Dedup: skip if this message was already processed (IM platforms may retry)
 	if msg.MessageID != "" {
-		if s.isDuplicate(ctx, channelID, msg.MessageID) {
+		if s.isDuplicate(ctx, channelID, msg.ChatID, msg.MessageID) {
 			logger.Infof(ctx, "[IM] Skipping duplicate message: %s", msg.MessageID)
 			return nil
 		}
