@@ -162,7 +162,7 @@ docker-build-docreader:
 		--build-arg UPSTREAM_VERSION_ARG="$$UPSTREAM_VERSION" \
 		--build-arg UPSTREAM_COMMIT_ARG="$$UPSTREAM_COMMIT" \
 		--build-arg COMMIT_ID_ARG="$$COMMIT_ID" \
-		-f docker/Dockerfile.docreader -t $(IMAGE_OWNER)/weknora-docreader:latest .
+		-f docker/Dockerfile.docreader -t $(IMAGE_OWNER)/weknora-docreader:$(DOCKER_TAG) .
 
 # Build frontend Docker image (multi-stage: npm runs inside the builder stage)
 docker-build-frontend:
