@@ -442,6 +442,7 @@ jobs:
           build-args: |
             ${{ format('VERSION_ARG={0}', steps.version.outputs.release_version) }}
             ${{ format('RELEASE_TAG_ARG={0}', steps.version.outputs.release_tag) }}
+            ${{ format('RELEASE_VERSION_ARG={0}', steps.version.outputs.release_version) }}
             ${{ format('UPSTREAM_VERSION_ARG={0}', steps.version.outputs.upstream_version) }}
             ${{ format('UPSTREAM_COMMIT_ARG={0}', steps.version.outputs.upstream_commit) }}
             ${{ format('COMMIT_ID_ARG={0}', steps.version.outputs.commit_id) }}

@@ -145,6 +145,7 @@ docker-build-app:
 	docker build --platform $(PLATFORM) \
 		--build-arg VERSION_ARG="$$RELEASE_VERSION" \
 		--build-arg RELEASE_TAG_ARG="$$RELEASE_TAG" \
+		--build-arg RELEASE_VERSION_ARG="$$RELEASE_VERSION" \
 		--build-arg UPSTREAM_VERSION_ARG="$$UPSTREAM_VERSION" \
 		--build-arg UPSTREAM_COMMIT_ARG="$$UPSTREAM_COMMIT" \
 		--build-arg COMMIT_ID_ARG="$$COMMIT_ID" \
