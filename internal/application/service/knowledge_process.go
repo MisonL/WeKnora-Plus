@@ -1756,8 +1756,10 @@ func sampleLongContent(content string, maxChars int) string {
 func (s *knowledgeService) ProcessSummaryGeneration(ctx context.Context, t *asynq.Task) (retErr error) {
 	var payload types.SummaryGenerationPayload
 	if err := json.Unmarshal(t.Payload(), &payload); err != nil {
+		// See ProcessDocument: an unreadable payload must reach the
+		// dead-letter table, not be silently acked.
 		logger.Errorf(ctx, "Failed to unmarshal summary generation payload: %v", err)
-		return nil // Don't retry on unmarshal error
+		return fmt.Errorf("failed to unmarshal summary generation payload: %w", err)
 	}
 	logger.Infof(ctx, "Processing summary generation for knowledge: %s", payload.KnowledgeID)
 
@@ -2149,8 +2151,10 @@ func (s *knowledgeService) ProcessSummaryGeneration(ctx context.Context, t *asyn
 func (s *knowledgeService) ProcessQuestionGeneration(ctx context.Context, t *asynq.Task) (retErr error) {
 	var payload types.QuestionGenerationPayload
 	if err := json.Unmarshal(t.Payload(), &payload); err != nil {
+		// See ProcessDocument: an unreadable payload must reach the
+		// dead-letter table, not be silently acked.
 		logger.Errorf(ctx, "Failed to unmarshal question generation payload: %v", err)
-		return nil // Don't retry on unmarshal error
+		return fmt.Errorf("failed to unmarshal question generation payload: %w", err)
 	}
 	if len(payload.ChunkIDs) > 0 || payload.ChunkID != "" {
 		return s.processQuestionGenerationForChunks(ctx, t, payload)
@@ -4357,8 +4361,12 @@ func (s *knowledgeService) markKnowledgeParseBudgetRefused(
 func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) error {
 	var payload types.DocumentProcessPayload
 	if err := json.Unmarshal(t.Payload(), &payload); err != nil {
+		// Do not ack a task we could not read: nil told asynq the work was
+		// done, so the task vanished without retry, dead-letter row or state
+		// update. A plain error exhausts the retry budget and lands in the
+		// dead-letter table like the FAQ import path.
 		logger.Errorf(ctx, "failed to unmarshal document process task payload: %v", err)
-		return nil
+		return fmt.Errorf("failed to unmarshal document process task payload: %w", err)
 	}
 
 	// 获取任务重试信息，用于判断是否是最后一次重试。Lite 模式的执行器不提供
