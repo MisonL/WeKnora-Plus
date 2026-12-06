@@ -230,7 +230,13 @@ for entry in entries:
     license_text = (entry.get('License') or '').strip()
     if not license_text or license_text.upper() == 'UNKNOWN':
         license_text = resolve_metadata_license(name)
-    is_long = len(' '.join(license_text.split())) > MAX_IDENTIFIER_LENGTH
+    raw_text = ' '.join(license_text.split())
+    is_long = len(raw_text) > MAX_IDENTIFIER_LENGTH
+    # SPDX operators are uppercase by convention ("MIT OR GPL-3.0-only").
+    # Lowercase "or later" appears in ordinary license prose ("... v2 or
+    # later (LGPLv2+)") and stays on the prose path.
+    has_expression_operators = re.search(
+        r'\b(?:OR|AND|WITH)\b', raw_text) is not None
     license_text, anchored = classify_license_text(license_text)
     lowered = license_text.lower()
     # Keep the evidence line readable: short identifiers and canonical titles
@@ -253,7 +259,7 @@ for entry in entries:
         # in other text does not qualify.
         exception_matches = any(
             lowered.startswith(token) for token in exception_tokens)
-    if not is_long:
+    if not is_long and has_expression_operators:
         verdict = evaluate_license_expression(lowered, exception_tokens)
         if verdict is not None:
             if verdict:
@@ -261,13 +267,10 @@ for entry in entries:
             else:
                 failures.append(f'{name}@{version}: {display_text}')
             continue
-        # A value that uses expression operators but does not parse as one is
-        # malformed; it must not fall back to the loose prose matching. An
-        # exception match is exempt: the real EbookLib classifier value
-        # ("GNU Affero General Public License v3 or later (AGPLv3+)") uses
-        # prose, not an SPDX expression.
-        if (re.search(r'\s+(or|and|with)\s+', lowered)
-                and not exception_matches):
+        # Uppercase operators that do not parse as an expression are
+        # malformed; they must not fall back to the loose prose matching. An
+        # exception match is exempt.
+        if not exception_matches:
             failures.append(f'{name}@{version}: {display_text}')
             continue
     if is_non_lgpl_copyleft(lowered) and not exception_matches:
