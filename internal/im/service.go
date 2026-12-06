@@ -1803,8 +1803,20 @@ func (s *Service) isDuplicate(ctx context.Context, channelID, chatID, messageID 
 	return loaded
 }
 
+// withIMMessageFields stamps the identifiers of one inbound IM message onto
+// ctx so every log line derived from it names the channel, sender and
+// message. Without it a bot that silently stopped replying left nothing
+// searchable behind.
+func withIMMessageFields(ctx context.Context, channelID string, msg *IncomingMessage) context.Context {
+	ctx = logger.WithField(ctx, "im_channel", channelID)
+	ctx = logger.WithField(ctx, "im_user", msg.UserID)
+	return logger.WithField(ctx, "im_msg", msg.MessageID)
+}
+
 // HandleMessage processes an incoming IM message end-to-end using channel config.
 func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, channelID string) error {
+	ctx = withIMMessageFields(ctx, channelID, msg)
+
 	// Dedup: skip if this message was already processed (IM platforms may retry)
 	if msg.MessageID != "" {
 		if s.isDuplicate(ctx, channelID, msg.ChatID, msg.MessageID) {
