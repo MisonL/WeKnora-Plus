@@ -77,7 +77,7 @@ check_migrations() {
 }
 
 check_images() {
-    local tag="$1" commit="$2" required="${3:-optional}" label_version label_revision
+    local tag="$1" commit="$2" required="${3:-optional}" label_version label_revision label_release
     local image
     local set_count=0
     if [ -n "${APP_IMAGE:-}" ]; then set_count=$((set_count + 1)); fi
@@ -100,8 +100,10 @@ check_images() {
         docker image inspect "${image}" >/dev/null 2>&1 || die "image ${image} does not exist locally"
         label_version="$(docker image inspect "${image}" --format '{{index .Config.Labels "org.opencontainers.image.version"}}' 2>/dev/null || true)"
         label_revision="$(docker image inspect "${image}" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null || true)"
+        label_release="$(docker image inspect "${image}" --format '{{index .Config.Labels "io.weknora.release.version"}}' 2>/dev/null || true)"
         [ "${label_version}" = "${tag}" ] || die "${image} version label is '${label_version}', want ${tag}"
         [ "${label_revision}" = "${commit}" ] || die "${image} revision label is '${label_revision}', want ${commit}"
+        [ "${label_release}" = "${tag#weknora-plus-v}" ] || die "${image} release.version label is '${label_release}', want ${tag#weknora-plus-v}"
     done
 }
 
