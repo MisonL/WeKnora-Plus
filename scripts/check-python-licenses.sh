@@ -48,11 +48,6 @@ def token_matches(token, lowered):
     return re.search(r'(?<![a-z0-9])' + re.escape(token), lowered) is not None
 
 
-def is_lgpl(lowered):
-    return (token_matches('lgpl', lowered)
-            or 'lesser general public license' in lowered)
-
-
 def is_non_lgpl_copyleft(lowered):
     return any(token_matches(token, lowered) for token in (
         'agpl', 'gpl', 'gnu affero general public license',
@@ -64,9 +59,12 @@ def is_non_lgpl_copyleft(lowered):
 # and contains words like "permit" (which contains the MIT token), so prose
 # would slip past the copyleft guard. Long values are therefore reduced to a
 # canonical license title; unrecognized prose becomes an empty string and
-# fails the gate (fail closed). A body naming more than one copyleft family
-# is ambiguous -- LGPL texts quote the GPL, and a forged compatibility note
-# can precede the real GPL title -- so it also fails closed.
+# fails the gate (fail closed). The whole body is scanned for copyleft titles,
+# not just the head: a permissive title up front must not hide GPL text later.
+# A real AGPL body quotes "GNU General Public License" (section 13), so an
+# AGPL title wins over GPL references; LGPL and GPL titles together in one
+# body are ambiguous (LGPL texts quote the GPL, and a forged compatibility
+# note can precede the real GPL title) and fail closed.
 COPYLEFT_TITLE_PATTERNS = [
     ('agpl', r'gnu affero general public license'),
     ('lgpl', r'gnu lesser general public license'),
@@ -93,15 +91,18 @@ def classify_license_text(text):
     collapsed = ' '.join(text.split())
     if len(collapsed) <= MAX_IDENTIFIER_LENGTH:
         return collapsed
-    head = collapsed[:400].lower()
-    families = sorted({
+    lowered = collapsed.lower()
+    families = {
         family for family, pattern in COPYLEFT_TITLE_PATTERNS
-        if re.search(pattern, head)
-    })
-    if len(families) > 1:
+        if re.search(pattern, lowered)
+    }
+    if 'agpl' in families:
+        return COPYLEFT_TITLE_LABELS['agpl']
+    if 'lgpl' in families and 'gpl' in families:
         return ''
     if families:
-        return COPYLEFT_TITLE_LABELS[families[0]]
+        return COPYLEFT_TITLE_LABELS[sorted(families)[0]]
+    head = lowered[:400]
     for pattern, label in PERMISSIVE_TITLE_PATTERNS:
         if re.search(pattern, head):
             return label
@@ -174,8 +175,7 @@ for entry in entries:
     exception_tokens = package_exceptions.get(name.strip().lower(), [])
     exception_matches = any(
         token_matches(token, lowered) for token in exception_tokens)
-    if (is_non_lgpl_copyleft(lowered) and not is_lgpl(lowered)
-            and not exception_matches):
+    if is_non_lgpl_copyleft(lowered) and not exception_matches:
         failures.append(f'{name}@{version}: {display_text}')
         continue
     if not exception_matches and not any(

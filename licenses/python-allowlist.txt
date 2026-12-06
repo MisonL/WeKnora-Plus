@@ -2,7 +2,9 @@
 # Tokens match case-insensitively at word starts; GPL/AGPL are rejected unless
 # a package-scoped exception below names that package (LGPL is a separate
 # family from GPL). Long license bodies are reduced to canonical titles before
-# matching; a body naming both LGPL and GPL/AGPL fails closed.
+# matching; the whole body is scanned, an AGPL title wins over the GPL
+# references inside AGPL text, and an LGPL title together with a GPL title
+# fails closed.
 MIT
 BSD
 Apache
