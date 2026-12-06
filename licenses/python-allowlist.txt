@@ -24,8 +24,10 @@ GNU Lesser General Public License
 # Package-scoped copyleft exceptions: "pkg:<name>=<license token limited to
 # that package>". Only the named package may match a token; the same license
 # text on any other package still fails. Multiple lines may name one package.
-# ebooklib (EPUB parsing in docreader, parser/epub_parser.py, with a ZIP
-# fallback) is AGPL-3.0+; its component entry, license text and
+# For a long license body the token only applies when the canonical title
+# opens the body (a title embedded in unrelated prose does not inherit the
+# exception). ebooklib (EPUB parsing in docreader, parser/epub_parser.py, with
+# a ZIP fallback) is AGPL-3.0+; its component entry, license text and
 # corresponding-source pointer are recorded in THIRD_PARTY_NOTICES.md and
 # licenses/ebooklib-AGPL-3.0.txt. The token carries no version suffix because
 # a long AGPL license body is classified to the bare title.

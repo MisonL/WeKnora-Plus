@@ -44,14 +44,55 @@ for raw in open(allowlist_path, encoding='utf-8'):
 
 
 def token_matches(token, lowered):
-    # Match at a word start only: "permit" must not satisfy the MIT token.
-    return re.search(r'(?<![a-z0-9])' + re.escape(token), lowered) is not None
+    # Match whole tokens only: "permit" must not satisfy MIT, and
+    # "mitochondria"/"mitfoo" must not either. A version shorthand such as
+    # "LGPLv2+" is still accepted ("v" followed by a digit).
+    pattern = (r'(?<![a-z0-9])' + re.escape(token)
+               + r'(?=$|[^a-z0-9]|v[0-9])')
+    return re.search(pattern, lowered) is not None
 
 
 def is_non_lgpl_copyleft(lowered):
     return any(token_matches(token, lowered) for token in (
         'agpl', 'gpl', 'gnu affero general public license',
         'gnu general public license'))
+
+
+SPDX_BRANCH_PATTERN = re.compile(r'[a-z0-9][a-z0-9.+-]*$')
+
+
+def evaluate_license_expression(lowered, exception_tokens):
+    """Evaluate short SPDX-style OR/AND expressions.
+
+    Returns True/False when the value parses as an expression, None when it
+    is ordinary text. AND requires every branch to be allowed; OR requires
+    one allowed branch (the same policy as the npm collector, and the reason
+    tld@0.13.1 "MPL-1.1 OR GPL-2.0-only OR LGPL-2.1-or-later" is allowed).
+    """
+    def branch_allowed(branch):
+        branch = branch.strip()
+        if not SPDX_BRANCH_PATTERN.fullmatch(branch):
+            return None
+        return any(token_matches(token, branch)
+                   for token in allowed + exception_tokens)
+
+    or_parts = re.split(r'\s+or\s+', lowered)
+    if len(or_parts) > 1:
+        results = []
+        for part in or_parts:
+            branches = [branch_allowed(branch)
+                        for branch in re.split(r'\s+and\s+', part)]
+            if any(result is None for result in branches):
+                return None
+            results.append(all(branches))
+        return any(results)
+    and_parts = re.split(r'\s+and\s+', lowered)
+    if len(and_parts) > 1:
+        branches = [branch_allowed(branch) for branch in and_parts]
+        if any(result is None for result in branches):
+            return None
+        return all(branches)
+    return None
 
 
 # License prose (a License-File body or a legacy License field carrying the
@@ -65,11 +106,11 @@ def is_non_lgpl_copyleft(lowered):
 # AGPL title wins over GPL references; LGPL and GPL titles together in one
 # body are ambiguous (LGPL texts quote the GPL, and a forged compatibility
 # note can precede the real GPL title) and fail closed.
-COPYLEFT_TITLE_PATTERNS = [
-    ('agpl', r'gnu affero general public license'),
-    ('lgpl', r'gnu lesser general public license'),
-    ('gpl', r'gnu general public license'),
-]
+COPYLEFT_TITLE_PATTERNS = {
+    'agpl': r'gnu affero general public license',
+    'lgpl': r'gnu lesser general public license',
+    'gpl': r'gnu general public license',
+}
 COPYLEFT_TITLE_LABELS = {
     'agpl': 'GNU Affero General Public License',
     'lgpl': 'GNU Lesser General Public License',
@@ -83,30 +124,48 @@ PERMISSIVE_TITLE_PATTERNS = [
     (r'\bbsd[ -]', 'BSD License'),
 ]
 MAX_IDENTIFIER_LENGTH = 200
+# A package-scoped exception may only rescue a long license body when the
+# canonical title opens the body; a title embedded in unrelated prose must
+# not inherit the exception.
+ANCHOR_WINDOW = 120
 
 
 def classify_license_text(text):
+    """Reduce a license value to (canonical text, anchored).
+
+    anchored is True for short identifiers and whenever the copyleft title
+    that determined the classification opens the body.
+    """
     if not text:
-        return ''
+        return '', True
     collapsed = ' '.join(text.split())
     if len(collapsed) <= MAX_IDENTIFIER_LENGTH:
-        return collapsed
+        return collapsed, True
     lowered = collapsed.lower()
+    # A real MPL-2.0 body opens with its title and quotes the GNU licenses in
+    # section 1.12 ("Secondary License" definition); that is not an AGPL
+    # body. The title must open the body to qualify.
+    if re.search(r'\bmozilla public license', lowered[:ANCHOR_WINDOW]):
+        return 'Mozilla Public License 2.0', True
     families = {
-        family for family, pattern in COPYLEFT_TITLE_PATTERNS
+        family for family, pattern in COPYLEFT_TITLE_PATTERNS.items()
         if re.search(pattern, lowered)
     }
     if 'agpl' in families:
-        return COPYLEFT_TITLE_LABELS['agpl']
-    if 'lgpl' in families and 'gpl' in families:
-        return ''
-    if families:
-        return COPYLEFT_TITLE_LABELS[sorted(families)[0]]
-    head = lowered[:400]
-    for pattern, label in PERMISSIVE_TITLE_PATTERNS:
-        if re.search(pattern, head):
-            return label
-    return ''
+        family = 'agpl'
+    elif 'lgpl' in families and 'gpl' in families:
+        return '', True
+    elif families:
+        family = sorted(families)[0]
+    else:
+        head = lowered[:400]
+        for pattern, label in PERMISSIVE_TITLE_PATTERNS:
+            if re.search(pattern, head):
+                return label, True
+        return '', True
+    anchored = re.search(
+        COPYLEFT_TITLE_PATTERNS[family], lowered[:ANCHOR_WINDOW]) is not None
+    return COPYLEFT_TITLE_LABELS[family], anchored
 
 
 def resolve_metadata_license(name):
@@ -161,7 +220,8 @@ for entry in entries:
     license_text = (entry.get('License') or '').strip()
     if not license_text or license_text.upper() == 'UNKNOWN':
         license_text = resolve_metadata_license(name)
-    license_text = classify_license_text(license_text)
+    is_long = len(' '.join(license_text.split())) > MAX_IDENTIFIER_LENGTH
+    license_text, anchored = classify_license_text(license_text)
     lowered = license_text.lower()
     # Keep the evidence line readable: short identifiers and canonical titles
     # are shown as-is, trimmed only when unusually long.
@@ -173,8 +233,17 @@ for entry in entries:
         failures.append(f'{name}@{version}: missing license')
         continue
     exception_tokens = package_exceptions.get(name.strip().lower(), [])
-    exception_matches = any(
-        token_matches(token, lowered) for token in exception_tokens)
+    exception_matches = (
+        any(token_matches(token, lowered) for token in exception_tokens)
+        and (anchored or not is_long))
+    if not is_long:
+        verdict = evaluate_license_expression(lowered, exception_tokens)
+        if verdict is not None:
+            if verdict:
+                inventory.append(f'{name}@{version}\t{display_text}')
+            else:
+                failures.append(f'{name}@{version}: {display_text}')
+            continue
     if is_non_lgpl_copyleft(lowered) and not exception_matches:
         failures.append(f'{name}@{version}: {display_text}')
         continue
