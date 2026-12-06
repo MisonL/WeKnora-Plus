@@ -189,6 +189,13 @@ def classify_license_text(text):
     has_agpl = 'agpl' in families or token_matches('agpl', lowered)
     has_lgpl = 'lgpl' in families or token_matches('lgpl', lowered)
     has_gpl = 'gpl' in families or token_matches('gpl', lowered)
+    # An MPL title opening a body that also carries GNU family text (the
+    # real MPL-2.0 body does this in section 1.12, and so can a forged one)
+    # is ambiguous without a verifiable structure; fail closed for all three
+    # families rather than fall through to the LGPL family.
+    if ((has_agpl or has_gpl or has_lgpl)
+            and re.search(r'\bmozilla public license', lowered[:ANCHOR_WINDOW])):
+        return '', True
     if has_agpl:
         family = 'agpl'
     elif has_gpl and has_lgpl:
