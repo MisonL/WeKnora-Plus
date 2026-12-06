@@ -79,18 +79,24 @@ check_migrations() {
 check_images() {
     local tag="$1" commit="$2" required="${3:-optional}" label_version label_revision
     local image
+    local set_count=0
+    if [ -n "${APP_IMAGE:-}" ]; then set_count=$((set_count + 1)); fi
+    if [ -n "${UI_IMAGE:-}" ]; then set_count=$((set_count + 1)); fi
+    if [ -n "${DOCREADER_IMAGE:-}" ]; then set_count=$((set_count + 1)); fi
     if [ "${required}" = "required" ]; then
-        [ -n "${APP_IMAGE:-}" ] || die "APP_IMAGE is required for image checks"
-        [ -n "${UI_IMAGE:-}" ] || die "UI_IMAGE is required for image checks"
-        [ -n "${DOCREADER_IMAGE:-}" ] || die "DOCREADER_IMAGE is required for image checks"
+        [ "${set_count}" -eq 3 ] || die "image checks need APP_IMAGE, UI_IMAGE and DOCREADER_IMAGE (got ${set_count})"
     fi
-    # --tag validates release identity before images exist; only --images must
-    # have all three. When a tag build does pass image vars, still verify them.
-    if [ -z "${APP_IMAGE:-}${UI_IMAGE:-}${DOCREADER_IMAGE:-}" ]; then
+    # --tag validates release identity before images exist. Accept all three
+    # image vars set together or none; a partial set is ambiguous and must
+    # not silently skip the missing images.
+    if [ "${set_count}" -eq 0 ]; then
         return 0
     fi
+    if [ "${set_count}" -ne 3 ]; then
+        die "tag-mode image checks need all three image vars or none (got ${set_count})"
+    fi
     command -v docker >/dev/null 2>&1 || die "docker is required for image checks"
-    for image in ${APP_IMAGE:-} ${UI_IMAGE:-} ${DOCREADER_IMAGE:-}; do
+    for image in "${APP_IMAGE}" "${UI_IMAGE}" "${DOCREADER_IMAGE}"; do
         docker image inspect "${image}" >/dev/null 2>&1 || die "image ${image} does not exist locally"
         label_version="$(docker image inspect "${image}" --format '{{index .Config.Labels "org.opencontainers.image.version"}}' 2>/dev/null || true)"
         label_revision="$(docker image inspect "${image}" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null || true)"
