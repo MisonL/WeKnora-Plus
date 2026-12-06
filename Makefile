@@ -175,7 +175,7 @@ docker-build-frontend:
 		--build-arg UPSTREAM_VERSION_ARG="$$UPSTREAM_VERSION" \
 		--build-arg UPSTREAM_COMMIT_ARG="$$UPSTREAM_COMMIT" \
 		--build-arg COMMIT_ID_ARG="$$COMMIT_ID" \
-		-f frontend/Dockerfile -t $(IMAGE_OWNER)/weknora-ui:latest frontend/
+		-f frontend/Dockerfile -t $(IMAGE_OWNER)/weknora-ui:$(DOCKER_TAG) frontend/
 
 # Build all Docker images
 docker-build-all: docker-build-app docker-build-docreader docker-build-frontend

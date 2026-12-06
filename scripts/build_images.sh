@@ -18,6 +18,11 @@ export DOCKER_BUILDKIT=1
 # 镜像命名空间；fork 构建请设成你自己推送镜像的 namespace（默认沿用上游 wechatopenai）。
 IMAGE_OWNER="${WEKNORA_OWNER:-wechatopenai}"
 
+# 镜像 tag。默认 latest；部署环境（如 Nora staging overlay 钉具体 tag 且
+# pull_policy: never）必须传 commit 级 tag 并在部署后核对 /system/info.commit_id，
+# 否则重建只会更新 latest，overlay 会静默继续运行旧镜像。
+IMAGE_TAG="${IMAGE_TAG:-latest}"
+
 # 版本信息
 VERSION="1.0.0"
 SCRIPT_NAME=$(basename "$0")
@@ -132,7 +137,7 @@ build_app_image() {
         --build-arg BUILD_TIME_ARG="$BUILD_TIME" \
         --build-arg WITH_ANYDOC=${WITH_ANYDOC:-1} \
         -f docker/Dockerfile.app \
-        -t "${IMAGE_OWNER}/weknora-app:latest" \
+        -t "${IMAGE_OWNER}/weknora-app:${IMAGE_TAG}" \
         .
     
     if [ $? -eq 0 ]; then
@@ -166,7 +171,7 @@ build_docreader_image() {
         --build-arg UPSTREAM_COMMIT_ARG="$UPSTREAM_COMMIT" \
         --build-arg COMMIT_ID_ARG="$COMMIT_ID" \
         -f docker/Dockerfile.docreader \
-        -t "${IMAGE_OWNER}/weknora-docreader:latest" \
+        -t "${IMAGE_OWNER}/weknora-docreader:${IMAGE_TAG}" \
         .
     
     if [ $? -eq 0 ]; then
@@ -200,7 +205,7 @@ build_frontend_image() {
         --build-arg NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}" \
         ${NODE_MAX_OLD_SPACE_SIZE:+--build-arg NODE_MAX_OLD_SPACE_SIZE="$NODE_MAX_OLD_SPACE_SIZE"} \
         -f frontend/Dockerfile \
-        -t "${IMAGE_OWNER}/weknora-ui:latest" \
+        -t "${IMAGE_OWNER}/weknora-ui:${IMAGE_TAG}" \
         frontend/
     
     if [ $? -eq 0 ]; then

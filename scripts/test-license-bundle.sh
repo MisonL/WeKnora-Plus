@@ -79,4 +79,14 @@ printf 'github.com/go-sql-driver/mysql v0.0.0\n' > "${fixture}/go.mod"
 if bash "${fixture}/scripts/check-license-bundle.sh" > "${fixture}/version.log" 2>&1; then
     echo 'Notice validation accepted a stale module version' >&2; exit 1
 fi
+
+# THIRD_PARTY_NOTICES.md names ebooklib-AGPL-3.0.txt as the AGPL text shipped
+# for EbookLib; the static gate must not pass when that file is missing.
+# Restore go.mod first so the check reaches the required-file list instead of
+# exiting early on the stale version planted above.
+printf 'github.com/go-sql-driver/mysql v1.10.0\ngithub.com/shoenig/go-m1cpu v0.1.6\n' > "${fixture}/go.mod"
+rm "${fixture}/licenses/ebooklib-AGPL-3.0.txt"
+if bash "${fixture}/scripts/check-license-bundle.sh" > "${fixture}/ebooklib.log" 2>&1; then
+    echo 'Bundle validation accepted a missing EbookLib license text' >&2; exit 1
+fi
 echo 'License bundle packaging tests passed'

@@ -49,6 +49,6 @@ fi
 
 for file in LICENSE NOTICE THIRD_PARTY_NOTICES.md licenses/OpenCC-Apache-2.0.txt \
     licenses/go-sql-driver-mysql-MPL-2.0.txt licenses/go-m1cpu-MPL-2.0.txt \
-    licenses/Wails-MIT.txt; do
+    licenses/Wails-MIT.txt licenses/ebooklib-AGPL-3.0.txt; do
     test -s "${file}"
 done
