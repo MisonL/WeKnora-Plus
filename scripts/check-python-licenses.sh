@@ -45,19 +45,27 @@ for raw in open(allowlist_path, encoding='utf-8'):
 
 # Only the GNU family uses the "vN" shorthand in real metadata ("GPLv2",
 # "LGPLv2+", "AGPLv3"); every other token must end at a word boundary, so
-# "mitv2", "apachev2" and "mplv2" do not match.
+# "mitv2", "apachev2" and "mplv2" do not match. The version digits themselves
+# must also end at a boundary, so "LGPLv2foo" does not match.
 VERSION_SUFFIX_TOKENS = {'gpl', 'agpl', 'lgpl', 'lgpl-2.1', 'lgpl-3.0'}
+
+
+def token_tail(token):
+    if token in VERSION_SUFFIX_TOKENS:
+        return r'(?=$|[^a-z0-9]|v[0-9]+(?:\+)?(?:$|[^a-z0-9]))'
+    return r'(?=$|[^a-z0-9])'
 
 
 def token_matches(token, lowered):
     # Match whole tokens only: "permit" must not satisfy MIT, and
     # "mitochondria"/"mitfoo" must not either.
-    if token in VERSION_SUFFIX_TOKENS:
-        tail = r'(?=$|[^a-z0-9]|v[0-9])'
-    else:
-        tail = r'(?=$|[^a-z0-9])'
-    pattern = r'(?<![a-z0-9])' + re.escape(token) + tail
+    pattern = r'(?<![a-z0-9])' + re.escape(token) + token_tail(token)
     return re.search(pattern, lowered) is not None
+
+
+def token_opens_value(token, lowered):
+    pattern = '^' + re.escape(token) + token_tail(token)
+    return re.match(pattern, lowered) is not None
 
 
 def is_non_lgpl_copyleft(lowered):
@@ -113,7 +121,10 @@ def evaluate_license_expression(lowered, exception_tokens):
 # A real AGPL body quotes "GNU General Public License" (section 13), so an
 # AGPL title wins over GPL references; LGPL and GPL titles together in one
 # body are ambiguous (LGPL texts quote the GPL, and a forged compatibility
-# note can precede the real GPL title) and fail closed.
+# note can precede the real GPL title) and fail closed. A long MPL body
+# quotes all three GNU titles in section 1.12 and therefore also fails
+# closed; a real MPL dependency that only ships its license as a long body
+# needs a package-scoped exception.
 COPYLEFT_TITLE_PATTERNS = {
     'agpl': r'gnu affero general public license',
     'lgpl': r'gnu lesser general public license',
@@ -136,6 +147,10 @@ MAX_IDENTIFIER_LENGTH = 200
 # canonical title opens the body; a title embedded in unrelated prose must
 # not inherit the exception.
 ANCHOR_WINDOW = 120
+# License-File bodies are read whole so a copyleft title near the end is not
+# hidden by truncation; anything larger than this cannot be classified
+# safely and fails closed.
+MAX_LICENSE_FILE_BYTES = 65536
 
 
 def classify_license_text(text):
@@ -150,13 +165,6 @@ def classify_license_text(text):
     if len(collapsed) <= MAX_IDENTIFIER_LENGTH:
         return collapsed, True
     lowered = collapsed.lower()
-    # A real MPL-2.0 body opens with its title and defines "Secondary
-    # License" in section 1.12, quoting the GNU licenses there. That is not
-    # an AGPL/GPL body; both structural markers must be present so a bare MPL
-    # title followed by unrelated copyleft text does not qualify.
-    if (re.search(r'\bmozilla public license', lowered[:ANCHOR_WINDOW])
-            and 'secondary license' in lowered):
-        return 'Mozilla Public License 2.0', True
     families = {
         family for family, pattern in COPYLEFT_TITLE_PATTERNS.items()
         if re.search(pattern, lowered)
@@ -173,8 +181,8 @@ def classify_license_text(text):
             if re.search(pattern, head):
                 return label, True
         return '', True
-    anchored = re.search(
-        COPYLEFT_TITLE_PATTERNS[family], lowered[:ANCHOR_WINDOW]) is not None
+    anchored = token_matches(
+        COPYLEFT_TITLE_PATTERNS[family], lowered[:ANCHOR_WINDOW])
     return COPYLEFT_TITLE_LABELS[family], anchored
 
 
@@ -214,7 +222,11 @@ def resolve_metadata_license(name):
                 except OSError:
                     continue
                 if text.strip():
-                    return text[:4096]
+                    if len(text) > MAX_LICENSE_FILE_BYTES:
+                        # Too large to classify as a license body; fail
+                        # closed rather than trusting a truncated prefix.
+                        return ''
+                    return text
     except importlib_metadata.PackageNotFoundError:
         pass
     return ''
@@ -255,10 +267,10 @@ for entry in entries:
         exception_matches = anchored and any(
             token_matches(token, lowered) for token in exception_tokens)
     else:
-        # A short value must open with the exception token; a title embedded
-        # in other text does not qualify.
+        # A short value must open with the exception token, at a real token
+        # boundary ("GNU Affero General Public LicenseFoo" does not qualify).
         exception_matches = any(
-            lowered.startswith(token) for token in exception_tokens)
+            token_opens_value(token, lowered) for token in exception_tokens)
     if not is_long and has_expression_operators:
         verdict = evaluate_license_expression(lowered, exception_tokens)
         if verdict is not None:
@@ -273,6 +285,15 @@ for entry in entries:
         if not exception_matches:
             failures.append(f'{name}@{version}: {display_text}')
             continue
+    if (not is_long and not has_expression_operators
+            and not exception_matches
+            and re.search(r'\s+(?:or|and|with)\s+', lowered)
+            and not re.search(r'v?\d+(?:\.\d+)*\s+or\s+later\b', lowered)):
+        # Lowercase "or later" after a version is ordinary license prose
+        # ("... v2 or later (LGPLv2+)"); any other lowercase operator text
+        # must not ride the allowlist.
+        failures.append(f'{name}@{version}: {display_text}')
+        continue
     if is_non_lgpl_copyleft(lowered) and not exception_matches:
         failures.append(f'{name}@{version}: {display_text}')
         continue
