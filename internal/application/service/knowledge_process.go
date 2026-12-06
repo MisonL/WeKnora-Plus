@@ -3313,6 +3313,7 @@ func (s *knowledgeService) reparseKnowledge(
 	processOverrides *types.KnowledgeProcessOverrides,
 	tasksDequeued bool,
 ) (*types.Knowledge, error) {
+	requestID, _ := types.RequestIDFromContext(ctx)
 	logger.Info(ctx, "Start re-parsing knowledge")
 
 	existing, kb, err := loadKnowledgeWrite(ctx, s.repo, s.kbService, knowledgeID)
@@ -3481,6 +3482,7 @@ func (s *knowledgeService) reparseKnowledge(
 
 		lang := types.LanguageFromContextOrDefault(ctx)
 		taskPayload := types.DocumentProcessPayload{
+			RequestId:                requestID,
 			TenantID:                 tenantID,
 			KnowledgeID:              existing.ID,
 			KnowledgeBaseID:          existing.KnowledgeBaseID,
@@ -3536,6 +3538,7 @@ func (s *knowledgeService) reparseKnowledge(
 
 		lang := types.LanguageFromContextOrDefault(ctx)
 		taskPayload := types.DocumentProcessPayload{
+			RequestId:                requestID,
 			TenantID:                 tenantID,
 			KnowledgeID:              existing.ID,
 			KnowledgeBaseID:          existing.KnowledgeBaseID,
@@ -3590,6 +3593,7 @@ func (s *knowledgeService) reparseKnowledge(
 
 		lang := types.LanguageFromContextOrDefault(ctx)
 		taskPayload := types.DocumentProcessPayload{
+			RequestId:                requestID,
 			TenantID:                 tenantID,
 			KnowledgeID:              existing.ID,
 			KnowledgeBaseID:          existing.KnowledgeBaseID,
@@ -4175,10 +4179,18 @@ func (s *knowledgeService) settleKnowledgeBaseReadFailure(
 // ProcessManualUpdate handles Asynq manual knowledge update tasks.
 // It performs cleanup of old indexes/chunks (when NeedCleanup is true) and re-indexes the content.
 func (s *knowledgeService) ProcessManualUpdate(ctx context.Context, t *asynq.Task) error {
+	// Stamp the Asynq task ID before anything else so even the unmarshal
+	// failure below is attributable to a task.
+	taskID, _ := asynq.GetTaskID(ctx)
+	ctx = logger.WithField(ctx, "asynq_task", taskID)
 	var payload types.ManualProcessPayload
 	if err := json.Unmarshal(t.Payload(), &payload); err != nil {
+		// Do not ack a task we could not read: nil tells asynq the work was
+		// done, so the task vanishes without retry, dead-letter row or state
+		// update. A plain error exhausts the retry budget and lands in the
+		// dead-letter table like the document process path.
 		logger.Errorf(ctx, "failed to unmarshal manual process task payload: %v", err)
-		return nil
+		return fmt.Errorf("failed to unmarshal manual process task payload: %w", err)
 	}
 
 	// Read the retry counters before the reservation: a budget refusal on the
@@ -4204,7 +4216,7 @@ func (s *knowledgeService) ProcessManualUpdate(ctx context.Context, t *asynq.Tas
 	}
 	defer releaseWork()
 
-	ctx = logger.WithRequestID(ctx, payload.RequestId)
+	ctx = logger.WithRequestID(ctx, taskRequestID(payload.RequestId, taskID))
 	ctx = logger.WithField(ctx, "manual_process", payload.KnowledgeID)
 	ctx = types.WithExecutionTenant(ctx, payload.TenantID)
 	if payload.Language != "" {
@@ -4357,8 +4369,23 @@ func (s *knowledgeService) markKnowledgeParseBudgetRefused(
 	}
 }
 
+// taskRequestID picks the request ID that ties a parse worker's log lines to
+// its origin. Upload paths carry the HTTP request ID in the payload; tasks
+// enqueued without one (legacy payloads, reparse, import) fall back to the
+// Asynq task ID so one task's retries still group.
+func taskRequestID(payloadRequestID, taskID string) string {
+	if payloadRequestID != "" {
+		return payloadRequestID
+	}
+	return taskID
+}
+
 // ProcessDocument handles Asynq document processing tasks
 func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) error {
+	// Stamp the Asynq task ID before anything else so even the unmarshal
+	// failure below is attributable to a task.
+	taskID, _ := asynq.GetTaskID(ctx)
+	ctx = logger.WithField(ctx, "asynq_task", taskID)
 	var payload types.DocumentProcessPayload
 	if err := json.Unmarshal(t.Payload(), &payload); err != nil {
 		// Do not ack a task we could not read: nil told asynq the work was
@@ -4400,7 +4427,7 @@ func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) e
 	}
 	defer releaseWork()
 
-	ctx = logger.WithRequestID(ctx, payload.RequestId)
+	ctx = logger.WithRequestID(ctx, taskRequestID(payload.RequestId, taskID))
 	ctx = logger.WithField(ctx, "document_process", payload.KnowledgeID)
 	ctx = types.WithExecutionTenant(ctx, payload.TenantID)
 	if payload.Language != "" {

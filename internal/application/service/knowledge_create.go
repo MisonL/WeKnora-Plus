@@ -242,7 +242,9 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 	}
 
 	lang := types.LanguageFromContextOrDefault(ctx)
+	requestID, _ := types.RequestIDFromContext(ctx)
 	taskPayload := types.DocumentProcessPayload{
+		RequestId:                requestID,
 		TenantID:                 tenantID,
 		KnowledgeID:              knowledge.ID,
 		KnowledgeBaseID:          kbID,
@@ -480,7 +482,9 @@ func (s *knowledgeService) createKnowledgeFromURL(ctx context.Context,
 	}
 
 	lang := types.LanguageFromContextOrDefault(ctx)
+	requestID, _ := types.RequestIDFromContext(ctx)
 	taskPayload := types.DocumentProcessPayload{
+		RequestId:                requestID,
 		TenantID:                 tenantID,
 		KnowledgeID:              knowledge.ID,
 		KnowledgeBaseID:          kbID,
@@ -723,7 +727,9 @@ func (s *knowledgeService) createKnowledgeFromFileURLWithReplacement(
 	}
 
 	lang := types.LanguageFromContextOrDefault(ctx)
+	requestID, _ := types.RequestIDFromContext(ctx)
 	taskPayload := types.DocumentProcessPayload{
+		RequestId:                requestID,
 		TenantID:                 tenantID,
 		KnowledgeID:              knowledge.ID,
 		KnowledgeBaseID:          kbID,
@@ -1010,7 +1016,9 @@ func (s *knowledgeService) createKnowledgeFromPassageInternal(ctx context.Contex
 		}
 
 		lang := types.LanguageFromContextOrDefault(ctx)
+		requestID, _ := types.RequestIDFromContext(ctx)
 		taskPayload := types.DocumentProcessPayload{
+			RequestId:                requestID,
 			TenantID:                 tenantID,
 			KnowledgeID:              knowledge.ID,
 			KnowledgeBaseID:          kbID,
