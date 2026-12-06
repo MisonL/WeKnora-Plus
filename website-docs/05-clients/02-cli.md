@@ -485,11 +485,11 @@ MCP 客户端注册示例（写入客户端的 `mcpServers` 配置）：
 | 子命令 | Use | 说明 |
 |---|---|---|
 | list | `list` | 列出二进制内嵌（`cli/skills/embed.go`）的 Agent Skills（name / description / files） |
-| install | `install` | 把内嵌 skills 写入 Agent 的 skills 目录：`--dir`（默认 `~/.claude/skills`，支持 `~` 展开）、`--force`（覆盖已存在文件，否则跳过）；支持 `--dry-run` |
+| install | `install` | 把内嵌 skills 写入 Agent 的 skills 目录：`--dir`（默认 `~/.agents/skills`，支持 `~` 展开）、`--force`（覆盖已存在文件，否则跳过）；支持 `--dry-run` |
 
 ```bash
 weknora skills install --dry-run --format json
-weknora skills install --dir ~/.claude/skills --force
+weknora skills install --dir ~/.agents/skills --force
 ```
 
 ### doctor — 自检（`cli/cmd/doctor/doctor.go`）

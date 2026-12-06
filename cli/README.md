@@ -485,7 +485,7 @@ macOS / Windows × Go 1.26, path-filtered to changes under `cli/`.
 ## Contributing / Reporting issues
 
 - **Bugs and feature requests**: file an issue at
-  [github.com/Tencent/WeKnora/issues](https://github.com/MisonL/WeKnora-Plus/issues).
+  [github.com/MisonL/WeKnora-Plus/issues](https://github.com/MisonL/WeKnora-Plus/issues).
 - **Security disclosures**: see the repository-level
   [SECURITY.md](../SECURITY.md). Do not file public issues for
   security findings.

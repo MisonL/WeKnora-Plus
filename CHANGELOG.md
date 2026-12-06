@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file.
 - **Release automation** — Docker image and Lite/desktop workflows trigger on `weknora-plus-v*`; release tags produce the matching image tag and `latest`, while rc tags only produce candidates and real tags publish GitHub Releases. The desktop updater reads fork releases and compares upstream `X.Y.Z` plus the rN sequence, so `0.9.1` upgrades to `0.9.1-r34`; clients older than r34 need one manual download.
 - **License bundle** — added the root `NOTICE` (WeKnora-Plus contributors), included it in app/Lite/desktop bundles, copied the bundle into the UI (`/licenses/`) and docreader (`/app/licenses/`) images, and added OCI `licenses=MIT`. npm and docreader Python dependency licenses are checked against allowlists; jszip uses its MIT option.
 - **Deployment defaults** — `deploy/nora` defaults to `weknora-plus-v0.9.1-r34`; Helm keeps upstream defaults and ships `helm/values-weknora-plus.yaml.example` for fork images; cloud-image downloads the fork source. r34 has no database migrations.
+- **CLI skills default directory** — `weknora skills install` now writes to `~/.agents/skills` by default (was `~/.claude/skills`); pass `--dir` to keep the old target. `cli/README.md` and the CLI docs page are updated.
 
 ## [Unreleased]
 
