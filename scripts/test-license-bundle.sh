@@ -7,7 +7,7 @@ fixture="$(mktemp -d)"
 trap 'rm -rf "${fixture}"' EXIT
 mkdir -p "${fixture}/scripts" "${fixture}/bin" "${fixture}/licenses/sources"
 cp "${repo_root}/scripts/"{check-license-bundle,copy-licenses}.sh "${fixture}/scripts/"
-cp "${repo_root}/LICENSE" "${repo_root}/THIRD_PARTY_NOTICES.md" "${fixture}/"
+cp "${repo_root}/LICENSE" "${repo_root}/NOTICE" "${repo_root}/THIRD_PARTY_NOTICES.md" "${fixture}/"
 cp "${repo_root}/licenses/"*.txt "${fixture}/licenses/"
 touch "${fixture}/go.sum"
 
@@ -50,8 +50,19 @@ for pin in 'mysql v1.10.0' 'go-m1cpu v0.1.6'; do
     test -s "${fixture}/release with spaces/licenses/sources/${name}-${version}.zip"
 done
 cmp "${fixture}/LICENSE" "${fixture}/release with spaces/LICENSE"
+cmp "${fixture}/NOTICE" "${fixture}/release with spaces/NOTICE"
 cmp "${fixture}/THIRD_PARTY_NOTICES.md" "${fixture}/release with spaces/THIRD_PARTY_NOTICES.md"
 bash "${fixture}/scripts/check-license-bundle.sh" "${fixture}/release with spaces/licenses/sources"
+
+bash "${fixture}/scripts/copy-licenses.sh" --static "${fixture}/static release"
+cmp "${fixture}/NOTICE" "${fixture}/static release/NOTICE"
+test -s "${fixture}/static release/THIRD_PARTY_NOTICES.md"
+test ! -e "${fixture}/static release/licenses/sources/mysql-v1.10.0.zip"
+
+mkdir -p "${fixture}/extras/npm"
+printf 'npm inventory\n' > "${fixture}/extras/npm/inventory.txt"
+bash "${fixture}/scripts/copy-licenses.sh" --static --extras "${fixture}/extras" "${fixture}/with extras"
+test -s "${fixture}/with extras/licenses/extras/npm/inventory.txt"
 
 if LICENSE_TEST_DOWNLOAD_FAILURE=1 bash "${fixture}/scripts/copy-licenses.sh" "${fixture}/failed download"; then
     echo 'Packaging accepted a failed source download' >&2; exit 1
@@ -67,5 +78,15 @@ test ! -e "${fixture}/corrupt release"
 printf 'github.com/go-sql-driver/mysql v0.0.0\n' > "${fixture}/go.mod"
 if bash "${fixture}/scripts/check-license-bundle.sh" > "${fixture}/version.log" 2>&1; then
     echo 'Notice validation accepted a stale module version' >&2; exit 1
+fi
+
+# THIRD_PARTY_NOTICES.md names ebooklib-AGPL-3.0.txt as the AGPL text shipped
+# for EbookLib; the static gate must not pass when that file is missing.
+# Restore go.mod first so the check reaches the required-file list instead of
+# exiting early on the stale version planted above.
+printf 'github.com/go-sql-driver/mysql v1.10.0\ngithub.com/shoenig/go-m1cpu v0.1.6\n' > "${fixture}/go.mod"
+rm "${fixture}/licenses/ebooklib-AGPL-3.0.txt"
+if bash "${fixture}/scripts/check-license-bundle.sh" > "${fixture}/ebooklib.log" 2>&1; then
+    echo 'Bundle validation accepted a missing EbookLib license text' >&2; exit 1
 fi
 echo 'License bundle packaging tests passed'

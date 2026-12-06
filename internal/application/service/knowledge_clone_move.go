@@ -1627,6 +1627,7 @@ func (s *knowledgeService) enqueueMovedKnowledge(
 	knowledge *types.Knowledge,
 	sourceKB, targetKB *types.KnowledgeBase,
 ) error {
+	requestID, _ := types.RequestIDFromContext(ctx)
 	if err := access.RequireKBTransfer(ctx, sourceKB, targetKB, access.KBTransferMove); err != nil {
 		return err
 	}
@@ -1673,6 +1674,7 @@ func (s *knowledgeService) enqueueMovedKnowledge(
 
 		lang := types.LanguageFromContextOrDefault(ctx)
 		taskPayload := types.DocumentProcessPayload{
+			RequestId:                requestID,
 			TenantID:                 tenantID,
 			KnowledgeID:              knowledge.ID,
 			KnowledgeBaseID:          targetKB.ID,

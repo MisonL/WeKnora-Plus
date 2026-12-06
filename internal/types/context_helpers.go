@@ -358,6 +358,26 @@ func TaskRetryMetadataFromContext(ctx context.Context) (retried, maxRetry int, o
 
 type taskRetryMetadataContextKey struct{}
 
+type taskIDContextKey struct{}
+
+// WithTaskID records the executor-side task ID for runners whose context does
+// not carry Asynq's native task value, notably the Lite SyncTaskExecutor.
+func WithTaskID(ctx context.Context, taskID string) context.Context {
+	if taskID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, taskIDContextKey{}, taskID)
+}
+
+// TaskIDFromContext returns the executor-recorded task ID, if any.
+func TaskIDFromContext(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	v, ok := ctx.Value(taskIDContextKey{}).(string)
+	return v, ok && v != ""
+}
+
 // WithLLMCallMetadata annotates a provider call for cache observability. The
 // fingerprint must be a hash, never raw prompt content.
 func WithLLMCallMetadata(ctx context.Context, purpose, prefixFingerprint string) context.Context {

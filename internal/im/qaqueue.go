@@ -266,6 +266,8 @@ func (q *qaQueue) processRequest(id int, req *qaRequest) {
 	// Skip requests that have been cancelled or timed out while queued.
 	if req.ctx.Err() != nil {
 		q.totalTimeout.Add(1)
+		logger.Warnf(req.ctx, "[IM] Queued request dropped (cancelled while queued): user=%s waited=%s",
+			req.msg.UserID, time.Since(req.enqueuedAt))
 		return
 	}
 
@@ -290,7 +292,8 @@ func (q *qaQueue) processRequest(id int, req *qaRequest) {
 		// the global concurrency limit — same semantics as the dedup check in
 		// service.isDuplicate. The user can simply resend.
 		q.totalRejected.Add(1)
-		logger.Errorf(req.ctx, "[IM] Global gate unavailable (fail-closed, request dropped): %v", gateErr)
+		logger.Errorf(req.ctx, "[IM] Global gate unavailable (fail-closed, request dropped): user=%s: %v",
+			req.msg.UserID, gateErr)
 		q.safeSendReply(req, imErrorFallback)
 		return
 	}

@@ -212,7 +212,8 @@ func (e *SyncTaskExecutor) Enqueue(task *asynq.Task, opts ...asynq.Option) (*asy
 			}
 
 			var cancel context.CancelFunc
-			attemptCtx, cancel = options.attemptContext(types.WithTaskRetryMetadata(ctx, attempt, maxRetry))
+			attemptCtx, cancel = options.attemptContext(types.WithTaskID(
+				types.WithTaskRetryMetadata(ctx, attempt, maxRetry), taskID))
 			// An unrecovered panic here would take down the whole process.
 			lastErr = asynqdl.CallRecovered(attemptCtx, task, handler)
 			cancel()
