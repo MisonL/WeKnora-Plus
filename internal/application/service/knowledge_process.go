@@ -4179,9 +4179,9 @@ func (s *knowledgeService) settleKnowledgeBaseReadFailure(
 // ProcessManualUpdate handles Asynq manual knowledge update tasks.
 // It performs cleanup of old indexes/chunks (when NeedCleanup is true) and re-indexes the content.
 func (s *knowledgeService) ProcessManualUpdate(ctx context.Context, t *asynq.Task) error {
-	// Stamp the Asynq task ID before anything else so even the unmarshal
-	// failure below is attributable to a task.
-	taskID, _ := asynq.GetTaskID(ctx)
+	// Stamp the task ID before anything else so even the unmarshal failure
+	// below is attributable to a task.
+	taskID := taskIDFromContext(ctx)
 	ctx = logger.WithField(ctx, "asynq_task", taskID)
 	var payload types.ManualProcessPayload
 	if err := json.Unmarshal(t.Payload(), &payload); err != nil {
@@ -4380,11 +4380,22 @@ func taskRequestID(payloadRequestID, taskID string) string {
 	return taskID
 }
 
+// taskIDFromContext returns the ID of the task being handled: the value the
+// Lite SyncTaskExecutor stamped, or Asynq's native worker-context ID. Either
+// may be empty outside a worker.
+func taskIDFromContext(ctx context.Context) string {
+	if taskID, ok := types.TaskIDFromContext(ctx); ok {
+		return taskID
+	}
+	taskID, _ := asynq.GetTaskID(ctx)
+	return taskID
+}
+
 // ProcessDocument handles Asynq document processing tasks
 func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) error {
-	// Stamp the Asynq task ID before anything else so even the unmarshal
-	// failure below is attributable to a task.
-	taskID, _ := asynq.GetTaskID(ctx)
+	// Stamp the task ID before anything else so even the unmarshal failure
+	// below is attributable to a task.
+	taskID := taskIDFromContext(ctx)
 	ctx = logger.WithField(ctx, "asynq_task", taskID)
 	var payload types.DocumentProcessPayload
 	if err := json.Unmarshal(t.Payload(), &payload); err != nil {

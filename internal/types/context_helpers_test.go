@@ -236,6 +236,26 @@ func TestTaskRetryMetadataContext(t *testing.T) {
 	}
 }
 
+func TestTaskIDContext(t *testing.T) {
+	if _, ok := TaskIDFromContext(nil); ok {
+		t.Fatal("nil context should not contain a task ID")
+	}
+	if _, ok := TaskIDFromContext(context.Background()); ok {
+		t.Fatal("background context should not contain a task ID")
+	}
+
+	ctx := WithTaskID(context.Background(), "lite-task-1")
+	if id, ok := TaskIDFromContext(ctx); !ok || id != "lite-task-1" {
+		t.Fatalf("TaskIDFromContext = (%q, %v), want (lite-task-1, true)", id, ok)
+	}
+
+	if ctx := WithTaskID(context.Background(), ""); ctx != nil {
+		if _, ok := TaskIDFromContext(ctx); ok {
+			t.Fatal("empty task ID must not be recorded")
+		}
+	}
+}
+
 // BenchmarkLanguageLocaleName benchmarks the language name lookup
 func BenchmarkLanguageLocaleName(b *testing.B) {
 	testCases := []string{"zh", "en", "zh-CN", "ko", "unknown"}
