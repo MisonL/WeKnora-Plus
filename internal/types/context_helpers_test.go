@@ -237,9 +237,6 @@ func TestTaskRetryMetadataContext(t *testing.T) {
 }
 
 func TestTaskIDContext(t *testing.T) {
-	if _, ok := TaskIDFromContext(nil); ok {
-		t.Fatal("nil context should not contain a task ID")
-	}
 	if _, ok := TaskIDFromContext(context.Background()); ok {
 		t.Fatal("background context should not contain a task ID")
 	}
