@@ -43,12 +43,20 @@ for raw in open(allowlist_path, encoding='utf-8'):
     allowed.append(line.lower())
 
 
+# Only the GNU family uses the "vN" shorthand in real metadata ("GPLv2",
+# "LGPLv2+", "AGPLv3"); every other token must end at a word boundary, so
+# "mitv2", "apachev2" and "mplv2" do not match.
+VERSION_SUFFIX_TOKENS = {'gpl', 'agpl', 'lgpl', 'lgpl-2.1', 'lgpl-3.0'}
+
+
 def token_matches(token, lowered):
     # Match whole tokens only: "permit" must not satisfy MIT, and
-    # "mitochondria"/"mitfoo" must not either. A version shorthand such as
-    # "LGPLv2+" is still accepted ("v" followed by a digit).
-    pattern = (r'(?<![a-z0-9])' + re.escape(token)
-               + r'(?=$|[^a-z0-9]|v[0-9])')
+    # "mitochondria"/"mitfoo" must not either.
+    if token in VERSION_SUFFIX_TOKENS:
+        tail = r'(?=$|[^a-z0-9]|v[0-9])'
+    else:
+        tail = r'(?=$|[^a-z0-9])'
+    pattern = r'(?<![a-z0-9])' + re.escape(token) + tail
     return re.search(pattern, lowered) is not None
 
 
@@ -142,10 +150,12 @@ def classify_license_text(text):
     if len(collapsed) <= MAX_IDENTIFIER_LENGTH:
         return collapsed, True
     lowered = collapsed.lower()
-    # A real MPL-2.0 body opens with its title and quotes the GNU licenses in
-    # section 1.12 ("Secondary License" definition); that is not an AGPL
-    # body. The title must open the body to qualify.
-    if re.search(r'\bmozilla public license', lowered[:ANCHOR_WINDOW]):
+    # A real MPL-2.0 body opens with its title and defines "Secondary
+    # License" in section 1.12, quoting the GNU licenses there. That is not
+    # an AGPL/GPL body; both structural markers must be present so a bare MPL
+    # title followed by unrelated copyleft text does not qualify.
+    if (re.search(r'\bmozilla public license', lowered[:ANCHOR_WINDOW])
+            and 'secondary license' in lowered):
         return 'Mozilla Public License 2.0', True
     families = {
         family for family, pattern in COPYLEFT_TITLE_PATTERNS.items()
@@ -233,9 +243,16 @@ for entry in entries:
         failures.append(f'{name}@{version}: missing license')
         continue
     exception_tokens = package_exceptions.get(name.strip().lower(), [])
-    exception_matches = (
-        any(token_matches(token, lowered) for token in exception_tokens)
-        and (anchored or not is_long))
+    if is_long:
+        # The canonical title must open the body for the exception to apply;
+        # the classified label itself always starts with the token.
+        exception_matches = anchored and any(
+            token_matches(token, lowered) for token in exception_tokens)
+    else:
+        # A short value must open with the exception token; a title embedded
+        # in other text does not qualify.
+        exception_matches = any(
+            lowered.startswith(token) for token in exception_tokens)
     if not is_long:
         verdict = evaluate_license_expression(lowered, exception_tokens)
         if verdict is not None:
@@ -243,6 +260,15 @@ for entry in entries:
                 inventory.append(f'{name}@{version}\t{display_text}')
             else:
                 failures.append(f'{name}@{version}: {display_text}')
+            continue
+        # A value that uses expression operators but does not parse as one is
+        # malformed; it must not fall back to the loose prose matching. An
+        # exception match is exempt: the real EbookLib classifier value
+        # ("GNU Affero General Public License v3 or later (AGPLv3+)") uses
+        # prose, not an SPDX expression.
+        if (re.search(r'\s+(or|and|with)\s+', lowered)
+                and not exception_matches):
+            failures.append(f'{name}@{version}: {display_text}')
             continue
     if is_non_lgpl_copyleft(lowered) and not exception_matches:
         failures.append(f'{name}@{version}: {display_text}')

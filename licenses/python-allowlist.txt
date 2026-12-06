@@ -13,6 +13,10 @@ MPL
 Mozilla Public License
 PSF
 Python Software Foundation
+# Python license family (greenlet: "MIT AND Python-2.0"; regex:
+# "Apache-2.0 AND CNRI-Python"): PSF License 2.0 and the CNRI Python License.
+Python-2.0
+CNRI-Python
 CC0
 Unlicense
 Zlib
