@@ -77,13 +77,20 @@ check_migrations() {
 }
 
 check_images() {
-    local tag="$1" commit="$2" label_version label_revision
+    local tag="$1" commit="$2" required="${3:-optional}" label_version label_revision
     local image
-    [ -n "${APP_IMAGE:-}" ] || die "APP_IMAGE is required for image checks"
-    [ -n "${UI_IMAGE:-}" ] || die "UI_IMAGE is required for image checks"
-    [ -n "${DOCREADER_IMAGE:-}" ] || die "DOCREADER_IMAGE is required for image checks"
+    if [ "${required}" = "required" ]; then
+        [ -n "${APP_IMAGE:-}" ] || die "APP_IMAGE is required for image checks"
+        [ -n "${UI_IMAGE:-}" ] || die "UI_IMAGE is required for image checks"
+        [ -n "${DOCREADER_IMAGE:-}" ] || die "DOCREADER_IMAGE is required for image checks"
+    fi
+    # --tag validates release identity before images exist; only --images must
+    # have all three. When a tag build does pass image vars, still verify them.
+    if [ -z "${APP_IMAGE:-}${UI_IMAGE:-}${DOCREADER_IMAGE:-}" ]; then
+        return 0
+    fi
     command -v docker >/dev/null 2>&1 || die "docker is required for image checks"
-    for image in "${APP_IMAGE}" "${UI_IMAGE}" "${DOCREADER_IMAGE}"; do
+    for image in ${APP_IMAGE:-} ${UI_IMAGE:-} ${DOCREADER_IMAGE:-}; do
         docker image inspect "${image}" >/dev/null 2>&1 || die "image ${image} does not exist locally"
         label_version="$(docker image inspect "${image}" --format '{{index .Config.Labels "org.opencontainers.image.version"}}' 2>/dev/null || true)"
         label_revision="$(docker image inspect "${image}" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null || true)"
@@ -180,7 +187,7 @@ case "${mode}" in
     images)
         parse_tag "${target}"
         git rev-parse --verify "${target}^{commit}" >/dev/null 2>&1 || die "tag ${target} does not exist"
-        check_images "${target}" "$(git rev-parse "${target}^{commit}")"
+        check_images "${target}" "$(git rev-parse "${target}^{commit}")" required
         echo "validate-release: images match ${target}"
         ;;
 esac

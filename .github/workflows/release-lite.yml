@@ -294,6 +294,7 @@ jobs:
 
   # ── 2b. Build Desktop APP per platform (Wails) ──
   build-desktop-app:
+    needs: validate
     strategy:
       fail-fast: false
       matrix:
