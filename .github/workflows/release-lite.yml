@@ -309,18 +309,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # One macOS leg only: the universal DMG already carries both the
+          # Intel and Apple Silicon slices, and macOS hosted runners are the
+          # scarce resource in this pipeline (per-arch legs kept timing out
+          # in the 15-minute runner acquisition window).
           - os: macos-latest
             platform: darwin/universal
             arch_label: macOS_universal
             artifact_name: desktop-macos-universal
-          - os: macos-latest
-            platform: darwin/amd64
-            arch_label: macOS_amd64
-            artifact_name: desktop-macos-amd64
-          - os: macos-latest
-            platform: darwin/arm64
-            arch_label: macOS_arm64
-            artifact_name: desktop-macos-arm64
           - os: ubuntu-latest
             platform: linux/amd64
             arch_label: linux_amd64
@@ -666,8 +662,6 @@ jobs:
           | 文件 | 平台 |
           |------|------|
           | `WeKnora-Lite-App_*_macOS_universal.dmg` | macOS (Intel + Apple Silicon) |
-          | `WeKnora-Lite-App_*_macOS_amd64.dmg` | macOS Intel |
-          | `WeKnora-Lite-App_*_macOS_arm64.dmg` | macOS Apple Silicon |
           | `WeKnora-Lite-App_*_linux_amd64.tar.gz` | Linux x86_64 |
           | `WeKnora-Lite-App_*_windows_amd64_setup.exe` | Windows x86_64 (安装包) |
 
