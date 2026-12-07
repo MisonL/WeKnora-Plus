@@ -515,12 +515,20 @@ jobs:
             # (MPL-2.0 corresponding source), matching the macOS/Linux bundles
             # that copy-licenses.sh assembles.
             mkdir -p licenses/sources
+            module_cache="$(go env GOMODCACHE)"
+            # go env prints a native Windows path under Git Bash; normalize
+            # separators so the zip path stays a plain MSYS path.
+            module_cache="${module_cache//\\//}"
             while read -r module_name module_version _checksum; do
               module_name="${module_name%$'\r'}"
               module_version="${module_version%$'\r'}"
               go mod download "${module_name}@${module_version}"
-              cp "$(go env GOMODCACHE)/cache/download/${module_name}/@v/${module_version}.zip" \
-                "licenses/sources/${module_name##*/}-${module_version}.zip"
+              source_zip="${module_cache}/cache/download/${module_name}/@v/${module_version}.zip"
+              if [ ! -f "${source_zip}" ]; then
+                echo "module source archive missing after go mod download: ${source_zip}" >&2
+                exit 1
+              fi
+              cp "${source_zip}" "licenses/sources/${module_name##*/}-${module_version}.zip"
             done < licenses/sources/modules.tsv
           fi
 
