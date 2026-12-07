@@ -535,20 +535,21 @@ func configureDesktopFileStorage(execPath string) {
 }
 
 // desktopLegacyFilesDirs lists where earlier builds of this platform stored
-// uploads when the relative default applied: inside the bundle's Application
-// Support dir on macOS, next to the executable (Program Files) on Windows.
+// uploads when the relative default applied: next to the executable
+// (Program Files) on Windows; under the bundle's Application Support layout
+// on macOS (and wails dev on any platform, which keeps the previous
+// behavior).
 func desktopLegacyFilesDirs(goos, execPath, raw string) []string {
-	switch goos {
-	case "darwin":
-		if appSupport, err := defaultMacAppSupportDir(execPath); err == nil {
-			return []string{legacyDesktopFilesDir(raw, appSupport)}
-		}
-	case "windows":
+	if goos == "windows" {
 		if execPath != "" {
 			// The previous build resolved the relative default against the
 			// working directory it chdir'd to: the install dir.
 			return []string{legacyDesktopFilesDir(raw, filepath.Dir(execPath))}
 		}
+		return nil
+	}
+	if appSupport, err := defaultMacAppSupportDir(execPath); err == nil {
+		return []string{legacyDesktopFilesDir(raw, appSupport)}
 	}
 	return nil
 }

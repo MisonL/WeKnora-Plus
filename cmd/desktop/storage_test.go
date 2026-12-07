@@ -89,8 +89,16 @@ func TestDesktopLegacyFilesDirsDarwinUsesAppSupport(t *testing.T) {
 	}
 }
 
-func TestDesktopLegacyFilesDirsOthersEmpty(t *testing.T) {
-	if dirs := desktopLegacyFilesDirs("linux", "/usr/bin/weknora", ""); len(dirs) != 0 {
-		t.Fatalf("linux dirs = %v, want none", dirs)
+func TestDesktopLegacyFilesDirsNonWindowsUsesAppSupport(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(home, "Library", "Application Support", "WeKnora-Plus Lite", "data", "files")
+	for _, goos := range []string{"darwin", "linux"} {
+		dirs := desktopLegacyFilesDirs(goos, "/usr/bin/weknora", "./data/files")
+		if len(dirs) != 1 || dirs[0] != want {
+			t.Fatalf("%s dirs = %v, want [%q]", goos, dirs, want)
+		}
 	}
 }
