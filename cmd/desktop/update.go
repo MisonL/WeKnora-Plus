@@ -479,7 +479,7 @@ func downloadAndInstall(
 		if err := out.Close(); err != nil {
 			logger.Warnf(context.Background(), "Failed to finish writing the update file: %v", err)
 			if !silent {
-				wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
+				_, _ = wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
 					Type:          wailsruntime.ErrorDialog,
 					Title:         "Save Failed",
 					Message:       fmt.Sprintf("Failed to save the update file:\n%v", err),
