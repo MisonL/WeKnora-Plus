@@ -40,6 +40,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Citation web tags no longer carry arbitrary URL schemes** — `<web url="..."/>` tags now require an absolute http(s) URL before they become an anchor. The URL is written to both `href` and `data-url`; DOMPurify only protocol-checks known URI attributes, so `data-url` previously survived with a `javascript:` value and the citation float bound it back into `href`, and click handlers passed it to `window.open`/`location.assign`. The render-time filter also covers previously stored messages, and the popover, float link, and activation handler re-check the scheme.
+- **Windows desktop data moves out of Program Files** — the desktop app resolves SQLite via `DB_PATH` from the install directory, which a standard user cannot write; the first Windows release would have failed to start under the default machine-wide install. Windows now keeps data in `%LOCALAPPDATA%\WeKnora-Plus\WeKnora-Plus Lite\` (config dir fallback), migrating any data an older build left next to the executable (copy fallback for cross-volume moves).
+- **macOS auto-update preserves a user-edited `.env`** — the bundle replacement copied the new release's `.env.lite.example` over `Contents/Resources/.env`, resetting `SYSTEM_AES_KEY`, `JWT_SECRET` and model endpoints on every update. The update script now carries the existing file across the swap (matching the Windows installer's behavior).
+- **Attachment failure text is escaped** — the failure summary is rendered with `v-html` and embedded the user-supplied filename and raw parser error unescaped.
+
+### Changed
+
+- **Desktop single-instance lock** — a second launch focuses the existing window instead of racing on the same SQLite database or failing after port retries.
+- **`EMBED_BASE_URL` works as documented in containers** — the entrypoint now injects it into the runtime config (same http(s) whitelist as `MCP_BASE_URL`); previously only the build-time `VITE_EMBED_BASE_URL` had an effect.
+- **Lite static server headers match the container image** — `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin` are now sent alongside the existing frame guards.
+
 ### Release Engineering
 
 - **Release re-runs now add missing assets only** — the release job refuses to touch a draft release, uploads just the assets absent from a published release by default (full replacement requires the `overwrite_release_assets` dispatch input), and refreshes the release title and notes from the tagged tree after uploading. `gh release upload --clobber` deletes each old asset before re-uploading, so a failed upload previously lost a published artifact.
@@ -51,6 +64,9 @@ All notable changes to this project will be documented in this file.
 - **Release-status docs and repository hygiene** — installation/desktop docs, README badges, the Homebrew formula note and the third-party notice inventory wording reflect the r35 asset layout; dead `.gitattributes` rules are gone and `.gitignore` covers `docker-compose.override.yml` and `.env.lite.example`.
 
 ### Known Issues
+
+- **Tokens live in `localStorage` and the SPA CSP has no `script-src`.** Access and refresh tokens are stored under `weknora_token`/`weknora_refresh_token`, so any future DOM XSS would yield long-lived credentials; the main SPA CSP only restricts framing/objects/base-uri to avoid breaking the Vite runtime. Moving tokens to `HttpOnly; Secure; SameSite` cookies and adding `script-src 'self'` is an auth-flow change (refresh rotation, embed and desktop origins) planned as its own change; the citation and attachment fixes above remove the known XSS paths in the meantime.
+- **`ko-KR`/`ja-JP`/`ru-RU` assistant-settings copy is still English.** The `assistant.settingsPages.*` block (~140 strings per locale) was never translated; these locales show English descriptions there until the translations land.
 
 - **A bare-bones `{{web_search_status}}` prompt template misreports web search.** The per-agent system prompt template cannot see the runtime tool list; it renders `Disabled` unless the template names the tool itself. The built-in prompt and the grounding section read the tools actually registered for the turn, so this only affects deployments that replaced the base template wholesale.
 
