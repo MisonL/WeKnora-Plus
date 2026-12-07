@@ -19,7 +19,9 @@ func TestMacUpdaterScriptReplacesBundleInPlace(t *testing.T) {
 	for _, want := range []string{
 		`OLD="` + oldBundle + `"`,
 		`NEW="` + newBundle + `"`,
-		`rm -rf "$OLD" && cp -a "$NEW" "$OLD"`,
+		`STAGING="$OLD.new"`,
+		`BACKUP="$OLD.bak"`,
+		`mv "$STAGING" "$OLD"`,
 		`cp "$SAVED" "$OLD/Contents/Resources/.env"`,
 	} {
 		if !strings.Contains(script, want) {
@@ -28,9 +30,13 @@ func TestMacUpdaterScriptReplacesBundleInPlace(t *testing.T) {
 	}
 
 	// A regression here once deleted the bundle's parent directory
-	// (/Applications) instead of the bundle itself.
+	// (/Applications) instead of the bundle itself, and an rm-then-copy
+	// swap left no app behind when the copy failed.
 	if strings.Contains(script, `rm -rf "/Applications"`) {
 		t.Fatal("script deletes the bundle's parent directory")
+	}
+	if strings.Contains(script, `rm -rf "$OLD"`) {
+		t.Fatal("script deletes the live bundle instead of swapping by rename")
 	}
 	if strings.Contains(script, "DEST") {
 		t.Fatal("script reintroduced the parent-directory DEST variable")
@@ -45,24 +51,26 @@ func TestMacUpdaterScriptReplacesBundleInPlace(t *testing.T) {
 	}
 }
 
-// TestMacUpdaterScriptSwapPreservesEnvAndSiblings executes the generated
-// script against a temporary fixture tree (with hdiutil/open/osascript
-// shimmed out) and asserts the swap replaces only the app bundle.
-func TestMacUpdaterScriptSwapPreservesEnvAndSiblings(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the updater script only runs on macOS")
-	}
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Skip("bash not available")
-	}
+// updaterFixture builds a temporary install layout and shims the macOS
+// commands the updater script calls.
+type updaterFixture struct {
+	root, apps, mount, shimDir    string
+	oldBundle, newBundle, sibling string
+}
 
-	root := t.TempDir()
-	apps := filepath.Join(root, "Applications")
-	mount := filepath.Join(root, "WeKnoraUpdateMount")
-	oldBundle := filepath.Join(apps, "WeKnora-Plus Lite.app")
-	newBundle := filepath.Join(mount, "WeKnora-Plus Lite.app")
-	sibling := filepath.Join(apps, "Neighbour.app")
+func newUpdaterFixture(t *testing.T) *updaterFixture {
+	t.Helper()
+	f := &updaterFixture{
+		root:  t.TempDir(),
+		apps:  "",
+		mount: "",
+	}
+	f.apps = filepath.Join(f.root, "Applications")
+	f.mount = filepath.Join(f.root, "WeKnoraUpdateMount")
+	f.shimDir = filepath.Join(f.root, "bin")
+	f.oldBundle = filepath.Join(f.apps, "WeKnora-Plus Lite.app")
+	f.newBundle = filepath.Join(f.mount, "WeKnora-Plus Lite.app")
+	f.sibling = filepath.Join(f.apps, "Neighbour.app")
 
 	writeFile := func(path, content string) {
 		t.Helper()
@@ -73,42 +81,95 @@ func TestMacUpdaterScriptSwapPreservesEnvAndSiblings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeFile(filepath.Join(oldBundle, "Contents", "Resources", ".env"), "SYSTEM_AES_KEY=custom\n")
-	writeFile(filepath.Join(oldBundle, "Contents", "MacOS", "old-marker"), "")
-	writeFile(filepath.Join(newBundle, "Contents", "Resources", ".env"), "SYSTEM_AES_KEY=\n")
-	writeFile(filepath.Join(newBundle, "Contents", "MacOS", "new-marker"), "")
-	writeFile(filepath.Join(sibling, "keep"), "sibling\n")
+	writeFile(filepath.Join(f.oldBundle, "Contents", "Resources", ".env"), "SYSTEM_AES_KEY=custom\n")
+	writeFile(filepath.Join(f.oldBundle, "Contents", "MacOS", "old-marker"), "")
+	writeFile(filepath.Join(f.newBundle, "Contents", "Resources", ".env"), "SYSTEM_AES_KEY=\n")
+	writeFile(filepath.Join(f.newBundle, "Contents", "MacOS", "new-marker"), "")
+	writeFile(filepath.Join(f.sibling, "keep"), "sibling\n")
 
-	// Shims so the script never touches real disks or apps.
-	shimDir := filepath.Join(root, "bin")
 	for _, name := range []string{"hdiutil", "open", "osascript"} {
-		writeFile(filepath.Join(shimDir, name), "#!/bin/bash\nexit 0\n")
-		if err := os.Chmod(filepath.Join(shimDir, name), 0o755); err != nil {
+		writeFile(filepath.Join(f.shimDir, name), "#!/bin/bash\nexit 0\n")
+		if err := os.Chmod(filepath.Join(f.shimDir, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
+	return f
+}
 
-	scriptPath := filepath.Join(root, "weknora_update.sh")
-	if err := os.WriteFile(scriptPath, []byte(macUpdaterScript(oldBundle, newBundle, mount)), 0o755); err != nil {
+func (f *updaterFixture) run(t *testing.T, newBundle string) error {
+	t.Helper()
+	scriptPath := filepath.Join(f.root, "weknora_update.sh")
+	if err := os.WriteFile(scriptPath, []byte(macUpdaterScript(f.oldBundle, newBundle, f.mount)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(bash, scriptPath)
-	cmd.Env = append(os.Environ(), "PATH="+shimDir+":"+os.Getenv("PATH"))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("updater script failed: %v\n%s", err, out)
+	cmd := exec.Command("bash", scriptPath)
+	cmd.Env = append(os.Environ(), "PATH="+f.shimDir+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Logf("updater script exited with %v:\n%s", err, out)
+	}
+	return err
+}
+
+// TestMacUpdaterScriptSwapPreservesEnvAndSiblings executes the generated
+// script against a temporary fixture tree and asserts the swap replaces only
+// the app bundle.
+func TestMacUpdaterScriptSwapPreservesEnvAndSiblings(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the updater script only runs on macOS")
+	}
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
 	}
 
-	env, err := os.ReadFile(filepath.Join(oldBundle, "Contents", "Resources", ".env"))
+	f := newUpdaterFixture(t)
+	if err := f.run(t, f.newBundle); err != nil {
+		t.Fatalf("updater script failed on the success path: %v", err)
+	}
+
+	env, err := os.ReadFile(filepath.Join(f.oldBundle, "Contents", "Resources", ".env"))
 	if err != nil {
 		t.Fatalf("updated bundle missing .env: %v", err)
 	}
 	if string(env) != "SYSTEM_AES_KEY=custom\n" {
 		t.Fatalf(".env was not preserved, got %q", env)
 	}
-	if _, err := os.Stat(filepath.Join(oldBundle, "Contents", "MacOS", "new-marker")); err != nil {
+	if _, err := os.Stat(filepath.Join(f.oldBundle, "Contents", "MacOS", "new-marker")); err != nil {
 		t.Fatalf("bundle was not replaced with the new version: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(sibling, "keep")); err != nil {
+	if _, err := os.Stat(filepath.Join(f.sibling, "keep")); err != nil {
+		t.Fatalf("sibling in the parent directory was deleted: %v", err)
+	}
+}
+
+// TestMacUpdaterScriptKeepsOldBundleWhenStagingFails covers the failure
+// window: when the new bundle cannot be staged (unreadable mount, disk
+// full), the old app must stay in place instead of being deleted first.
+func TestMacUpdaterScriptKeepsOldBundleWhenStagingFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the updater script only runs on macOS")
+	}
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+
+	f := newUpdaterFixture(t)
+	missing := filepath.Join(f.root, "missing-mount", "WeKnora-Plus Lite.app")
+	if err := f.run(t, missing); err == nil {
+		t.Fatal("script must report failure when the new bundle cannot be staged")
+	}
+
+	if _, err := os.Stat(filepath.Join(f.oldBundle, "Contents", "MacOS", "old-marker")); err != nil {
+		t.Fatalf("old bundle was removed by a failed update: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.oldBundle, "Contents", "MacOS", "new-marker")); err == nil {
+		t.Fatal("failed update still replaced the bundle")
+	}
+	env, err := os.ReadFile(filepath.Join(f.oldBundle, "Contents", "Resources", ".env"))
+	if err != nil || string(env) != "SYSTEM_AES_KEY=custom\n" {
+		t.Fatalf("old .env must survive a failed update, got %q (err %v)", env, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.sibling, "keep")); err != nil {
 		t.Fatalf("sibling in the parent directory was deleted: %v", err)
 	}
 }
