@@ -222,16 +222,14 @@ jobs:
             goos: linux
             goarch: arm64
           # macOS hosted runners are capacity-constrained: jobs were repeatedly
-          # cancelled in the 15-minute acquisition window. Keep both darwin
-          # Lite legs on the standard macos-latest pool and build the amd64
-          # artifact with an explicit x86_64 target from the arm64 runner; the
+          # cancelled in the 15-minute acquisition window. Build both darwin
+          # Lite arches sequentially in ONE macos-latest job so a run needs two
+          # macOS runners (this job plus the desktop DMG), not three. amd64 is
+          # built with an explicit x86_64 target from the arm64 runner; the
           # macos-26-intel label has no hosted runners behind it.
           - os: macos-latest
             goos: darwin
-            goarch: amd64
-          - os: macos-latest
-            goos: darwin
-            goarch: arm64
+            goarch: universal
     runs-on: ${{ matrix.os }}
     env:
       CGO_ENABLED: 1
@@ -266,49 +264,69 @@ jobs:
       - name: Build
         run: |
           export EDITION=lite
-          # The matrix pairs each target with a runner of the same native
-          # architecture, but set GOOS/GOARCH explicitly so the binary always
-          # matches the archive name (macos-latest is arm64; a missing override
-          # silently mislabels a darwin/amd64 archive built on it).
-          export GOOS="${{ matrix.goos }}"
-          export GOARCH="${{ matrix.goarch }}"
           eval "$(./scripts/get_version.sh env)"
           LDFLAGS="-w -s $(./scripts/get_version.sh ldflags)"
-          export CGO_CFLAGS="-Wno-deprecated-declarations"
-          if [ "${{ matrix.goos }}" = "darwin" ]; then
-            export CGO_LDFLAGS="-Wl,-no_warn_duplicate_libraries"
-            # macos-latest is arm64; the amd64 artifact needs an explicit
-            # x86_64 target. Go's external linker derives it from GOARCH;
-            # keep the cgo compile consistent with the same flag.
-            if [ "$(uname -m)" != "x86_64" ] && [ "${{ matrix.goarch }}" = "amd64" ]; then
-              export CGO_CFLAGS="${CGO_CFLAGS} -arch x86_64"
-              export CGO_LDFLAGS="${CGO_LDFLAGS} -arch x86_64"
-            fi
+          if [ "${{ matrix.goarch }}" = "universal" ]; then
+            arches="amd64 arm64"
+          else
+            arches="${{ matrix.goarch }}"
           fi
-          go build -tags "sqlite_fts5" -ldflags="${LDFLAGS}" \
-            -o WeKnora-lite ./cmd/server
+          for arch in $arches; do
+            export GOOS="${{ matrix.goos }}"
+            export GOARCH="$arch"
+            export CGO_ENABLED=1
+            export CGO_CFLAGS="-Wno-deprecated-declarations"
+            export CGO_LDFLAGS=""
+            if [ "${GOOS}" = "darwin" ]; then
+              export CGO_LDFLAGS="-Wl,-no_warn_duplicate_libraries"
+              # macos-latest is arm64; the amd64 artifact needs an explicit
+              # x86_64 target. Go's external linker derives it from GOARCH;
+              # keep the cgo compile consistent with the same flag.
+              if [ "$(uname -m)" != "x86_64" ] && [ "${arch}" = "amd64" ]; then
+                export CGO_CFLAGS="${CGO_CFLAGS} -arch x86_64"
+                export CGO_LDFLAGS="${CGO_LDFLAGS} -arch x86_64"
+              fi
+            fi
+            if [ "${arches}" = "${arch}" ]; then
+              out="WeKnora-lite"
+            else
+              out="WeKnora-lite-${arch}"
+            fi
+            go build -tags "sqlite_fts5" -ldflags="${LDFLAGS}" -o "${out}" ./cmd/server
+          done
 
       - name: Package tarball
         run: |
-          ARCHIVE="WeKnora-lite_${{ steps.ver.outputs.version }}_${{ matrix.goos }}_${{ matrix.goarch }}"
-          mkdir -p "${ARCHIVE}/web"
-          cp WeKnora-lite "${ARCHIVE}/"
-          bash ./scripts/copy-licenses.sh "${ARCHIVE}"
-          cp -r web/* "${ARCHIVE}/web/"
-          cp .env.lite.example "${ARCHIVE}/"
-          cp docs/LITE.md "${ARCHIVE}/README.md"
-          if [ -d config ]; then
-            cp -r config "${ARCHIVE}/config"
+          if [ "${{ matrix.goarch }}" = "universal" ]; then
+            arches="amd64 arm64"
+          else
+            arches="${{ matrix.goarch }}"
           fi
-          if [ -d migrations/sqlite ]; then
-            mkdir -p "${ARCHIVE}/migrations/sqlite"
-            cp -r migrations/sqlite/* "${ARCHIVE}/migrations/sqlite/"
-          fi
-          if [ -f deploy/weknora-lite.service ]; then
-            cp deploy/weknora-lite.service "${ARCHIVE}/"
-          fi
-          tar czf "${ARCHIVE}.tar.gz" "${ARCHIVE}"
-          shasum -a 256 "${ARCHIVE}.tar.gz" > "${ARCHIVE}.tar.gz.sha256"
+          for arch in $arches; do
+            ARCHIVE="WeKnora-lite_${{ steps.ver.outputs.version }}_${{ matrix.goos }}_${arch}"
+            mkdir -p "${ARCHIVE}/web"
+            if [ "${arches}" = "${arch}" ]; then
+              cp WeKnora-lite "${ARCHIVE}/"
+            else
+              cp "WeKnora-lite-${arch}" "${ARCHIVE}/WeKnora-lite"
+            fi
+            bash ./scripts/copy-licenses.sh "${ARCHIVE}"
+            cp -r web/* "${ARCHIVE}/web/"
+            cp .env.lite.example "${ARCHIVE}/"
+            cp docs/LITE.md "${ARCHIVE}/README.md"
+            if [ -d config ]; then
+              cp -r config "${ARCHIVE}/config"
+            fi
+            if [ -d migrations/sqlite ]; then
+              mkdir -p "${ARCHIVE}/migrations/sqlite"
+              cp -r migrations/sqlite/* "${ARCHIVE}/migrations/sqlite/"
+            fi
+            if [ -f deploy/weknora-lite.service ]; then
+              cp deploy/weknora-lite.service "${ARCHIVE}/"
+            fi
+            tar czf "${ARCHIVE}.tar.gz" "${ARCHIVE}"
+            shasum -a 256 "${ARCHIVE}.tar.gz" > "${ARCHIVE}.tar.gz.sha256"
+          done
 
       - uses: actions/upload-artifact@v7
         with:
