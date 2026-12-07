@@ -102,3 +102,54 @@ func TestDesktopLegacyFilesDirsNonWindowsUsesAppSupport(t *testing.T) {
 		}
 	}
 }
+
+func TestCopyMigrationTreeIsAtomic(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "legacy")
+	dst := filepath.Join(root, "target")
+	if err := os.MkdirAll(filepath.Join(src, "1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "1", "a.txt"), []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyMigrationTree(src, dst); err != nil {
+		t.Fatalf("copy failed: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dst, "1", "a.txt")); err != nil || string(data) != "a" {
+		t.Fatalf("destination incomplete: %q (err %v)", data, err)
+	}
+	if _, err := os.Stat(dst + ".partial"); err == nil {
+		t.Fatal("partial staging directory was left behind")
+	}
+}
+
+func TestCopyMigrationTreeCleansUpOnFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission-based failure needs a non-root user")
+	}
+	root := t.TempDir()
+	src := filepath.Join(root, "legacy")
+	dst := filepath.Join(root, "target")
+	if err := os.MkdirAll(filepath.Join(src, "1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "1", "a.txt"), []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	blocked := filepath.Join(src, "1", "blocked.bin")
+	if err := os.WriteFile(blocked, []byte("x"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(blocked, 0o600) })
+
+	if err := copyMigrationTree(src, dst); err == nil {
+		t.Fatal("copy must fail when a source file is unreadable")
+	}
+	if _, err := os.Stat(dst); err == nil {
+		t.Fatal("a failed copy must not leave a destination behind")
+	}
+	if _, err := os.Stat(dst + ".partial"); err == nil {
+		t.Fatal("partial staging directory was not cleaned up")
+	}
+}

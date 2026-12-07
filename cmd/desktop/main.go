@@ -602,7 +602,7 @@ func migrateDesktopFiles(oldDir, newDir string) {
 	if err := os.Rename(oldDir, newDir); err != nil {
 		// The legacy directory may sit on another volume or a read-only
 		// install location (Program Files); copy instead.
-		if copyErr := copyTree(oldDir, newDir); copyErr != nil {
+		if copyErr := copyMigrationTree(oldDir, newDir); copyErr != nil {
 			logger.Warnf(context.Background(),
 				"Failed to migrate desktop files from %s to %s: %v (copy: %v)",
 				oldDir, newDir, err, copyErr)
@@ -749,7 +749,7 @@ func migrateLegacyDesktopData(resourcesDir, targetDataDir string) {
 	if err := os.Rename(legacyDataDir, targetDataDir); err != nil {
 		// Program Files and the per-user data root may sit on different
 		// volumes, where rename cannot move the tree.
-		if copyErr := copyTree(legacyDataDir, targetDataDir); copyErr != nil {
+		if copyErr := copyMigrationTree(legacyDataDir, targetDataDir); copyErr != nil {
 			logger.Warnf(context.Background(),
 				"Failed to migrate legacy desktop data from %s to %s: %v (copy: %v)",
 				legacyDataDir, targetDataDir, err, copyErr)
@@ -759,6 +759,28 @@ func migrateLegacyDesktopData(resourcesDir, targetDataDir string) {
 		return
 	}
 	logger.Infof(context.Background(), "Migrated legacy desktop data to %s", targetDataDir)
+}
+
+// copyMigrationTree copies into a sibling .partial directory and renames it
+// into place, so an interrupted copy never leaves a half-populated
+// destination that a later startup would mistake for a finished migration.
+func copyMigrationTree(src, dst string) error {
+	partial := dst + ".partial"
+	if err := os.RemoveAll(partial); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	if err := copyTree(src, partial); err != nil {
+		os.RemoveAll(partial)
+		return err
+	}
+	if err := os.Rename(partial, dst); err != nil {
+		os.RemoveAll(partial)
+		return err
+	}
+	return nil
 }
 
 // copyTree copies a directory tree for cases where os.Rename cannot move it.
