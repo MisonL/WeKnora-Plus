@@ -462,6 +462,18 @@ jobs:
           fi
           if [ "${{ runner.os }}" = "Windows" ]; then
             NSIS_FLAG="-nsis"
+            # Feed the NSIS license page (project.nsi) from the tagged tree;
+            # the checked-in resources/eula.txt is only a local-build fallback.
+            mkdir -p cmd/desktop/build/windows/installer/resources
+            {
+              echo "WeKnora-Plus Lite"
+              echo "Copyright (C) 2026 WeKnora-Plus contributors."
+              echo ""
+              echo "Distributed under the MIT License below. See NOTICE for the fork"
+              echo "statement and THIRD_PARTY_NOTICES.md for third-party components."
+              echo ""
+              cat NOTICE LICENSE
+            } > cmd/desktop/build/windows/installer/resources/eula.txt
           fi
 
           bash ./scripts/check-license-bundle.sh
