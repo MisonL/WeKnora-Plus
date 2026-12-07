@@ -32,6 +32,34 @@ if ($Tag -notmatch '^weknora-plus-v[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+(-rc\.[0-9]+)?$
     throw "install: unexpected release tag: $Tag"
 }
 
+# -Upgrade: skip the binary download when the installed CLI already reports
+# the release version. A missing install, unparsable output, or a different
+# version falls through to the normal download path. Either way the bundled
+# skills are refreshed. Mirrors scripts/install.sh.
+if ($Upgrade) {
+    $Installed = Join-Path $InstallDir $Binary
+    if (Test-Path $Installed) {
+        $InstalledVersion = $null
+        try {
+            $Json = & $Installed version --format json 2>$null | Out-String
+            if ($LASTEXITCODE -eq 0) { $InstalledVersion = ($Json | ConvertFrom-Json).data.version }
+        } catch {
+            $InstalledVersion = $null
+        }
+        $ReleaseVersion = $Tag -replace '^weknora-plus-v', ''
+        if ($InstalledVersion -eq $ReleaseVersion) {
+            Write-Host "install: $Binary $InstalledVersion is already the latest release ($Tag)"
+            & $Installed skills install --force --dir $SkillsDir
+            if ($LASTEXITCODE -ne 0) { throw "install: skill installation failed" }
+            Write-Host "install: skills -> $SkillsDir"
+            exit 0
+        }
+        if ($InstalledVersion) {
+            Write-Host "install: upgrading $Binary $InstalledVersion -> $ReleaseVersion"
+        }
+    }
+}
+
 $Name = "weknora-cli_${Tag}_windows_${Arch}"
 $ZipAsset = $Release.assets | Where-Object { $_.name -eq "$Name.zip" } | Select-Object -First 1
 $ShaAsset = $Release.assets | Where-Object { $_.name -eq "$Name.sha256" } | Select-Object -First 1
@@ -73,7 +101,7 @@ try {
     }
     $env:Path = "$InstallDir;$env:Path"
 
-    if ($Upgrade) { Write-Host "install: upgrading to $Tag" }
+    if ($Upgrade) { Write-Host "install: installed $Tag" }
     & $Target skills install --force --dir $SkillsDir
     if ($LASTEXITCODE -ne 0) { throw "install: skill installation failed" }
     Write-Host "install: $Target ($Tag)"

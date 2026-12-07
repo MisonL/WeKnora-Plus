@@ -76,11 +76,12 @@ case "${tag}" in
     *) fail "unexpected release tag: ${tag}" ;;
 esac
 
-# --upgrade: skip the download when the installed CLI already reports the
-# release version. A missing install, unparsable output, or a different
-# version falls through to the normal download path (which also refreshes
-# the bundled skills). The release version is the tag without its
-# "weknora-plus-v" prefix, e.g. weknora-plus-v0.9.1-r34 -> 0.9.1-r34.
+# --upgrade: skip the binary download when the installed CLI already reports
+# the release version. A missing install, unparsable output, or a different
+# version falls through to the normal download path. Either way the bundled
+# skills are refreshed, so a missing or stale skills tree is repaired. The
+# release version is the tag without its "weknora-plus-v" prefix, e.g.
+# weknora-plus-v0.9.1-r34 -> 0.9.1-r34.
 if [ "${UPGRADE}" -eq 1 ]; then
     installed="${INSTALL_DIR}/${BINARY}"
     if [ -x "${installed}" ]; then
@@ -89,6 +90,9 @@ if [ "${UPGRADE}" -eq 1 ]; then
             || installed_version=""
         if [ -n "${installed_version}" ] && [ "${installed_version}" = "${tag#weknora-plus-v}" ]; then
             echo "install: ${BINARY} ${installed_version} is already the latest release (${tag})"
+            "${installed}" skills install --force --dir "${SKILLS_DIR}" \
+                || fail "skill installation failed"
+            echo "install: skills -> ${SKILLS_DIR}"
             exit 0
         fi
         if [ -n "${installed_version}" ]; then
