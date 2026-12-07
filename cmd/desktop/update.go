@@ -222,7 +222,7 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 
 			if autoDownload && assetURL != "" {
 				// Silent download in background
-				downloadAndInstall(ctx, assetURL, assetName, checksumURL, currentVersion, latestVersion, true)
+				downloadAndInstall(ctx, assetURL, assetName, checksumURL, latestVersion, true)
 				return
 			}
 
@@ -240,7 +240,7 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 			})
 			if choice == "Download" {
 				if assetURL != "" {
-					downloadAndInstall(ctx, assetURL, assetName, checksumURL, currentVersion, latestVersion, false)
+					downloadAndInstall(ctx, assetURL, assetName, checksumURL, latestVersion, false)
 				} else {
 					// Fallback to opening the release page if no specific asset is found
 					wailsruntime.BrowserOpenURL(ctx, release.HTMLURL)
@@ -375,7 +375,7 @@ func verifyFileSHA256(path string, checksumURL string) error {
 	if err != nil {
 		return fmt.Errorf("fetch checksum: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("fetch checksum: server returned status %d", resp.StatusCode)
 	}
@@ -392,7 +392,7 @@ func verifyFileSHA256(path string, checksumURL string) error {
 	if err != nil {
 		return fmt.Errorf("open downloaded file: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	hasher := sha256.New()
 	if _, err := io.Copy(hasher, file); err != nil {
 		return fmt.Errorf("hash downloaded file: %w", err)
@@ -406,7 +406,7 @@ func verifyFileSHA256(path string, checksumURL string) error {
 
 func downloadAndInstall(
 	ctx context.Context, url string, filename string, checksumURL string,
-	currentVersion string, latestVersion string, silent bool,
+	latestVersion string, silent bool,
 ) {
 	tempDir := os.TempDir()
 	savePath := filepath.Join(tempDir, filename)
@@ -495,9 +495,9 @@ func downloadAndInstall(
 		// A release without a sidecar is treated as unverifiable and refused.
 		if checksumURL == "" {
 			logger.Warnf(context.Background(), "Release publishes no checksum for %s; refusing the update", filename)
-			os.Remove(savePath)
+			_ = os.Remove(savePath)
 			if !silent {
-				wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
+				_, _ = wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
 					Type:  wailsruntime.ErrorDialog,
 					Title: "Update Not Verified",
 					Message: fmt.Sprintf(
@@ -511,9 +511,9 @@ func downloadAndInstall(
 		}
 		if err := verifyFileSHA256(savePath, checksumURL); err != nil {
 			logger.Warnf(context.Background(), "Update verification failed: %v", err)
-			os.Remove(savePath)
+			_ = os.Remove(savePath)
 			if !silent {
-				wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
+				_, _ = wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
 					Type:  wailsruntime.ErrorDialog,
 					Title: "Update Not Verified",
 					Message: fmt.Sprintf(

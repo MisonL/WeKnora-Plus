@@ -55,8 +55,14 @@ func TestNormalizeReleaseTagKeepsForkPrefix(t *testing.T) {
 // selection must pick the desktop installer and never any of those.
 func TestFindBestAssetSkipsChecksumSidecars(t *testing.T) {
 	assets := []githubAsset{
-		{Name: "WeKnora-Lite-App_0.9.1-r34_windows_amd64_setup.exe.sha256", BrowserDownloadURL: "https://example.invalid/sum"},
-		{Name: "WeKnora-Lite-App_0.9.1-r34_windows_amd64_setup.exe", BrowserDownloadURL: "https://example.invalid/exe"},
+		{
+			Name:               "WeKnora-Lite-App_0.9.1-r34_windows_amd64_setup.exe.sha256",
+			BrowserDownloadURL: "https://example.invalid/sum",
+		},
+		{
+			Name:               "WeKnora-Lite-App_0.9.1-r34_windows_amd64_setup.exe",
+			BrowserDownloadURL: "https://example.invalid/exe",
+		},
 		{Name: "weknora-cli_0.9.1-r34_windows_amd64.zip", BrowserDownloadURL: "https://example.invalid/cli"},
 		{Name: "WeKnora-lite_0.9.1-r34_windows_amd64.tar.gz", BrowserDownloadURL: "https://example.invalid/server"},
 	}
@@ -72,7 +78,10 @@ func TestFindBestAssetSkipsChecksumSidecars(t *testing.T) {
 	}
 
 	noSumURL, _, noSum := findBestAsset(
-		[]githubAsset{{Name: "WeKnora-Lite-App_0.9.1-r34_linux_amd64.tar.gz", BrowserDownloadURL: "https://example.invalid/tgz"}},
+		[]githubAsset{{
+			Name:               "WeKnora-Lite-App_0.9.1-r34_linux_amd64.tar.gz",
+			BrowserDownloadURL: "https://example.invalid/tgz",
+		}},
 		"linux", "amd64",
 	)
 	if noSumURL == "" || noSum != "" {
@@ -117,11 +126,11 @@ func TestVerifyFileSHA256(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/good":
-			fmt.Fprintf(w, "%s  file.exe\n", good)
+			_, _ = fmt.Fprintf(w, "%s  file.exe\n", good)
 		case "/bad":
-			fmt.Fprintf(w, "%s  file.exe\n", strings.Repeat("0", 64))
+			_, _ = fmt.Fprintf(w, "%s  file.exe\n", strings.Repeat("0", 64))
 		case "/garbage":
-			fmt.Fprint(w, "not-a-hash")
+			_, _ = fmt.Fprint(w, "not-a-hash")
 		default:
 			http.NotFound(w, r)
 		}
