@@ -692,12 +692,13 @@ del "%%~f0"
 	}
 }
 
-// macUpdaterScript renders the detached update script. It stages the new
-// bundle next to the old one, swaps by rename (rollback keeps the old app if
-// the swap cannot finish) and carries the user's .env across the swap; the
-// new bundle would otherwise ship .env from .env.lite.example and reset
-// SYSTEM_AES_KEY, JWT_SECRET and model endpoints. A failed update leaves the
-// old bundle in place rather than an empty install location.
+// macUpdaterScript renders the detached update script. The new bundle is
+// staged beside the old one and swapped in by rename; every step is
+// state-aware so a retry (direct or administrator) resumes an interrupted
+// swap instead of deleting the only copy of the old app. The user's .env is
+// carried across the swap; the new bundle would otherwise ship .env from
+// .env.lite.example and reset SYSTEM_AES_KEY, JWT_SECRET and model
+// endpoints.
 func macUpdaterScript(oldBundle, newBundle, mountPoint string) string {
 	return fmt.Sprintf(`#!/bin/bash
 sleep 2
@@ -706,11 +707,22 @@ NEW="%s"
 STAGING="$OLD.new"
 BACKUP="$OLD.bak"
 SAVED="$(mktemp /tmp/weknora-env.XXXXXX)"
-if [ -f "$OLD/Contents/Resources/.env" ]; then
-    cp "$OLD/Contents/Resources/.env" "$SAVED" || rm -f "$SAVED"
+SRC="$OLD"
+[ -d "$SRC" ] || SRC="$BACKUP"
+if [ -f "$SRC/Contents/Resources/.env" ]; then
+    cp "$SRC/Contents/Resources/.env" "$SAVED" || rm -f "$SAVED"
 else
     rm -f "$SAVED"
 fi
+swap() {
+    if [ -d "$BACKUP" ] && [ ! -d "$OLD" ]; then
+        # An earlier attempt already moved the old bundle aside; finish the
+        # swap without touching the backup.
+        mv "$STAGING" "$OLD"
+        return $?
+    fi
+    rm -rf "$BACKUP" && mv "$OLD" "$BACKUP" && mv "$STAGING" "$OLD"
+}
 if ! (rm -rf "$STAGING" && cp -a "$NEW" "$STAGING"); then
     ADMIN_CMD="rm -rf \\\"$STAGING\\\" && cp -a \\\"$NEW\\\" \\\"$STAGING\\\""
     osascript -e "do shell script \"$ADMIN_CMD\" with administrator privileges"
@@ -722,20 +734,20 @@ if [ ! -d "$STAGING" ]; then
     rm "$0"
     exit 1
 fi
-if ! (rm -rf "$BACKUP" && mv "$OLD" "$BACKUP" && mv "$STAGING" "$OLD"); then
-    ADMIN_CMD="rm -rf \\\"$BACKUP\\\" && mv \\\"$OLD\\\" \\\"$BACKUP\\\" && mv \\\"$STAGING\\\" \\\"$OLD\\\""
+if ! swap; then
+    ADMIN_CMD="if [ -d \\\"$BACKUP\\\" ] && [ ! -d \\\"$OLD\\\" ]; then mv \\\"$STAGING\\\" \\\"$OLD\\\"; else rm -rf \\\"$BACKUP\\\" && mv \\\"$OLD\\\" \\\"$BACKUP\\\" && mv \\\"$STAGING\\\" \\\"$OLD\\\"; fi"
     osascript -e "do shell script \"$ADMIN_CMD\" with administrator privileges"
 fi
-if [ -d "$BACKUP" ] && [ ! -d "$OLD" ]; then
+if [ -d "$BACKUP" ] && [ ! -d "$OLD" ] && [ ! -d "$STAGING" ]; then
     mv "$BACKUP" "$OLD" 2>/dev/null
 fi
 if [ -d "$OLD" ] && [ -f "$SAVED" ]; then
     cp "$SAVED" "$OLD/Contents/Resources/.env" || true
 fi
 rm -f "$SAVED"
-rm -rf "$BACKUP"
 hdiutil detach "%s" -force
 if [ -d "$OLD" ]; then
+    rm -rf "$BACKUP"
     open "$OLD"
 else
     open "$STAGING"

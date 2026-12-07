@@ -21,6 +21,9 @@ func TestMacUpdaterScriptReplacesBundleInPlace(t *testing.T) {
 		`NEW="` + newBundle + `"`,
 		`STAGING="$OLD.new"`,
 		`BACKUP="$OLD.bak"`,
+		`SRC="$OLD"`,
+		`swap() {`,
+		`if [ -d "$BACKUP" ] && [ ! -d "$OLD" ]; then`,
 		`mv "$STAGING" "$OLD"`,
 		`cp "$SAVED" "$OLD/Contents/Resources/.env"`,
 	} {
@@ -136,6 +139,42 @@ func TestMacUpdaterScriptSwapPreservesEnvAndSiblings(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.oldBundle, "Contents", "MacOS", "new-marker")); err != nil {
 		t.Fatalf("bundle was not replaced with the new version: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.sibling, "keep")); err != nil {
+		t.Fatalf("sibling in the parent directory was deleted: %v", err)
+	}
+}
+
+// TestMacUpdaterScriptResumesInterruptedSwap covers a retry after an earlier
+// attempt moved the old bundle aside but could not finish: the resume must
+// finish the swap without deleting the backup that holds the only old app.
+func TestMacUpdaterScriptResumesInterruptedSwap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the updater script only runs on macOS")
+	}
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+
+	f := newUpdaterFixture(t)
+	backup := f.oldBundle + ".bak"
+	if err := os.Rename(f.oldBundle, backup); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.run(t, f.newBundle); err != nil {
+		t.Fatalf("resume run failed: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(f.oldBundle, "Contents", "MacOS", "new-marker")); err != nil {
+		t.Fatalf("resume did not complete the swap: %v", err)
+	}
+	if _, err := os.Stat(backup); err == nil {
+		t.Fatal("backup should be cleaned up after a successful swap")
+	}
+	env, err := os.ReadFile(filepath.Join(f.oldBundle, "Contents", "Resources", ".env"))
+	if err != nil || string(env) != "SYSTEM_AES_KEY=custom\n" {
+		t.Fatalf(".env must be carried over from the backed-up bundle, got %q (err %v)", env, err)
 	}
 	if _, err := os.Stat(filepath.Join(f.sibling, "keep")); err != nil {
 		t.Fatalf("sibling in the parent directory was deleted: %v", err)
