@@ -409,7 +409,8 @@ func verifyFileSHA256(path string, checksumURL string) error {
 // trustworthy, but a name with path separators or control characters would
 // let the download escape the temp directory or corrupt later shell steps.
 func safeAssetName(name string) bool {
-	if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) {
+	if name == "" || name == "." || name == ".." ||
+		name != filepath.Base(name) || strings.ContainsAny(name, `/\`) {
 		return false
 	}
 	for _, r := range name {

@@ -169,6 +169,8 @@ func TestSafeAssetName(t *testing.T) {
 	}
 	for _, name := range []string{
 		"",
+		".",
+		"..",
 		"../evil",
 		"a/b",
 		`a\b`,
