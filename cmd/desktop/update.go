@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +31,111 @@ type githubRelease struct {
 	TagName string        `json:"tag_name"`
 	HTMLURL string        `json:"html_url"`
 	Assets  []githubAsset `json:"assets"`
+}
+
+// releaseVersion is the comparable part of a WeKnora-Plus release tag. The
+// upstream X.Y.Z is compared first; for the same upstream base, a release with
+// an rN suffix is newer than one without it, and larger rN wins.
+type releaseVersion struct {
+	major, minor, patch int
+	sequence            int
+	hasSequence         bool
+}
+
+func parseReleaseVersion(value string) (releaseVersion, bool) {
+	value = strings.TrimPrefix(value, "weknora-plus-")
+	value = strings.TrimPrefix(value, "v")
+	if i := strings.IndexByte(value, '+'); i >= 0 {
+		value = value[:i]
+	}
+
+	var parsed releaseVersion
+	if i := strings.LastIndex(value, "-r"); i >= 0 {
+		if sequence, err := strconv.Atoi(value[i+2:]); err == nil {
+			parsed.sequence = sequence
+			parsed.hasSequence = true
+			value = value[:i]
+		}
+	}
+	if i := strings.IndexByte(value, '-'); i >= 0 {
+		value = value[:i]
+	}
+	parts := strings.Split(value, ".")
+	if len(parts) != 3 {
+		return releaseVersion{}, false
+	}
+	numbers := make([]int, 3)
+	for i, part := range parts {
+		number, err := strconv.Atoi(part)
+		if err != nil {
+			return releaseVersion{}, false
+		}
+		numbers[i] = number
+	}
+	parsed.major, parsed.minor, parsed.patch = numbers[0], numbers[1], numbers[2]
+	return parsed, true
+}
+
+// normalizeReleaseTag accepts both the historical "vX.Y.Z" tags and the
+// fork's "weknora-plus-vX.Y.Z-rN" tags without double-prefixing the latter.
+func normalizeReleaseTag(tag string) string {
+	if strings.HasPrefix(tag, "v") || strings.HasPrefix(tag, "weknora-plus-v") {
+		return tag
+	}
+	return "v" + tag
+}
+
+func compareReleaseVersions(a, b releaseVersion) int {
+	if a.major != b.major {
+		if a.major > b.major {
+			return 1
+		}
+		return -1
+	}
+	if a.minor != b.minor {
+		if a.minor > b.minor {
+			return 1
+		}
+		return -1
+	}
+	if a.patch != b.patch {
+		if a.patch > b.patch {
+			return 1
+		}
+		return -1
+	}
+	if a.hasSequence != b.hasSequence {
+		if a.hasSequence {
+			return 1
+		}
+		return -1
+	}
+	if a.sequence > b.sequence {
+		return 1
+	}
+	if a.sequence < b.sequence {
+		return -1
+	}
+	return 0
+}
+
+func isNewerRelease(latest, current string) bool {
+	latestVersion, latestOK := parseReleaseVersion(latest)
+	currentVersion, currentOK := parseReleaseVersion(current)
+	if latestOK && currentOK {
+		return compareReleaseVersions(latestVersion, currentVersion) > 0
+	}
+
+	latestSemver := latest
+	if !strings.HasPrefix(latestSemver, "v") {
+		latestSemver = "v" + latestSemver
+	}
+	currentSemver := current
+	if !strings.HasPrefix(currentSemver, "v") {
+		currentSemver = "v" + currentSemver
+	}
+	return semver.IsValid(latestSemver) && semver.IsValid(currentSemver) &&
+		semver.Compare(latestSemver, currentSemver) > 0
 }
 
 func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, autoDownload bool) {
@@ -50,14 +158,14 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 		}
 
 		client := &http.Client{Timeout: 10 * time.Second}
-		req, err := http.NewRequest("GET", "https://api.github.com/repos/Tencent/WeKnora/releases/latest", nil)
+		req, err := http.NewRequest("GET", "https://api.github.com/repos/MisonL/WeKnora-Plus/releases/latest", nil)
 		if err != nil {
 			logger.Warnf(context.Background(), "Check update failed: %v", err)
 			return
 		}
 
 		// Add User-Agent header which is required/recommended by GitHub API
-		req.Header.Set("User-Agent", "WeKnora-Lite-Desktop-App")
+		req.Header.Set("User-Agent", "WeKnora-Plus-Lite-Desktop-App")
 
 		// Add Authorization header if GITHUB_TOKEN is present to increase rate limit
 		if token := os.Getenv("GITHUB_TOKEN"); token != "" {
@@ -104,46 +212,50 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 			return
 		}
 
-		latestVersion := release.TagName
-		if !strings.HasPrefix(latestVersion, "v") {
-			latestVersion = "v" + latestVersion
-		}
+		// parseReleaseVersion strips the fork prefix itself; adding a
+		// leading "v" here would produce "vweknora-plus-..." and make a
+		// real r34 tag unparseable.
+		latestVersion := normalizeReleaseTag(release.TagName)
 
-		if semver.IsValid(latestVersion) && semver.IsValid(currentVersion) {
-			if semver.Compare(latestVersion, currentVersion) > 0 {
-				assetURL, assetName := findBestAsset(release.Assets, runtime.GOOS, runtime.GOARCH)
+		if isNewerRelease(latestVersion, currentVersion) {
+			assetURL, assetName, checksumURL := findBestAsset(release.Assets, runtime.GOOS, runtime.GOARCH)
 
-				if autoDownload && assetURL != "" {
-					// Silent download in background
-					downloadAndInstall(ctx, assetURL, assetName, currentVersion, latestVersion, true)
-					return
-				}
-
-				msg := fmt.Sprintf("A new version of WeKnora Lite is available!\n\nCurrent version: %s\nLatest version: %s\n\nWould you like to download it now?", currentVersion, latestVersion)
-				choice, _ := wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
-					Type:          wailsruntime.InfoDialog,
-					Title:         "Update Available",
-					Message:       msg,
-					Buttons:       []string{"Download", "Cancel"},
-					DefaultButton: "Download",
-				})
-				if choice == "Download" {
-					if assetURL != "" {
-						downloadAndInstall(ctx, assetURL, assetName, currentVersion, latestVersion, false)
-					} else {
-						// Fallback to opening the release page if no specific asset is found
-						wailsruntime.BrowserOpenURL(ctx, release.HTMLURL)
-					}
-				}
+			if autoDownload && assetURL != "" {
+				// Silent download in background
+				downloadAndInstall(ctx, assetURL, assetName, checksumURL, latestVersion, true)
 				return
 			}
+
+			msg := fmt.Sprintf(
+				"A new version of WeKnora-Plus Lite is available!\n\n"+
+					"Current version: %s\nLatest version: %s\n\n"+
+					"Would you like to download it now?",
+				currentVersion, latestVersion)
+			choice, _ := wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
+				Type:          wailsruntime.InfoDialog,
+				Title:         "Update Available",
+				Message:       msg,
+				Buttons:       []string{"Download", "Cancel"},
+				DefaultButton: "Download",
+			})
+			if choice == "Download" {
+				if assetURL != "" {
+					downloadAndInstall(ctx, assetURL, assetName, checksumURL, latestVersion, false)
+				} else {
+					// Fallback to opening the release page if no specific asset is found
+					wailsruntime.BrowserOpenURL(ctx, release.HTMLURL)
+				}
+			}
+			return
 		}
 
 		if showUpToDate {
 			wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
-				Type:          wailsruntime.InfoDialog,
-				Title:         "Up to Date",
-				Message:       fmt.Sprintf("You are using the latest version of WeKnora Lite.\n\nCurrent version: %s", currentVersion),
+				Type:  wailsruntime.InfoDialog,
+				Title: "Up to Date",
+				Message: fmt.Sprintf(
+					"You are using the latest version of WeKnora-Plus Lite.\n\n"+
+						"Current version: %s", currentVersion),
 				Buttons:       []string{"OK"},
 				DefaultButton: "OK",
 			})
@@ -151,7 +263,23 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 	}()
 }
 
-func findBestAsset(assets []githubAsset, goos, goarch string) (string, string) {
+func findBestAsset(assets []githubAsset, goos, goarch string) (string, string, string) {
+	// Only the desktop installer family is installable here. Sidecar checksum
+	// assets carry the same OS/arch keywords, and the Lite server archives
+	// (WeKnora-lite_*) and CLI archives (weknora-cli_*) match the keywords too;
+	// neither is an installable update for this app.
+	packages := make([]githubAsset, 0, len(assets))
+	for _, asset := range assets {
+		lower := strings.ToLower(asset.Name)
+		if strings.HasSuffix(lower, ".sha256") || !strings.HasPrefix(lower, "weknora-lite-app_") {
+			continue
+		}
+		packages = append(packages, asset)
+	}
+	pick := func(asset githubAsset) (string, string, string) {
+		return asset.BrowserDownloadURL, asset.Name, checksumURLFor(assets, asset.Name)
+	}
+
 	osKeyword := ""
 	switch goos {
 	case "darwin":
@@ -171,49 +299,155 @@ func findBestAsset(assets []githubAsset, goos, goarch string) (string, string) {
 	}
 
 	// 1. Try to match both OS and Arch
-	for _, asset := range assets {
+	for _, asset := range packages {
 		name := strings.ToLower(asset.Name)
 		if strings.Contains(name, osKeyword) && (strings.Contains(name, archKeyword) || strings.Contains(name, "universal") || strings.Contains(name, "aarch64")) {
-			return asset.BrowserDownloadURL, asset.Name
+			return pick(asset)
 		}
 	}
 
 	// 2. Try to match OS only (e.g. universal binaries without arch in name)
-	for _, asset := range assets {
+	for _, asset := range packages {
 		name := strings.ToLower(asset.Name)
 		if strings.Contains(name, osKeyword) {
-			return asset.BrowserDownloadURL, asset.Name
+			return pick(asset)
 		}
 	}
 
 	// 3. MacOS specific fallback (e.g. .dmg)
 	if goos == "darwin" {
-		for _, asset := range assets {
+		for _, asset := range packages {
 			if strings.HasSuffix(strings.ToLower(asset.Name), ".dmg") {
-				return asset.BrowserDownloadURL, asset.Name
+				return pick(asset)
 			}
 		}
 	}
 
 	// 4. Windows specific fallback (e.g. .exe)
 	if goos == "windows" {
-		for _, asset := range assets {
+		for _, asset := range packages {
 			if strings.HasSuffix(strings.ToLower(asset.Name), ".exe") {
-				return asset.BrowserDownloadURL, asset.Name
+				return pick(asset)
 			}
 		}
 	}
 
-	return "", ""
+	return "", "", ""
 }
 
-func downloadAndInstall(ctx context.Context, url string, filename string, currentVersion string, latestVersion string, silent bool) {
+// checksumURLFor returns the download URL of the .sha256 sidecar published
+// next to assetName, or "" when the release carries none.
+func checksumURLFor(assets []githubAsset, assetName string) string {
+	for _, asset := range assets {
+		if asset.Name == assetName+".sha256" {
+			return asset.BrowserDownloadURL
+		}
+	}
+	return ""
+}
+
+// parseChecksumLine extracts the hash from a .sha256 sidecar ("<hash>
+// <filename>", as written by sha256sum/shasum). A bare hash is accepted too.
+func parseChecksumLine(content string) (string, error) {
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		hash := strings.ToLower(fields[0])
+		if len(hash) != sha256.Size*2 {
+			return "", fmt.Errorf("malformed checksum line %q", line)
+		}
+		if _, err := hex.DecodeString(hash); err != nil {
+			return "", fmt.Errorf("malformed checksum line %q", line)
+		}
+		return hash, nil
+	}
+	return "", fmt.Errorf("checksum file is empty")
+}
+
+// verifyFileSHA256 checks a downloaded update against the checksum published
+// with its release, so a truncated, corrupted or substituted download is
+// refused before the installer is offered or applied.
+func verifyFileSHA256(path string, checksumURL string) error {
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Get(checksumURL)
+	if err != nil {
+		return fmt.Errorf("fetch checksum: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("fetch checksum: server returned status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return fmt.Errorf("read checksum: %w", err)
+	}
+	expected, err := parseChecksumLine(string(body))
+	if err != nil {
+		return err
+	}
+
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open downloaded file: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, file); err != nil {
+		return fmt.Errorf("hash downloaded file: %w", err)
+	}
+	actual := hex.EncodeToString(hasher.Sum(nil))
+	if !strings.EqualFold(actual, expected) {
+		return fmt.Errorf("checksum mismatch: expected %s, got %s", expected, actual)
+	}
+	return nil
+}
+
+// safeAssetName reports whether a release asset name may be used as a plain
+// file name inside the temp directory. Release metadata is normally
+// trustworthy, but a name with path separators or control characters would
+// let the download escape the temp directory or corrupt later shell steps.
+func safeAssetName(name string) bool {
+	if name == "" || name == "." || name == ".." ||
+		name != filepath.Base(name) || strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func downloadAndInstall(
+	ctx context.Context, url string, filename string, checksumURL string,
+	latestVersion string, silent bool,
+) {
 	tempDir := os.TempDir()
 	savePath := filepath.Join(tempDir, filename)
 
 	go func() {
+		if !safeAssetName(filename) {
+			logger.Warnf(context.Background(), "Refusing to download asset with unsafe name %q", filename)
+			if !silent {
+				_, _ = wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
+					Type:  wailsruntime.ErrorDialog,
+					Title: "Update Failed",
+					Message: "The update asset name is not a plain file name;\n\n" +
+						"Download the update manually from the release page.",
+					Buttons:       []string{"OK"},
+					DefaultButton: "OK",
+				})
+			}
+			return
+		}
 		logger.Infof(context.Background(), "Starting download from %s to %s", url, savePath)
-		resp, err := http.Get(url)
+		// A whole installer may take minutes on a slow link; the timeout only
+		// bounds a stalled transfer so a hung connection cannot block forever.
+		downloadClient := &http.Client{Timeout: 10 * time.Minute}
+		resp, err := downloadClient.Get(url)
 		if err != nil {
 			logger.Warnf(context.Background(), "Download failed: %v", err)
 			if !silent {
@@ -262,6 +496,8 @@ func downloadAndInstall(ctx context.Context, url string, filename string, curren
 		_, err = io.Copy(out, resp.Body)
 		if err != nil {
 			logger.Warnf(context.Background(), "Error occurred during download copying: %v", err)
+			_ = out.Close()
+			_ = os.Remove(savePath)
 			if !silent {
 				wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
 					Type:          wailsruntime.ErrorDialog,
@@ -273,14 +509,67 @@ func downloadAndInstall(ctx context.Context, url string, filename string, curren
 			}
 			return
 		}
+		if err := out.Close(); err != nil {
+			logger.Warnf(context.Background(), "Failed to finish writing the update file: %v", err)
+			_ = os.Remove(savePath)
+			if !silent {
+				_, _ = wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
+					Type:          wailsruntime.ErrorDialog,
+					Title:         "Save Failed",
+					Message:       fmt.Sprintf("Failed to save the update file:\n%v", err),
+					Buttons:       []string{"OK"},
+					DefaultButton: "OK",
+				})
+			}
+			return
+		}
+
+		// The updater installs whatever it downloaded, so the checksum
+		// published with the release must match before the file is offered.
+		// A release without a sidecar is treated as unverifiable and refused.
+		if checksumURL == "" {
+			logger.Warnf(context.Background(), "Release publishes no checksum for %s; refusing the update", filename)
+			_ = os.Remove(savePath)
+			if !silent {
+				_, _ = wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
+					Type:  wailsruntime.ErrorDialog,
+					Title: "Update Not Verified",
+					Message: fmt.Sprintf(
+						"The release does not publish a checksum for %s, so the download cannot be verified.\n\n"+
+							"Download the update manually from the release page.", filename),
+					Buttons:       []string{"OK"},
+					DefaultButton: "OK",
+				})
+			}
+			return
+		}
+		if err := verifyFileSHA256(savePath, checksumURL); err != nil {
+			logger.Warnf(context.Background(), "Update verification failed: %v", err)
+			_ = os.Remove(savePath)
+			if !silent {
+				_, _ = wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
+					Type:  wailsruntime.ErrorDialog,
+					Title: "Update Not Verified",
+					Message: fmt.Sprintf(
+						"The downloaded update failed verification:\n%v\n\n"+
+							"Download the update manually from the release page.", err),
+					Buttons:       []string{"OK"},
+					DefaultButton: "OK",
+				})
+			}
+			return
+		}
 
 		logger.Infof(context.Background(), "Download completed successfully: %s", savePath)
 
 		// Prompt user to restart
 		choice, _ := wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
-			Type:          wailsruntime.InfoDialog,
-			Title:         "Update Ready",
-			Message:       fmt.Sprintf("WeKnora Lite %s has been downloaded successfully.\n\nWould you like to restart and install the new version now?", latestVersion),
+			Type:  wailsruntime.InfoDialog,
+			Title: "Update Ready",
+			Message: fmt.Sprintf(
+				"WeKnora-Plus Lite %s has been downloaded successfully.\n\n"+
+					"Would you like to restart and install the new version now?",
+				latestVersion),
 			Buttons:       []string{"Restart Now", "Later"},
 			DefaultButton: "Restart Now",
 		})

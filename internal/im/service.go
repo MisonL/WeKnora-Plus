@@ -344,9 +344,35 @@ type AdapterFactory func(ctx context.Context, channel *IMChannel, msgHandler fun
 
 // inflightEntry tracks a running QA request, keyed by userKey in the inflight map.
 type inflightEntry struct {
-	cancel             context.CancelFunc
+	cancel context.CancelFunc
+
+	mu                 sync.Mutex
 	sessionID          string // set after assistant message is created
 	assistantMessageID string // set after assistant message is created
+}
+
+// setIDs records the assistant message identity once it exists. The QA
+// goroutine writes it while /stop may read it from another goroutine.
+func (e *inflightEntry) setIDs(sessionID, messageID string) {
+	e.mu.Lock()
+	e.sessionID, e.assistantMessageID = sessionID, messageID
+	e.mu.Unlock()
+}
+
+// ids returns the recorded assistant message identity as one consistent pair.
+func (e *inflightEntry) ids() (string, string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.sessionID, e.assistantMessageID
+}
+
+// trackInflight registers the running request and returns the cleanup that
+// removes only this request's entry. A newer request from the same user
+// replaces the stored entry; the older request's cleanup must not delete the
+// replacement, or /stop can no longer find the newer request.
+func (s *Service) trackInflight(userKey string, entry *inflightEntry) (release func()) {
+	s.inflight.Store(userKey, entry)
+	return func() { s.inflight.CompareAndDelete(userKey, entry) }
 }
 
 // Service orchestrates IM message handling:
@@ -1604,12 +1630,23 @@ func (s *Service) storeInflightMapping(ctx context.Context, userKey, sessionID, 
 	}
 }
 
-// clearInflightMapping removes the inflight mapping from Redis.
-func (s *Service) clearInflightMapping(ctx context.Context, userKey string) {
+// clearInflightScript deletes the inflight mapping only when it still holds
+// the caller's own value: a newer request from the same user has overwritten
+// the key, and removing it would break cross-instance /stop for that request.
+var clearInflightScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+`)
+
+// clearInflightMapping removes this request's inflight mapping from Redis,
+// leaving a newer request's mapping untouched.
+func (s *Service) clearInflightMapping(ctx context.Context, userKey, sessionID, messageID string) {
 	if s.redis == nil {
 		return
 	}
-	s.redis.Del(ctx, RedisKeyInflight+userKey)
+	clearInflightScript.Run(ctx, s.redis, []string{RedisKeyInflight + userKey}, sessionID+":"+messageID)
 }
 
 // loadInflightMapping retrieves (sessionID, messageID) from Redis.
@@ -1780,10 +1817,14 @@ func (s *Service) GetChannelByIDAndTenant(channelID string, tenantID uint64) (*I
 //
 // Single-instance mode (no Redis): uses a local sync.Map, which is sufficient
 // when only one instance receives messages.
-func (s *Service) isDuplicate(ctx context.Context, channelID, messageID string) bool {
+func (s *Service) isDuplicate(ctx context.Context, channelID, chatID, messageID string) bool {
 	// Message ids are only unique within their platform conversation (Telegram
-	// numbers them per chat), so the key carries the channel that received it.
+	// numbers them per chat), so the key carries both the channel and the
+	// chat. An empty chat id falls back to the channel-level key.
 	key := RedisKeyDedup + channelID + ":" + messageID
+	if chatID != "" {
+		key = RedisKeyDedup + channelID + ":" + chatID + ":" + messageID
+	}
 	if s.redis != nil {
 		ok, err := s.redis.SetNX(ctx, key, "1", dedupTTL).Result()
 		if err == nil {
@@ -1799,11 +1840,23 @@ func (s *Service) isDuplicate(ctx context.Context, channelID, messageID string) 
 	return loaded
 }
 
+// withIMMessageFields stamps the identifiers of one inbound IM message onto
+// ctx so every log line derived from it names the channel, sender and
+// message. Without it a bot that silently stopped replying left nothing
+// searchable behind.
+func withIMMessageFields(ctx context.Context, channelID string, msg *IncomingMessage) context.Context {
+	ctx = logger.WithField(ctx, "im_channel", channelID)
+	ctx = logger.WithField(ctx, "im_user", msg.UserID)
+	return logger.WithField(ctx, "im_msg", msg.MessageID)
+}
+
 // HandleMessage processes an incoming IM message end-to-end using channel config.
 func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, channelID string) error {
+	ctx = withIMMessageFields(ctx, channelID, msg)
+
 	// Dedup: skip if this message was already processed (IM platforms may retry)
 	if msg.MessageID != "" {
-		if s.isDuplicate(ctx, channelID, msg.MessageID) {
+		if s.isDuplicate(ctx, channelID, msg.ChatID, msg.MessageID) {
 			logger.Infof(ctx, "[IM] Skipping duplicate message: %s", msg.MessageID)
 			return nil
 		}
@@ -2083,8 +2136,7 @@ func (s *Service) executeQARequest(req *qaRequest) {
 
 	// Track in-flight request so /stop can cancel it.
 	entry := &inflightEntry{cancel: req.cancel}
-	s.inflight.Store(req.userKey, entry)
-	defer s.inflight.Delete(req.userKey)
+	defer s.trackInflight(req.userKey, entry)()
 
 	// Check if a pre-execution /stop was issued while this request was queued.
 	if s.checkAndClearStopMarker(ctx, req.userKey) {
@@ -2297,8 +2349,7 @@ func (s *Service) handleCommand(
 			e := raw.(*inflightEntry)
 			e.cancel()
 			localStopped = true
-			localSessionID = e.sessionID
-			localMessageID = e.assistantMessageID
+			localSessionID, localMessageID = e.ids()
 			logger.Infof(ctx, "[IM] Cancelled in-flight QA: key=%s", inflightKey)
 		}
 
@@ -2937,12 +2988,10 @@ func (s *Service) handleMessageStream(ctx context.Context, msg *IncomingMessage,
 	// Register inflight mapping so cross-instance /stop can find this request
 	// and write a stop event to StreamManager.
 	if raw, ok := s.inflight.Load(userKey); ok {
-		e := raw.(*inflightEntry)
-		e.sessionID = session.ID
-		e.assistantMessageID = assistantMsg.ID
+		raw.(*inflightEntry).setIDs(session.ID, assistantMsg.ID)
 	}
 	s.storeInflightMapping(qaCtx, userKey, session.ID, assistantMsg.ID)
-	defer s.clearInflightMapping(ctx, userKey)
+	defer s.clearInflightMapping(ctx, userKey, session.ID, assistantMsg.ID)
 
 	// Start StreamManager stop watcher — mirrors web's handleAgentEventsForSSE
 	// stop detection. Cancels qaCtx if a stop event is written by any instance.
@@ -3096,8 +3145,13 @@ loop:
 		answer = imNoAnswerFallback
 	}
 
+	// Event-bus handlers (references, agent complete) touch the same message
+	// under bufMu; the terminal state must not race them while the stream's
+	// last callbacks may still be in flight.
+	bufMu.Lock()
 	assistantMsg.Content = answer
 	assistantMsg.IsCompleted = true
+	bufMu.Unlock()
 	if err := s.messageService.UpdateMessage(outCtx, assistantMsg); err != nil {
 		logger.Warnf(ctx, "[IM] Failed to update assistant message: %v", err)
 	}
@@ -3242,12 +3296,10 @@ func (s *Service) runQA(ctx context.Context, session *types.Session, query strin
 
 	// Register inflight mapping for cross-instance /stop via StreamManager.
 	if raw, ok := s.inflight.Load(userKey); ok {
-		e := raw.(*inflightEntry)
-		e.sessionID = session.ID
-		e.assistantMessageID = assistantMsg.ID
+		raw.(*inflightEntry).setIDs(session.ID, assistantMsg.ID)
 	}
 	s.storeInflightMapping(ctx, userKey, session.ID, assistantMsg.ID)
-	defer s.clearInflightMapping(ctx, userKey)
+	defer s.clearInflightMapping(ctx, userKey, session.ID, assistantMsg.ID)
 
 	// Start StreamManager stop watcher.
 	go func() {

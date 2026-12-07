@@ -373,6 +373,10 @@ func (h *ChunkHandler) UpsertGeneratedQuestion(c *gin.Context) {
 	}
 	item, err := h.service.UpsertGeneratedQuestion(c.Request.Context(), chunkID, req.QuestionID, req.Question)
 	if err != nil {
+		if stderrors.Is(err, service.ErrChunkRevisionConflict) {
+			_ = c.Error(errors.NewConflictError("Chunk was modified by another user; refresh and retry"))
+			return
+		}
 		c.Error(errors.NewBadRequestError(err.Error()))
 		return
 	}
@@ -500,6 +504,10 @@ func (h *ChunkHandler) DeleteGeneratedQuestion(c *gin.Context) {
 
 	if err := h.service.DeleteGeneratedQuestion(ctx, chunkID, req.QuestionID); err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
+		if stderrors.Is(err, service.ErrChunkRevisionConflict) {
+			_ = c.Error(errors.NewConflictError("Chunk was modified by another user; refresh and retry"))
+			return
+		}
 		c.Error(errors.NewBadRequestError(err.Error()))
 		return
 	}

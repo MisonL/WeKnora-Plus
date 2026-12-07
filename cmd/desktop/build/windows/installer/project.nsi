@@ -92,10 +92,21 @@ Section
 
     ; Paths are relative to cmd/desktop/build/windows/installer.
     File "..\..\..\..\..\LICENSE"
+    File "..\..\..\..\..\NOTICE"
     File "..\..\..\..\..\THIRD_PARTY_NOTICES.md"
     SetOutPath "$INSTDIR\licenses"
     File /r "..\..\..\..\..\licenses\*"
+    ; The embedded backend serves the SPA from .\web (internal/router
+    ; serveFrontendStatic) and reads config, sqlite migrations and .env from
+    ; the install directory; without them the app cannot start.
+    SetOutPath "$INSTDIR\web"
+    File /r "..\..\..\..\..\frontend\dist\*"
+    SetOutPath "$INSTDIR\config"
+    File /r "..\..\..\..\..\config\*"
+    SetOutPath "$INSTDIR\migrations\sqlite"
+    File /r "..\..\..\..\..\migrations\sqlite\*"
     SetOutPath $INSTDIR
+    File /oname=.env "..\..\..\..\..\.env.lite.example"
 
     CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
     CreateShortCut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"

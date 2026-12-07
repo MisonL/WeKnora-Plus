@@ -1,5 +1,10 @@
 *.sh text eol=lf
 
+# License manifests are parsed with anchored field regexes (64-hex checksum
+# column, version cross-check against go.mod); CRLF checkouts on Windows break
+# those anchors in scripts/check-license-bundle.sh and copy-licenses.sh.
+licenses/** text eol=lf
+
 # Force LF on Go source + JSON golden fixtures so Windows checkouts
 # (with default core.autocrlf=true) don't trip byte-equal comparisons in
 # acceptance/contract envelope tests.

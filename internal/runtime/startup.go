@@ -6,7 +6,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"sync/atomic"
 
 	"github.com/gin-gonic/gin"
 
@@ -19,15 +18,14 @@ import (
 // route (we have ~150 of them). DebugMode features (panic recovery
 // stacktraces, runtime warnings) are preserved.
 //
-// In place of the per-route spam, prints a single summary line at the
-// end of router build with the route count.
+// The one-line route-count summary is printed by LogGinRouteCount.
 //
 // Call once at the start of main(), before container.BuildContainer.
 func SilenceGinRouteSpam() {
-	var count int64
-	gin.DebugPrintRouteFunc = func(httpMethod, absolutePath, handlerName string, nuHandlers int) {
-		atomic.AddInt64(&count, 1)
-	}
+	// Gin only invokes this callback in debug mode; in release mode route
+	// registration never reaches it, so the count must come from the built
+	// engine (LogGinRouteCount) instead of counting calls here.
+	gin.DebugPrintRouteFunc = func(string, string, string, int) {}
 	// gin.DebugPrintFunc handles non-route debug lines (e.g. "Listening
 	// and serving HTTP"). Route them through the structured logger so
 	// they share the same format as the rest of startup.
@@ -40,22 +38,17 @@ func SilenceGinRouteSpam() {
 		}
 		logger.Info(context.Background(), "[gin] "+msg)
 	}
-	// Expose a way to print the suppressed count once routes are wired up.
-	ginRouteCount = &count
 }
 
-// ginRouteCount is set by SilenceGinRouteSpam and read by LogGinRouteCount
-// so callers can print a one-line summary after router build.
-var ginRouteCount *int64
-
 // LogGinRouteCount writes a single summary line for the number of routes
-// Gin registered. Safe to call even if SilenceGinRouteSpam wasn't called
-// (it just becomes a no-op).
-func LogGinRouteCount(ctx context.Context) {
-	if ginRouteCount == nil {
+// registered on the engine. It counts engine.Routes() because Gin skips the
+// DebugPrintRouteFunc callback entirely in release mode, which made the old
+// callback counter report "registered 0 routes" in every production log.
+func LogGinRouteCount(ctx context.Context, engine *gin.Engine) {
+	if engine == nil {
 		return
 	}
-	logger.Infof(ctx, "[gin] registered %d routes", atomic.LoadInt64(ginRouteCount))
+	logger.Infof(ctx, "[gin] registered %d routes", len(engine.Routes()))
 }
 
 // envVarSpec describes one env var to surface in the startup banner.

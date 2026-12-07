@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -59,4 +60,27 @@ func TestMatchesKnowledgeListDelete(t *testing.T) {
 			require.Equal(t, tc.want, matchesKnowledgeListDelete(tc.taskType, []byte(tc.payload), tc.kid))
 		})
 	}
+}
+
+// A probe backend error must surface to the caller. The housekeeping delete
+// sweep uses HasQueuedDeleteTasksForKnowledge to decide whether a backlogged
+// delete is still alive: treating "cannot read the queue" as "no task" fails
+// rows that a live delete task still owns as soon as Redis hiccups.
+func TestQueueStateHasMatchPropagatesBackendErrors(t *testing.T) {
+	a := &asynqTaskInspector{}
+	matcher := func(string, []byte) bool { return false }
+	boom := errors.New("redis unavailable")
+	listBoom := func(string, ...asynq.ListOption) ([]*asynq.TaskInfo, error) {
+		return nil, boom
+	}
+	matched, err := a.queueStateHasMatch(context.Background(), "default", "pending", listBoom, matcher)
+	require.False(t, matched)
+	require.ErrorIs(t, err, boom, "backend errors must not be reported as no-match")
+
+	listMissing := func(string, ...asynq.ListOption) ([]*asynq.TaskInfo, error) {
+		return nil, asynq.ErrQueueNotFound
+	}
+	matched, err = a.queueStateHasMatch(context.Background(), "default", "pending", listMissing, matcher)
+	require.False(t, matched)
+	require.NoError(t, err, "a queue that never existed is a legitimate no-match")
 }

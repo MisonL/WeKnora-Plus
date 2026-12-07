@@ -228,7 +228,8 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 	// Set tag relations
 	if err := s.attachCreationTags(ctx, knowledge, tagIDs, replacement); err != nil {
 		logger.Errorf(ctx, "Failed to set knowledge tags, knowledge ID: %s, error: %v", knowledge.ID, err)
-		return nil, err
+		s.markKnowledgeCreationStepFailed(ctx, knowledge, "attach knowledge tags")
+		return knowledge, enqueueFailedError(knowledge)
 	}
 
 	// Enqueue document processing task to Asynq
@@ -242,7 +243,9 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 	}
 
 	lang := types.LanguageFromContextOrDefault(ctx)
+	requestID, _ := types.RequestIDFromContext(ctx)
 	taskPayload := types.DocumentProcessPayload{
+		RequestId:                requestID,
 		TenantID:                 tenantID,
 		KnowledgeID:              knowledge.ID,
 		KnowledgeBaseID:          kbID,
@@ -467,7 +470,8 @@ func (s *knowledgeService) createKnowledgeFromURL(ctx context.Context,
 	// Set tag relations
 	if err := s.attachCreationTags(ctx, knowledge, tagIDs, replacement); err != nil {
 		logger.Errorf(ctx, "Failed to set knowledge tags, knowledge ID: %s, error: %v", knowledge.ID, err)
-		return nil, err
+		s.markKnowledgeCreationStepFailed(ctx, knowledge, "attach knowledge tags")
+		return knowledge, enqueueFailedError(knowledge)
 	}
 
 	// Enqueue URL processing task to Asynq
@@ -480,7 +484,9 @@ func (s *knowledgeService) createKnowledgeFromURL(ctx context.Context,
 	}
 
 	lang := types.LanguageFromContextOrDefault(ctx)
+	requestID, _ := types.RequestIDFromContext(ctx)
 	taskPayload := types.DocumentProcessPayload{
+		RequestId:                requestID,
 		TenantID:                 tenantID,
 		KnowledgeID:              knowledge.ID,
 		KnowledgeBaseID:          kbID,
@@ -711,7 +717,8 @@ func (s *knowledgeService) createKnowledgeFromFileURLWithReplacement(
 	// Set tag relations
 	if err := s.attachCreationTags(ctx, knowledge, tagIDs, replacement); err != nil {
 		logger.Errorf(ctx, "Failed to set knowledge tags, knowledge ID: %s, error: %v", knowledge.ID, err)
-		return nil, err
+		s.markKnowledgeCreationStepFailed(ctx, knowledge, "attach knowledge tags")
+		return knowledge, enqueueFailedError(knowledge)
 	}
 
 	// Build async task payload
@@ -723,7 +730,9 @@ func (s *knowledgeService) createKnowledgeFromFileURLWithReplacement(
 	}
 
 	lang := types.LanguageFromContextOrDefault(ctx)
+	requestID, _ := types.RequestIDFromContext(ctx)
 	taskPayload := types.DocumentProcessPayload{
+		RequestId:                requestID,
 		TenantID:                 tenantID,
 		KnowledgeID:              knowledge.ID,
 		KnowledgeBaseID:          kbID,
@@ -883,7 +892,8 @@ func (s *knowledgeService) CreateKnowledgeFromManual(ctx context.Context,
 	// Set tag relations
 	if err := s.setAndAttachKnowledgeTags(ctx, tenantID, kbID, knowledge, payload.TagIDs); err != nil {
 		logger.Errorf(ctx, "Failed to set knowledge tags, knowledge ID: %s, error: %v", knowledge.ID, err)
-		return nil, err
+		s.markKnowledgeCreationStepFailed(ctx, knowledge, "attach knowledge tags")
+		return knowledge, enqueueFailedError(knowledge)
 	}
 
 	// Claim the body's files immediately, before publishing. A draft saved from
@@ -1010,7 +1020,9 @@ func (s *knowledgeService) createKnowledgeFromPassageInternal(ctx context.Contex
 		}
 
 		lang := types.LanguageFromContextOrDefault(ctx)
+		requestID, _ := types.RequestIDFromContext(ctx)
 		taskPayload := types.DocumentProcessPayload{
+			RequestId:                requestID,
 			TenantID:                 tenantID,
 			KnowledgeID:              knowledge.ID,
 			KnowledgeBaseID:          kbID,
@@ -1232,6 +1244,24 @@ func (s *knowledgeService) markKnowledgeEnqueueFailed(ctx context.Context, knowl
 	EndUploadWork(knowledge.ID)
 	if err := s.repo.UpdateKnowledge(ctx, knowledge); err != nil {
 		logger.Errorf(ctx, "Failed to mark knowledge as failed after enqueue error: %v", err)
+	}
+}
+
+// markKnowledgeCreationStepFailed records that a post-insert creation step
+// failed before any parse task was enqueued. Without the write-back the row
+// would sit pending until the housekeeping threshold, while the caller
+// believes the upload did not happen and retries into the duplicate check.
+func (s *knowledgeService) markKnowledgeCreationStepFailed(
+	ctx context.Context, knowledge *types.Knowledge, step string,
+) {
+	if knowledge == nil {
+		return
+	}
+	knowledge.ParseStatus = types.ParseStatusFailed
+	knowledge.ErrorMessage = "Failed to " + step
+	EndUploadWork(knowledge.ID)
+	if err := s.repo.UpdateKnowledge(ctx, knowledge); err != nil {
+		logger.Errorf(ctx, "Failed to mark knowledge as failed after %s error: %v", step, err)
 	}
 }
 

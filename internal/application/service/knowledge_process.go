@@ -1756,8 +1756,10 @@ func sampleLongContent(content string, maxChars int) string {
 func (s *knowledgeService) ProcessSummaryGeneration(ctx context.Context, t *asynq.Task) (retErr error) {
 	var payload types.SummaryGenerationPayload
 	if err := json.Unmarshal(t.Payload(), &payload); err != nil {
+		// See ProcessDocument: an unreadable payload must reach the
+		// dead-letter table, not be silently acked.
 		logger.Errorf(ctx, "Failed to unmarshal summary generation payload: %v", err)
-		return nil // Don't retry on unmarshal error
+		return fmt.Errorf("failed to unmarshal summary generation payload: %w", err)
 	}
 	logger.Infof(ctx, "Processing summary generation for knowledge: %s", payload.KnowledgeID)
 
@@ -2149,8 +2151,10 @@ func (s *knowledgeService) ProcessSummaryGeneration(ctx context.Context, t *asyn
 func (s *knowledgeService) ProcessQuestionGeneration(ctx context.Context, t *asynq.Task) (retErr error) {
 	var payload types.QuestionGenerationPayload
 	if err := json.Unmarshal(t.Payload(), &payload); err != nil {
+		// See ProcessDocument: an unreadable payload must reach the
+		// dead-letter table, not be silently acked.
 		logger.Errorf(ctx, "Failed to unmarshal question generation payload: %v", err)
-		return nil // Don't retry on unmarshal error
+		return fmt.Errorf("failed to unmarshal question generation payload: %w", err)
 	}
 	if len(payload.ChunkIDs) > 0 || payload.ChunkID != "" {
 		return s.processQuestionGenerationForChunks(ctx, t, payload)
@@ -3119,8 +3123,15 @@ func (s *knowledgeService) RegenerateChunkQuestions(
 	if err := chunk.SetDocumentMetadata(meta); err != nil {
 		return nil, err
 	}
-	if err := s.chunkRepo.UpdateChunk(ctx, chunk); err != nil {
+	// The reread above narrowed the race, but a full-row Save would still
+	// replay this snapshot over an edit landing between the read and the
+	// write; fence the metadata write on the reread revision instead.
+	applied, err := s.chunkRepo.UpdateChunkMetadataCAS(ctx, chunk, chunk.ContentRevision)
+	if err != nil {
 		return nil, err
+	}
+	if !applied {
+		return nil, ErrChunkRevisionConflict
 	}
 	if err := s.updateChunkVector(ctx, chunk.KnowledgeBaseID, []*types.Chunk{chunk}); err != nil {
 		return nil, err
@@ -3309,6 +3320,7 @@ func (s *knowledgeService) reparseKnowledge(
 	processOverrides *types.KnowledgeProcessOverrides,
 	tasksDequeued bool,
 ) (*types.Knowledge, error) {
+	requestID, _ := types.RequestIDFromContext(ctx)
 	logger.Info(ctx, "Start re-parsing knowledge")
 
 	existing, kb, err := loadKnowledgeWrite(ctx, s.repo, s.kbService, knowledgeID)
@@ -3477,6 +3489,7 @@ func (s *knowledgeService) reparseKnowledge(
 
 		lang := types.LanguageFromContextOrDefault(ctx)
 		taskPayload := types.DocumentProcessPayload{
+			RequestId:                requestID,
 			TenantID:                 tenantID,
 			KnowledgeID:              existing.ID,
 			KnowledgeBaseID:          existing.KnowledgeBaseID,
@@ -3532,6 +3545,7 @@ func (s *knowledgeService) reparseKnowledge(
 
 		lang := types.LanguageFromContextOrDefault(ctx)
 		taskPayload := types.DocumentProcessPayload{
+			RequestId:                requestID,
 			TenantID:                 tenantID,
 			KnowledgeID:              existing.ID,
 			KnowledgeBaseID:          existing.KnowledgeBaseID,
@@ -3586,6 +3600,7 @@ func (s *knowledgeService) reparseKnowledge(
 
 		lang := types.LanguageFromContextOrDefault(ctx)
 		taskPayload := types.DocumentProcessPayload{
+			RequestId:                requestID,
 			TenantID:                 tenantID,
 			KnowledgeID:              existing.ID,
 			KnowledgeBaseID:          existing.KnowledgeBaseID,
@@ -4171,10 +4186,18 @@ func (s *knowledgeService) settleKnowledgeBaseReadFailure(
 // ProcessManualUpdate handles Asynq manual knowledge update tasks.
 // It performs cleanup of old indexes/chunks (when NeedCleanup is true) and re-indexes the content.
 func (s *knowledgeService) ProcessManualUpdate(ctx context.Context, t *asynq.Task) error {
+	// Stamp the task ID before anything else so even the unmarshal failure
+	// below is attributable to a task.
+	taskID := taskIDFromContext(ctx)
+	ctx = logger.WithField(ctx, "asynq_task", taskID)
 	var payload types.ManualProcessPayload
 	if err := json.Unmarshal(t.Payload(), &payload); err != nil {
+		// Do not ack a task we could not read: nil tells asynq the work was
+		// done, so the task vanishes without retry, dead-letter row or state
+		// update. A plain error exhausts the retry budget and lands in the
+		// dead-letter table like the document process path.
 		logger.Errorf(ctx, "failed to unmarshal manual process task payload: %v", err)
-		return nil
+		return fmt.Errorf("failed to unmarshal manual process task payload: %w", err)
 	}
 
 	// Read the retry counters before the reservation: a budget refusal on the
@@ -4200,7 +4223,7 @@ func (s *knowledgeService) ProcessManualUpdate(ctx context.Context, t *asynq.Tas
 	}
 	defer releaseWork()
 
-	ctx = logger.WithRequestID(ctx, payload.RequestId)
+	ctx = logger.WithRequestID(ctx, taskRequestID(payload.RequestId, taskID))
 	ctx = logger.WithField(ctx, "manual_process", payload.KnowledgeID)
 	ctx = types.WithExecutionTenant(ctx, payload.TenantID)
 	if payload.Language != "" {
@@ -4353,12 +4376,42 @@ func (s *knowledgeService) markKnowledgeParseBudgetRefused(
 	}
 }
 
+// taskRequestID picks the request ID that ties a parse worker's log lines to
+// its origin. Upload paths carry the HTTP request ID in the payload; tasks
+// enqueued without one (legacy payloads, reparse, import) fall back to the
+// Asynq task ID so one task's retries still group.
+func taskRequestID(payloadRequestID, taskID string) string {
+	if payloadRequestID != "" {
+		return payloadRequestID
+	}
+	return taskID
+}
+
+// taskIDFromContext returns the ID of the task being handled: the value the
+// Lite SyncTaskExecutor stamped, or Asynq's native worker-context ID. Either
+// may be empty outside a worker.
+func taskIDFromContext(ctx context.Context) string {
+	if taskID, ok := types.TaskIDFromContext(ctx); ok {
+		return taskID
+	}
+	taskID, _ := asynq.GetTaskID(ctx)
+	return taskID
+}
+
 // ProcessDocument handles Asynq document processing tasks
 func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) error {
+	// Stamp the task ID before anything else so even the unmarshal failure
+	// below is attributable to a task.
+	taskID := taskIDFromContext(ctx)
+	ctx = logger.WithField(ctx, "asynq_task", taskID)
 	var payload types.DocumentProcessPayload
 	if err := json.Unmarshal(t.Payload(), &payload); err != nil {
+		// Do not ack a task we could not read: nil told asynq the work was
+		// done, so the task vanished without retry, dead-letter row or state
+		// update. A plain error exhausts the retry budget and lands in the
+		// dead-letter table like the FAQ import path.
 		logger.Errorf(ctx, "failed to unmarshal document process task payload: %v", err)
-		return nil
+		return fmt.Errorf("failed to unmarshal document process task payload: %w", err)
 	}
 
 	// 获取任务重试信息，用于判断是否是最后一次重试。Lite 模式的执行器不提供
@@ -4392,7 +4445,7 @@ func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) e
 	}
 	defer releaseWork()
 
-	ctx = logger.WithRequestID(ctx, payload.RequestId)
+	ctx = logger.WithRequestID(ctx, taskRequestID(payload.RequestId, taskID))
 	ctx = logger.WithField(ctx, "document_process", payload.KnowledgeID)
 	ctx = types.WithExecutionTenant(ctx, payload.TenantID)
 	if payload.Language != "" {

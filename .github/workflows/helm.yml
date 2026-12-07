@@ -6,11 +6,15 @@ on:
       - main
     paths:
       - "VERSION"
+      - "RELEASE_TAG"
+      - "UPSTREAM_COMMIT"
       - "helm/**"
       - ".github/workflows/helm.yml"
   pull_request:
     paths:
       - "VERSION"
+      - "RELEASE_TAG"
+      - "UPSTREAM_COMMIT"
       - "helm/**"
       - ".github/workflows/helm.yml"
 
@@ -39,7 +43,7 @@ jobs:
 
       - name: Verify App rollout and storage examples
         run: |
-          python -m pip install PyYAML
+          python -m pip install PyYAML==6.0.2
           python -m unittest discover -s helm/tests -v
 
       - name: Verify application image tags
@@ -73,3 +77,13 @@ jobs:
 
           test "$frontend_override" = "wechatopenai/weknora-ui:ui-test"
           test "$docreader_override" = "wechatopenai/weknora-docreader:reader-test"
+
+          fork_app="$(render_image templates/app.yaml -f helm/values-weknora-plus.yaml.example)"
+          fork_frontend="$(render_image templates/frontend.yaml -f helm/values-weknora-plus.yaml.example)"
+          fork_docreader="$(render_image templates/docreader.yaml -f helm/values-weknora-plus.yaml.example)"
+          # The overlay example must track the release identity file; a tag
+          # bump that forgets the example fails here instead of drifting.
+          release_tag="$(cat RELEASE_TAG)"
+          test "$fork_app" = "REGISTRY/weknora-app:${release_tag}"
+          test "$fork_frontend" = "REGISTRY/weknora-ui:${release_tag}"
+          test "$fork_docreader" = "REGISTRY/weknora-docreader:${release_tag}"

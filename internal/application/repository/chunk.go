@@ -458,6 +458,23 @@ func (r *chunkRepository) UpdateChunk(ctx context.Context, chunk *types.Chunk) e
 	return r.db.WithContext(ctx).Omit("SeqID", "DeletedAt", "VectorRefundedAt").Save(chunk).Error
 }
 
+// UpdateChunkMetadataCAS writes only the metadata column, and only while the
+// row still carries expectedRevision. Metadata editors (generated questions)
+// build their change on a snapshot that can be seconds old by the time their
+// embedding work returns; a full-row Save would replay that snapshot's content
+// and revision over an edit saved in between.
+func (r *chunkRepository) UpdateChunkMetadataCAS(
+	ctx context.Context, chunk *types.Chunk, expectedRevision int,
+) (bool, error) {
+	result := r.db.WithContext(ctx).Model(&types.Chunk{}).
+		Where("id = ? AND tenant_id = ? AND content_revision = ?", chunk.ID, chunk.TenantID, expectedRevision).
+		Update("metadata", chunk.Metadata)
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
+}
+
 func (r *chunkRepository) CreateChunkRevision(ctx context.Context, revision *types.ChunkRevision) error {
 	return r.db.WithContext(ctx).Create(revision).Error
 }

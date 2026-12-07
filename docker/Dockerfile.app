@@ -17,7 +17,10 @@ RUN if [ -n "$APK_MIRROR_ARG" ]; then \
     rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
 ENV PATH=/usr/local/cargo/bin:$PATH
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+# Pin the toolchain so rebuilds of the same commit stay reproducible; bump
+# deliberately and re-run the image build when a newer rustc is needed.
+ARG RUST_TOOLCHAIN=1.100.1
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain ${RUST_TOOLCHAIN}
 COPY scripts/build_browserskill.sh scripts/browserskill-release.json ./scripts/
 ARG TARGETOS
 ARG TARGETARCH
@@ -46,8 +49,9 @@ RUN if [ -n "$APK_MIRROR_ARG" ]; then \
     apt-get update && \
     apt-get install -y git build-essential libsqlite3-dev curl
 
-# Install migrate tool
-RUN go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
+# Install migrate tool (pinned: @latest rebuilt images on every upstream release
+# without notice; bump deliberately together with a migration smoke test).
+RUN go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1
 
 # Copy go mod files. go.mod replace-points anydoc at ./third_party/anydoc-go,
 # so that module's go.mod must exist before `go mod download`.
@@ -61,26 +65,36 @@ RUN --mount=type=cache,target=/go/pkg/mod bash ./scripts/copy-licenses.sh /licen
 
 # Get version and commit info for build injection
 ARG VERSION_ARG
+ARG RELEASE_TAG_ARG
+ARG RELEASE_VERSION_ARG
+ARG UPSTREAM_VERSION_ARG
+ARG UPSTREAM_COMMIT_ARG
 ARG COMMIT_ID_ARG
 ARG BUILD_TIME_ARG
 
 # Set build-time variables
 ENV VERSION=${VERSION_ARG}
+ENV RELEASE_TAG=${RELEASE_TAG_ARG}
+ENV RELEASE_VERSION=${RELEASE_VERSION_ARG}
+ENV UPSTREAM_VERSION=${UPSTREAM_VERSION_ARG}
+ENV UPSTREAM_COMMIT=${UPSTREAM_COMMIT_ARG}
 ENV COMMIT_ID=${COMMIT_ID_ARG}
 ENV BUILD_TIME=${BUILD_TIME_ARG}
 
 # Link the anydoc parser engine (office docs converted in-process, no
 # Python docreader). Default on so Hub / compose images ship a working
 # engine; pass WITH_ANYDOC=0 to skip the Rust toolchain (~few minutes and
-# ~1 GB of build-stage layers).
+# ~1 GB of build-stage layers). Toolchain pinned for the same reason as the
+# browserskill stage above.
 ARG WITH_ANYDOC=1
+ARG RUST_TOOLCHAIN=1.100.1
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
 ENV PATH=/usr/local/cargo/bin:$PATH
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     if [ "$WITH_ANYDOC" = "1" ]; then \
         curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain stable && \
+            | sh -s -- -y --profile minimal --default-toolchain ${RUST_TOOLCHAIN} && \
         ./scripts/build-anydoc-lib.sh; \
     fi
 
@@ -105,6 +119,22 @@ RUN --mount=type=cache,target=/go/pkg/mod cp -r /go/pkg/mod/github.com/yanyiwu/ 
 FROM debian:12.12-slim
 
 WORKDIR /app
+
+ARG RELEASE_TAG_ARG=unknown
+ARG RELEASE_VERSION_ARG=unknown
+ARG UPSTREAM_VERSION_ARG=unknown
+ARG UPSTREAM_COMMIT_ARG=unknown
+ARG COMMIT_ID_ARG=unknown
+
+LABEL org.opencontainers.image.title="WeKnora-Plus" \
+      org.opencontainers.image.description="WeKnora-Plus knowledge base RAG platform" \
+      org.opencontainers.image.version="${RELEASE_TAG_ARG}" \
+      org.opencontainers.image.revision="${COMMIT_ID_ARG}" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.source="https://github.com/MisonL/WeKnora-Plus" \
+      io.weknora.release.version="${RELEASE_VERSION_ARG}" \
+      io.weknora.upstream.version="${UPSTREAM_VERSION_ARG}" \
+      io.weknora.upstream.commit="${UPSTREAM_COMMIT_ARG}"
 
 ARG APK_MIRROR_ARG=mirrors.aliyun.com
 
