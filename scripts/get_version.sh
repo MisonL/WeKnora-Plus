@@ -78,13 +78,17 @@ fi
 
 # Full commit SHA: OCI revision and /system/info must agree with the Git tag.
 # Priority: explicit COMMIT_ID (Docker build arg exported by the Dockerfile),
-# then the CI-provided GITHUB_SHA, then the local checkout.
+# then the checked-out git HEAD (authoritative on workflow_dispatch, where
+# GITHUB_SHA still names the dispatch ref's tip rather than the input tag),
+# then the CI-provided GITHUB_SHA for checkouts without a .git directory.
 if [ -n "${COMMIT_ID_EXPLICIT}" ] && [ "${COMMIT_ID_EXPLICIT}" != "unknown" ]; then
     COMMIT_ID="${COMMIT_ID_EXPLICIT}"
-elif [ -n "${GITHUB_SHA:-}" ]; then
-    COMMIT_ID="${GITHUB_SHA}"
-elif command -v git >/dev/null 2>&1; then
-    COMMIT_ID=$(git rev-parse HEAD 2>/dev/null || echo "unknown")
+else
+    COMMIT_ID=$(git rev-parse HEAD 2>/dev/null || true)
+    if [ -z "${COMMIT_ID}" ] && [ -n "${GITHUB_SHA:-}" ]; then
+        COMMIT_ID="${GITHUB_SHA}"
+    fi
+    [ -n "${COMMIT_ID}" ] || COMMIT_ID="unknown"
 fi
 if [ "${COMMIT_ID}" != "unknown" ]; then
     [[ "${COMMIT_ID}" =~ ^[0-9a-fA-F]{7,64}$ ]] || {

@@ -81,7 +81,7 @@ MAIN_PATH=./cmd/server
 # 镜像命名空间：优先 WEKNORA_OWNER（与 docker-compose/.env 同名），否则沿用上游 wechatopenai。
 IMAGE_OWNER ?= $(if $(WEKNORA_OWNER),$(WEKNORA_OWNER),wechatopenai)
 DOCKER_IMAGE=$(IMAGE_OWNER)/weknora-app
-DOCKER_TAG=latest
+DOCKER_TAG ?= latest
 
 # Platform detection
 ifeq ($(shell uname -m),x86_64)

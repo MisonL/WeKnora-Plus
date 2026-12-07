@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -216,11 +218,11 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 		latestVersion := normalizeReleaseTag(release.TagName)
 
 		if isNewerRelease(latestVersion, currentVersion) {
-			assetURL, assetName := findBestAsset(release.Assets, runtime.GOOS, runtime.GOARCH)
+			assetURL, assetName, checksumURL := findBestAsset(release.Assets, runtime.GOOS, runtime.GOARCH)
 
 			if autoDownload && assetURL != "" {
 				// Silent download in background
-				downloadAndInstall(ctx, assetURL, assetName, currentVersion, latestVersion, true)
+				downloadAndInstall(ctx, assetURL, assetName, checksumURL, currentVersion, latestVersion, true)
 				return
 			}
 
@@ -238,7 +240,7 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 			})
 			if choice == "Download" {
 				if assetURL != "" {
-					downloadAndInstall(ctx, assetURL, assetName, currentVersion, latestVersion, false)
+					downloadAndInstall(ctx, assetURL, assetName, checksumURL, currentVersion, latestVersion, false)
 				} else {
 					// Fallback to opening the release page if no specific asset is found
 					wailsruntime.BrowserOpenURL(ctx, release.HTMLURL)
@@ -261,7 +263,23 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 	}()
 }
 
-func findBestAsset(assets []githubAsset, goos, goarch string) (string, string) {
+func findBestAsset(assets []githubAsset, goos, goarch string) (string, string, string) {
+	// Only the desktop installer family is installable here. Sidecar checksum
+	// assets carry the same OS/arch keywords, and the Lite server archives
+	// (WeKnora-lite_*) and CLI archives (weknora-cli_*) match the keywords too;
+	// neither is an installable update for this app.
+	packages := make([]githubAsset, 0, len(assets))
+	for _, asset := range assets {
+		lower := strings.ToLower(asset.Name)
+		if strings.HasSuffix(lower, ".sha256") || !strings.HasPrefix(lower, "weknora-lite-app_") {
+			continue
+		}
+		packages = append(packages, asset)
+	}
+	pick := func(asset githubAsset) (string, string, string) {
+		return asset.BrowserDownloadURL, asset.Name, checksumURLFor(assets, asset.Name)
+	}
+
 	osKeyword := ""
 	switch goos {
 	case "darwin":
@@ -281,49 +299,124 @@ func findBestAsset(assets []githubAsset, goos, goarch string) (string, string) {
 	}
 
 	// 1. Try to match both OS and Arch
-	for _, asset := range assets {
+	for _, asset := range packages {
 		name := strings.ToLower(asset.Name)
 		if strings.Contains(name, osKeyword) && (strings.Contains(name, archKeyword) || strings.Contains(name, "universal") || strings.Contains(name, "aarch64")) {
-			return asset.BrowserDownloadURL, asset.Name
+			return pick(asset)
 		}
 	}
 
 	// 2. Try to match OS only (e.g. universal binaries without arch in name)
-	for _, asset := range assets {
+	for _, asset := range packages {
 		name := strings.ToLower(asset.Name)
 		if strings.Contains(name, osKeyword) {
-			return asset.BrowserDownloadURL, asset.Name
+			return pick(asset)
 		}
 	}
 
 	// 3. MacOS specific fallback (e.g. .dmg)
 	if goos == "darwin" {
-		for _, asset := range assets {
+		for _, asset := range packages {
 			if strings.HasSuffix(strings.ToLower(asset.Name), ".dmg") {
-				return asset.BrowserDownloadURL, asset.Name
+				return pick(asset)
 			}
 		}
 	}
 
 	// 4. Windows specific fallback (e.g. .exe)
 	if goos == "windows" {
-		for _, asset := range assets {
+		for _, asset := range packages {
 			if strings.HasSuffix(strings.ToLower(asset.Name), ".exe") {
-				return asset.BrowserDownloadURL, asset.Name
+				return pick(asset)
 			}
 		}
 	}
 
-	return "", ""
+	return "", "", ""
 }
 
-func downloadAndInstall(ctx context.Context, url string, filename string, currentVersion string, latestVersion string, silent bool) {
+// checksumURLFor returns the download URL of the .sha256 sidecar published
+// next to assetName, or "" when the release carries none.
+func checksumURLFor(assets []githubAsset, assetName string) string {
+	for _, asset := range assets {
+		if asset.Name == assetName+".sha256" {
+			return asset.BrowserDownloadURL
+		}
+	}
+	return ""
+}
+
+// parseChecksumLine extracts the hash from a .sha256 sidecar ("<hash>
+// <filename>", as written by sha256sum/shasum). A bare hash is accepted too.
+func parseChecksumLine(content string) (string, error) {
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		hash := strings.ToLower(fields[0])
+		if len(hash) != sha256.Size*2 {
+			return "", fmt.Errorf("malformed checksum line %q", line)
+		}
+		if _, err := hex.DecodeString(hash); err != nil {
+			return "", fmt.Errorf("malformed checksum line %q", line)
+		}
+		return hash, nil
+	}
+	return "", fmt.Errorf("checksum file is empty")
+}
+
+// verifyFileSHA256 checks a downloaded update against the checksum published
+// with its release, so a truncated, corrupted or substituted download is
+// refused before the installer is offered or applied.
+func verifyFileSHA256(path string, checksumURL string) error {
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Get(checksumURL)
+	if err != nil {
+		return fmt.Errorf("fetch checksum: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("fetch checksum: server returned status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return fmt.Errorf("read checksum: %w", err)
+	}
+	expected, err := parseChecksumLine(string(body))
+	if err != nil {
+		return err
+	}
+
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open downloaded file: %w", err)
+	}
+	defer file.Close()
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, file); err != nil {
+		return fmt.Errorf("hash downloaded file: %w", err)
+	}
+	actual := hex.EncodeToString(hasher.Sum(nil))
+	if !strings.EqualFold(actual, expected) {
+		return fmt.Errorf("checksum mismatch: expected %s, got %s", expected, actual)
+	}
+	return nil
+}
+
+func downloadAndInstall(
+	ctx context.Context, url string, filename string, checksumURL string,
+	currentVersion string, latestVersion string, silent bool,
+) {
 	tempDir := os.TempDir()
 	savePath := filepath.Join(tempDir, filename)
 
 	go func() {
 		logger.Infof(context.Background(), "Starting download from %s to %s", url, savePath)
-		resp, err := http.Get(url)
+		// A whole installer may take minutes on a slow link; the timeout only
+		// bounds a stalled transfer so a hung connection cannot block forever.
+		downloadClient := &http.Client{Timeout: 10 * time.Minute}
+		resp, err := downloadClient.Get(url)
 		if err != nil {
 			logger.Warnf(context.Background(), "Download failed: %v", err)
 			if !silent {
@@ -377,6 +470,55 @@ func downloadAndInstall(ctx context.Context, url string, filename string, curren
 					Type:          wailsruntime.ErrorDialog,
 					Title:         "Download Error",
 					Message:       fmt.Sprintf("An error occurred while downloading:\n%v", err),
+					Buttons:       []string{"OK"},
+					DefaultButton: "OK",
+				})
+			}
+			return
+		}
+		if err := out.Close(); err != nil {
+			logger.Warnf(context.Background(), "Failed to finish writing the update file: %v", err)
+			if !silent {
+				wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
+					Type:          wailsruntime.ErrorDialog,
+					Title:         "Save Failed",
+					Message:       fmt.Sprintf("Failed to save the update file:\n%v", err),
+					Buttons:       []string{"OK"},
+					DefaultButton: "OK",
+				})
+			}
+			return
+		}
+
+		// The updater installs whatever it downloaded, so the checksum
+		// published with the release must match before the file is offered.
+		// A release without a sidecar is treated as unverifiable and refused.
+		if checksumURL == "" {
+			logger.Warnf(context.Background(), "Release publishes no checksum for %s; refusing the update", filename)
+			os.Remove(savePath)
+			if !silent {
+				wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
+					Type:  wailsruntime.ErrorDialog,
+					Title: "Update Not Verified",
+					Message: fmt.Sprintf(
+						"The release does not publish a checksum for %s, so the download cannot be verified.\n\n"+
+							"Download the update manually from the release page.", filename),
+					Buttons:       []string{"OK"},
+					DefaultButton: "OK",
+				})
+			}
+			return
+		}
+		if err := verifyFileSHA256(savePath, checksumURL); err != nil {
+			logger.Warnf(context.Background(), "Update verification failed: %v", err)
+			os.Remove(savePath)
+			if !silent {
+				wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
+					Type:  wailsruntime.ErrorDialog,
+					Title: "Update Not Verified",
+					Message: fmt.Sprintf(
+						"The downloaded update failed verification:\n%v\n\n"+
+							"Download the update manually from the release page.", err),
 					Buttons:       []string{"OK"},
 					DefaultButton: "OK",
 				})

@@ -156,7 +156,31 @@ case "${mode}" in
         [ -s UPGRADE.md ] || die "UPGRADE.md is missing"
 
         previous="$(previous_release_tag "${TAG_SEQ}")"
-        check_migrations "${previous}" || exit 2
+        # A checkout without tags would make the rN monotonicity and migration
+        # diffs vacuous; a tag on a side branch would make the previous..HEAD
+        # diff meaningless. Both must fail instead of silently passing.
+        [ -n "${previous}" ] || die "no previous release tag found; fetch tags (git fetch --tags) before validating"
+        git rev-parse --verify "refs/tags/${previous}^{commit}" >/dev/null 2>&1 \
+            || die "previous release tag ${previous} is not available locally"
+        git merge-base --is-ancestor "${previous}" HEAD \
+            || die "${previous} is not an ancestor of ${target}; the tag is outside the release line"
+        if git rev-parse --verify "refs/remotes/origin/main^{commit}" >/dev/null 2>&1; then
+            git merge-base --is-ancestor HEAD "refs/remotes/origin/main" \
+                || echo "validate-release: warning: HEAD is not an ancestor of origin/main (tag cut before merge?)" >&2
+        fi
+        # A migration diff demands the UPGRADE.md full-state gate; the release
+        # owner may take that responsibility explicitly instead of the tag
+        # being impossible to validate from a clean checkout.
+        check_migrations "${previous}" && mig_rc=0 || mig_rc=$?
+        if [ "${mig_rc}" -eq 2 ]; then
+            if [ "${ALLOW_MIGRATIONS:-0}" = "1" ]; then
+                echo "validate-release: migrations changed; continuing because ALLOW_MIGRATIONS=1 (UPGRADE.md full-state gate is the release owner's responsibility)" >&2
+            else
+                exit 2
+            fi
+        elif [ "${mig_rc}" -ne 0 ]; then
+            exit "${mig_rc}"
+        fi
         check_images "${TAG_BASE}" "${tag_commit}"
         echo "validate-release: ${target} is valid"
         ;;

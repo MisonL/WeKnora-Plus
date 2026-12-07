@@ -19,10 +19,13 @@ INSTALL_DIR="${WEKNORA_INSTALL_DIR:-$HOME/.local/bin}"
 SKILLS_DIR="${WEKNORA_SKILLS_DIR:-$HOME/.agents/skills}"
 RELEASES_URL="${WEKNORA_RELEASES_URL:-https://api.github.com/repos/${REPO}/releases}"
 # Optional token; anonymous GitHub API calls are rate-limited per IP.
-auth_args=()
-if [ -n "${GITHUB_TOKEN:-}" ]; then
-    auth_args=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
-fi
+# Feed the header through curl's stdin config so the token never appears in
+# argv, where any local user can read it from ps.
+curl_auth() {
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+        printf 'header = "Authorization: Bearer %s"\n' "${GITHUB_TOKEN}"
+    fi
+}
 UPGRADE=0
 
 for arg in "$@"; do
@@ -59,10 +62,10 @@ case "${os}" in
 esac
 
 if [ -n "${WEKNORA_VERSION:-}" ]; then
-    release_json="$(curl -fsSL --connect-timeout 10 --max-time 60 ${auth_args[@]+"${auth_args[@]}"} "${RELEASES_URL}/tags/${WEKNORA_VERSION}")" \
+    release_json="$(curl -fsSL --connect-timeout 10 --max-time 60 --config - "${RELEASES_URL}/tags/${WEKNORA_VERSION}" <<< "$(curl_auth)")" \
         || fail "cannot download release metadata for ${WEKNORA_VERSION}"
 else
-    release_json="$(curl -fsSL --connect-timeout 10 --max-time 60 ${auth_args[@]+"${auth_args[@]}"} "${RELEASES_URL}/latest")" \
+    release_json="$(curl -fsSL --connect-timeout 10 --max-time 60 --config - "${RELEASES_URL}/latest" <<< "$(curl_auth)")" \
         || fail "cannot download latest release metadata"
 fi
 
