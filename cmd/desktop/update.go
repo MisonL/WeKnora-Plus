@@ -432,9 +432,10 @@ func downloadAndInstall(
 			logger.Warnf(context.Background(), "Refusing to download asset with unsafe name %q", filename)
 			if !silent {
 				_, _ = wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
-					Type:          wailsruntime.ErrorDialog,
-					Title:         "Update Failed",
-					Message:       "The update asset name is not a plain file name; download it manually from the release page.",
+					Type:  wailsruntime.ErrorDialog,
+					Title: "Update Failed",
+					Message: "The update asset name is not a plain file name;\n\n" +
+						"Download the update manually from the release page.",
 					Buttons:       []string{"OK"},
 					DefaultButton: "OK",
 				})
