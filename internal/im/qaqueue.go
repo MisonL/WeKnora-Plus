@@ -370,10 +370,10 @@ redis.call('DECR', key)
 return 0
 `)
 
-// globalGateReleaseScript decrements only a live positive counter. A plain
+// releasePositiveCounterScript decrements only a live positive counter. A plain
 // DECR after the key expired recreates it at -1 with no TTL, and that negative
 // drift permanently admits extra workers.
-var globalGateReleaseScript = redis.NewScript(`
+var releasePositiveCounterScript = redis.NewScript(`
 local value = tonumber(redis.call('GET', KEYS[1]))
 if value and value > 0 then
     return redis.call('DECR', KEYS[1])
@@ -456,12 +456,12 @@ func (q *qaQueue) holdGlobalGate() func() {
 }
 
 // releaseGlobalGate decrements the global active-worker counter, never below
-// zero (see globalGateReleaseScript).
+// zero (see releasePositiveCounterScript).
 func (q *qaQueue) releaseGlobalGate() {
 	if q.globalMaxWorkers <= 0 || q.redis == nil {
 		return
 	}
-	globalGateReleaseScript.Run(context.Background(), q.redis, []string{RedisKeyGlobalGate})
+	releasePositiveCounterScript.Run(context.Background(), q.redis, []string{RedisKeyGlobalGate})
 }
 
 // ── Redis global per-user counting ──────────────────────────────────────────
@@ -489,13 +489,15 @@ func (q *qaQueue) redisCheckAndIncrUser(ctx context.Context, userKey string) (re
 	return func() { q.redisDecrUser(context.Background(), userKey) }, nil
 }
 
-// redisDecrUser releases one slot in the global per-user counter.
+// redisDecrUser releases one slot in the global per-user counter, decrementing
+// only a live positive value: a turn longer than redisQueueUserTTL outlives
+// its key, and a plain DECR would then recreate it at -1 with no TTL,
+// permanently admitting that user above maxPerUser.
 func (q *qaQueue) redisDecrUser(ctx context.Context, userKey string) {
 	if q.redis == nil {
 		return
 	}
-	key := RedisKeyQueueUser + userKey
-	q.redis.Decr(ctx, key)
+	releasePositiveCounterScript.Run(ctx, q.redis, []string{RedisKeyQueueUser + userKey})
 }
 
 // ── Metrics logging ─────────────────────────────────────────────────────────

@@ -362,7 +362,10 @@ type streamState struct {
 }
 
 const (
-	streamOrphanTTL      = 5 * time.Minute
+	// A QA turn may legally run up to the 10-minute ceiling, so a stream in
+	// active use must survive well past its creation time; the reaper judges
+	// orphans by last activity (created or edited) inside this window.
+	streamOrphanTTL      = 15 * time.Minute
 	streamReaperInterval = 1 * time.Minute
 )
 
@@ -387,7 +390,13 @@ func startStreamReaper() {
 					cutoff := time.Now().Add(-streamOrphanTTL)
 					streamsMu.Lock()
 					for id, state := range streams {
-						if state.createdAt.Before(cutoff) {
+						state.mu.Lock()
+						lastActive := state.createdAt
+						if state.lastEdit.After(lastActive) {
+							lastActive = state.lastEdit
+						}
+						state.mu.Unlock()
+						if lastActive.Before(cutoff) {
 							delete(streams, id)
 						}
 					}
