@@ -9,6 +9,10 @@ on:
       tag:
         description: "Release tag (e.g. weknora-plus-v0.9.1-r34)"
         required: true
+      overwrite_release_assets:
+        description: "Replace already-published release assets (default: only add missing)"
+        type: boolean
+        default: false
 
 concurrency:
   # Key by the effective release tag, not github.ref: a workflow_dispatch run
@@ -393,8 +397,13 @@ jobs:
           go mod download github.com/mattn/go-sqlite3
           HDR_DIR="${RUNNER_TEMP}/sqlite-headers"
           mkdir -p "$HDR_DIR"
-          HDR="$(ls "$(go env GOMODCACHE)"/github.com/mattn/go-sqlite3@*/sqlite3-binding.h | head -1)"
-          cp "$HDR" "$HDR_DIR/sqlite3.h"
+          shopt -s nullglob
+          hdrs=("$(go env GOMODCACHE)"/github.com/mattn/go-sqlite3@*/sqlite3-binding.h)
+          if [ "${#hdrs[@]}" -ne 1 ]; then
+            echo "expected exactly one go-sqlite3 sqlite3-binding.h in the module cache, found ${#hdrs[@]}" >&2
+            exit 1
+          fi
+          cp "${hdrs[0]}" "$HDR_DIR/sqlite3.h"
           echo "SQLITE_INCLUDE_DIR=${HDR_DIR//\\//}" >> "$GITHUB_ENV"
 
       - name: Resolve version
@@ -464,6 +473,8 @@ jobs:
             NSIS_FLAG="-nsis"
             # Feed the NSIS license page (project.nsi) from the tagged tree;
             # the checked-in resources/eula.txt is only a local-build fallback.
+            # NSIS expects a BOM-marked file; emit UTF-8 BOM + CRLF and strip
+            # the LICENSE file's trailing spaces (git diff --check).
             mkdir -p cmd/desktop/build/windows/installer/resources
             {
               echo "WeKnora-Plus Lite"
@@ -472,8 +483,20 @@ jobs:
               echo "Distributed under the MIT License below. See NOTICE for the fork"
               echo "statement and THIRD_PARTY_NOTICES.md for third-party components."
               echo ""
-              cat NOTICE LICENSE
-            } > cmd/desktop/build/windows/installer/resources/eula.txt
+              sed 's/[[:space:]]*$//' NOTICE LICENSE
+            } | sed 's/$/\r/' | { printf '\xEF\xBB\xBF'; cat; } \
+              > cmd/desktop/build/windows/installer/resources/eula.txt
+            # The NSIS template installs licenses/sources next to the binaries
+            # (MPL-2.0 corresponding source), matching the macOS/Linux bundles
+            # that copy-licenses.sh assembles.
+            mkdir -p licenses/sources
+            while read -r module_name module_version _checksum; do
+              module_name="${module_name%$'\r'}"
+              module_version="${module_version%$'\r'}"
+              go mod download "${module_name}@${module_version}"
+              cp "$(go env GOMODCACHE)/cache/download/${module_name}/@v/${module_version}.zip" \
+                "licenses/sources/${module_name##*/}-${module_version}.zip"
+            done < licenses/sources/modules.tsv
           fi
 
           bash ./scripts/check-license-bundle.sh
@@ -560,7 +583,7 @@ jobs:
           # The NSIS output file name derives from the project name baked into
           # wails.json, which the fork renamed to "WeKnora-Plus Lite"; match by
           # suffix instead of a hard-coded product name.
-          INSTALLER="$(find cmd/desktop/build/bin -maxdepth 1 -name '*-amd64-installer.exe' | head -1)"
+          INSTALLER="$(find cmd/desktop/build/bin -maxdepth 1 -name '*-amd64-installer.exe' -print -quit)"
           # Do not publish a bare executable if NSIS was unavailable: the
           # installer also supports auto-update. Wails only warns when
           # makensis is missing, so fail loudly with the actual cause.
@@ -631,13 +654,14 @@ jobs:
       - name: Generate release notes
         id: notes
         run: |
-          cat > notes.md << 'NOTES'
+          { cat << 'NOTES'
           ## WeKnora-Plus Lite ${{ steps.ver.outputs.version }}
 
-          > This is a WeKnora-Plus release. Desktop clients older than r34 compare
-          > versions with plain semver and will not auto-detect r34; download this
-          > release once manually. Newer clients compare the upstream version and
-          > the rN sequence.
+          > This is a WeKnora-Plus release. Desktop clients built before the first
+          > WeKnora-Plus release compare versions with plain semver and will not
+          > auto-detect newer WeKnora-Plus tags; download one release manually to
+          > pick up the updater that understands the upstream version plus rN
+          > sequence.
 
           ### Web CLI 版（命令行 / 服务器部署）
 
@@ -678,18 +702,42 @@ jobs:
 
           | 文件 | 平台 |
           |------|------|
-          | `WeKnora-Lite-App_*_macOS_universal.dmg` | macOS (Intel + Apple Silicon) |
-          | `WeKnora-Lite-App_*_linux_amd64.tar.gz` | Linux x86_64 |
-          | `WeKnora-Lite-App_*_windows_amd64_setup.exe` | Windows x86_64 (安装包) |
+          NOTES
+            # Build the desktop table from the assets this run actually
+            # produced instead of claiming files a failed leg never uploaded.
+            desktop_rows=0
+            for f in WeKnora-Lite-App_*; do
+              case "$f" in
+                *macOS_universal.dmg)
+                  echo '| `WeKnora-Lite-App_*_macOS_universal.dmg` | macOS (Intel + Apple Silicon) |'
+                  desktop_rows=1
+                  ;;
+                *linux_amd64.tar.gz)
+                  echo '| `WeKnora-Lite-App_*_linux_amd64.tar.gz` | Linux x86_64 |'
+                  desktop_rows=1
+                  ;;
+                *windows_amd64_setup.exe)
+                  echo '| `WeKnora-Lite-App_*_windows_amd64_setup.exe` | Windows x86_64 (安装包) |'
+                  desktop_rows=1
+                  ;;
+              esac
+            done
+            if [ "${desktop_rows}" -eq 0 ]; then
+              echo '| （本次运行未产出桌面资产，以下方 Assets 列表为准） | - |'
+            fi
+            cat << 'NOTES2'
 
           详细文档见 [LITE.md](docs/LITE.md)。
-          NOTES
+          NOTES2
+          } > notes.md
 
       - name: Create or update release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.release_tag }}
+          TITLE: WeKnora-Plus Lite ${{ steps.ver.outputs.version }}
+          OVERWRITE: ${{ inputs.overwrite_release_assets }}
         run: |
-          TAG="${{ steps.ver.outputs.release_tag }}"
           assets=(
             WeKnora-lite_*.tar.gz
             WeKnora-lite_*.tar.gz.sha256
@@ -704,14 +752,41 @@ jobs:
           for f in WeKnora-Lite-App_*; do
             if [ -f "$f" ]; then assets+=("$f"); fi
           done
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "${assets[@]}" --clobber
-          else
+          if ! gh release view "${TAG}" >/dev/null 2>&1; then
             gh release create "${TAG}" \
-              --title "WeKnora-Plus Lite ${{ steps.ver.outputs.version }}" \
+              --title "${TITLE}" \
               --notes-file notes.md \
               "${assets[@]}"
+            exit 0
           fi
+          # A draft created by an earlier run was never published; assets
+          # attached to a draft are invisible on the public releases page.
+          # Refuse instead of silently piling more assets onto it.
+          if [ "$(gh release view "${TAG}" --json isDraft --jq '.isDraft')" = "true" ]; then
+            echo "::error::Release ${TAG} exists as a draft; publish or delete it, then re-run"
+            exit 1
+          fi
+          # --clobber deletes each old asset before re-uploading, so one failed
+          # upload would permanently lose a published artifact. Default to
+          # uploading only assets that are missing; full replacement requires
+          # the overwrite_release_assets dispatch input.
+          if [ "${OVERWRITE}" = "true" ]; then
+            upload=("${assets[@]}")
+          else
+            existing="$(gh release view "${TAG}" --json assets --jq '.assets[].name')"
+            upload=()
+            for f in "${assets[@]}"; do
+              if ! grep -Fxq "$f" <<< "${existing}"; then upload+=("$f"); fi
+            done
+          fi
+          if [ "${#upload[@]}" -gt 0 ]; then
+            gh release upload "${TAG}" "${upload[@]}"
+          else
+            echo "All expected assets are already published for ${TAG}"
+          fi
+          # gh release upload never refreshes notes or title; keep the published
+          # page in sync with the tag's tree (desktop table included).
+          gh release edit "${TAG}" --title "${TITLE}" --notes-file notes.md
 
   # ── 4. Update Homebrew Formula ──
   update-homebrew:
