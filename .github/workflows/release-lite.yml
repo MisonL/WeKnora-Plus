@@ -11,7 +11,11 @@ on:
         required: true
 
 concurrency:
-  group: release-lite-${{ github.ref }}
+  # Key by the effective release tag, not github.ref: a workflow_dispatch run
+  # passing inputs.tag and a tag-push run for the same release must share one
+  # group. ref_name normalizes refs/tags/<tag> to <tag>; for branch pushes it
+  # stays the branch name, matching the previous behavior.
+  group: release-lite-${{ inputs.tag || github.ref_name }}
   # Never cancel an in-flight release run: a newer run cancelling a half-way
   # publish leaves a release with a partial asset set. Tag pipelines are
   # rare and ordered by hand, so queuing is the right trade-off.
