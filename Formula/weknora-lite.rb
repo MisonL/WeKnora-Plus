@@ -5,28 +5,28 @@
 class WeknoraLite < Formula
   desc "Knowledge base management system — single-binary Lite edition"
   homepage "https://github.com/MisonL/WeKnora-Plus"
-  version "0.3.6-test"
+  version "0.9.1-r35"
   license "MIT"
 
   on_macos do
     on_arm do
       url "https://github.com/MisonL/WeKnora-Plus/releases/download/weknora-plus-v#{version}/WeKnora-lite_#{version}_darwin_arm64.tar.gz"
-      sha256 "1da2d4eef99e5cf8aa7a58501baa059e9e20482e1bd65a36a82321a89926c104"
+      sha256 "17e4675e8eae5e714ada8db09aac69b9182340a873c823d409a65c68959d4aed"
     end
     on_intel do
       url "https://github.com/MisonL/WeKnora-Plus/releases/download/weknora-plus-v#{version}/WeKnora-lite_#{version}_darwin_amd64.tar.gz"
-      sha256 "c187e16ac7671a615f012c82ebd89786e11fcf67cccc773eff175e4bdf7c9c06"
+      sha256 "315ea5bebb898c2bf3d8a478e8d7a990eedd9e247c7144e0f5a80a3660a99ce9"
     end
   end
 
   on_linux do
     on_arm do
       url "https://github.com/MisonL/WeKnora-Plus/releases/download/weknora-plus-v#{version}/WeKnora-lite_#{version}_linux_arm64.tar.gz"
-      sha256 "bc4e184da005b60d1e8c037a61c58e643ebdc9bf14470fae6cd6227f52f02f1c"
+      sha256 "cd9017b94e220ff66407e9e34586098acee9e20b4d83e05c60e2ce161e3f31c4"
     end
     on_intel do
       url "https://github.com/MisonL/WeKnora-Plus/releases/download/weknora-plus-v#{version}/WeKnora-lite_#{version}_linux_amd64.tar.gz"
-      sha256 "cb34c50fb5b05555fca16084ffc7710524ff78badb3b1b82474eb89d21545d6e"
+      sha256 "16eab64d42d838d617a1e0d3f596693949e6ae5d4333ff565f751ee347cc0970"
     end
   end
 
