@@ -311,7 +311,7 @@ func requestOrigin(req *http.Request) string {
 		return ""
 	}
 	scheme := "http"
-	if req.TLS != nil || strings.EqualFold(req.Header.Get("X-Forwarded-Proto"), "https") {
+	if secutils.TrustedProxyHTTPS(req) {
 		scheme = "https"
 	}
 	return scheme + "://" + req.Host
@@ -445,7 +445,7 @@ func setOIDCNonceCookie(c *gin.Context, nonce string) {
 	if nonce == "" {
 		return
 	}
-	secure := c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+	secure := secutils.TrustedProxyHTTPS(c.Request)
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(oidcNonceCookieName, nonce, oidcNonceCookieMaxAge, "/", "", secure, true)
 }
@@ -454,7 +454,7 @@ func setOIDCPKCECookie(c *gin.Context, verifier string) {
 	if verifier == "" {
 		return
 	}
-	secure := c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+	secure := secutils.TrustedProxyHTTPS(c.Request)
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(oidcPKCECookieName, verifier, oidcNonceCookieMaxAge, "/", "", secure, true)
 }
