@@ -221,15 +221,15 @@ jobs:
           - os: ubuntu-24.04-arm
             goos: linux
             goarch: arm64
-          # Spread the two darwin legs across distinct macOS image pools:
-          # the macos-latest (macOS 26 arm64) pool is heavily contended and
-          # jobs were repeatedly cancelled in the 15-minute runner
-          # acquisition window. The Intel leg builds natively on the x64
-          # image, the arm64 leg targets the macOS 15 arm64 image.
-          - os: macos-26-intel
+          # macOS hosted runners are capacity-constrained: jobs were repeatedly
+          # cancelled in the 15-minute acquisition window. Keep both darwin
+          # Lite legs on the standard macos-latest pool and build the amd64
+          # artifact with an explicit x86_64 target from the arm64 runner; the
+          # macos-26-intel label has no hosted runners behind it.
+          - os: macos-latest
             goos: darwin
             goarch: amd64
-          - os: macos-15
+          - os: macos-latest
             goos: darwin
             goarch: arm64
     runs-on: ${{ matrix.os }}
@@ -277,6 +277,13 @@ jobs:
           export CGO_CFLAGS="-Wno-deprecated-declarations"
           if [ "${{ matrix.goos }}" = "darwin" ]; then
             export CGO_LDFLAGS="-Wl,-no_warn_duplicate_libraries"
+            # macos-latest is arm64; the amd64 artifact needs an explicit
+            # x86_64 target. Go's external linker derives it from GOARCH;
+            # keep the cgo compile consistent with the same flag.
+            if [ "$(uname -m)" != "x86_64" ] && [ "${{ matrix.goarch }}" = "amd64" ]; then
+              export CGO_CFLAGS="${CGO_CFLAGS} -arch x86_64"
+              export CGO_LDFLAGS="${CGO_LDFLAGS} -arch x86_64"
+            fi
           fi
           go build -tags "sqlite_fts5" -ldflags="${LDFLAGS}" \
             -o WeKnora-lite ./cmd/server
