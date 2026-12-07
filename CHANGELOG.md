@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## [WeKnora-Plus r35] - 2026-12-07
+
+### Fixed
+
+- **IM 并发在途状态** — 同一用户的并发请求不再互相覆盖在途 QA 状态：entry 的 session/message 字段走互斥读写，清理用 `sync.Map.CompareAndDelete` 只删自己的条目，Redis 映射清理用 Lua compare-and-delete，per-user/全局 gate 释放只对正值 DECR（TTL 过期后不会重建出 -1 的永久超额）。消息去重按聊天作用域，Slack 消息保留原始时间戳；Telegram 孤儿流按最后活动时间判定，TTL 15 分钟覆盖 10 分钟回合上限。
+- **生成问题的元数据写入按 revision 栅栏** — 生成/删除/重生成分块问题只写 metadata 列并以 `content_revision` 做 CAS；并发修改时返回 409 且零副作用（删除路径先 CAS 再动向量）。此前全行写入会把并发更新一起覆盖。
+- **创建失败的行保持可见的失败态** — 知识创建过程中 tag 挂接失败时，行被标记为 failed 并记录失败步骤、结束上传工作，接口返回同样的失败而不是悬挂的 pending。
+- **队列与探针错误不再被吞** — asynq 队列探针区分"队列不存在"（合法 no-match）与其他错误并向上传播，housekeeping 在探测失败时推迟而非误删；不可读的任务 payload 不再被当作成功 ACK；文档解析任务携带请求 ID，Lite executor 任务带可关联的任务 ID。
+- **release 模式路由计数** — Gin 只在 debug 模式回调路由注册，生产日志此前恒为 "registered 0 routes"；现在从构建完成的引擎统计真实路由数。
+
+### Changed
+
+- **安装器 `--upgrade`** — bash 与 PowerShell 安装器现在检测已装版本：同版本跳过二进制下载但仍刷新 bundled skills（损坏/缺失的 skills 会被修复）；不同版本升级后刷新。`install.ps1` 此前只打印 "upgrading" 而从不检查版本。
+- **桌面更新器（安全）** — 只接受 `WeKnora-Lite-App_` 前缀资产并校验同名 `.sha256`（缺失或不符则删除文件并拒绝安装）；资产名拒绝空名、`.`、`..`、路径分隔符与控制字符；下载 10 分钟、校验 30 秒超时；失败路径清理残留文件。
+- **发布流水线** — release job 不再被桌面矩阵阻塞（`always()` + 仅 validate/build-binary 门禁，桌面产物 optional）；桌面矩阵在 CI 内构建前端产物；release-lite 按实际发布 tag 串行（`inputs.tag || github.ref_name`，不取消进行中的发布）；docker-image 在未配置 Docker Hub 凭据时跳过 build/push 但仍强制执行 tag 身份校验——fork 的 tag 流水线不再必然变红。
+- **发布校验** — `--promote` 断言候选镜像已携带最终身份 labels；`--rollback` 在 `RELEASE_TAG` 不可解析时 fail-closed（不再静默对比 HEAD）；`--tag` 要求上一发布 tag 存在且为 HEAD 祖先；镜像变量只设一部分会被拒绝；镜像身份检查断言 `io.weknora.release.version`。
+- **工具链固定** — app 镜像固定 golang-migrate v4.20.1 与 rustc 1.100.1（两个 stage 各自 ARG），helm CI 固定 PyYAML 6.0.2，消除重建漂移。
+- **UI 安全头** — SPA 文档新增最小 CSP（`frame-ancestors 'self'; object-src 'none'; base-uri 'self'`），embed 页保持 per-channel CSP 不受影响。
+- **许可证门禁** — 对 MPL 标题后接 GNU 家族正文等混合文本 fail-closed，EbookLib 要求附带许可文本，AGPL-3.0 例外 token 带版本尾。
+
+### Upgrade Notes
+
+- r35 无数据库迁移（仍为 142）；r34→r35 回滚只需旧镜像与 `.env` tag。
+- 早于 r34 的桌面客户端按 semver 比较，需手动升级一次；r34 及以后由 rN 比较器接管，可直接自动更新到 r35。
+
 ## [WeKnora-Plus r34] - 2026-12-04
 
 ### Changed

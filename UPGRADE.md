@@ -53,3 +53,22 @@ semantics.
 - Gate check: `scripts/validate-release.sh --rollback v0.9.1-oss-sts-r33`
   must report no migration diff. If it reports a diff, stop and use the full
   state-restore procedure above.
+
+## r35 (post-r34 review fixes) — image-only rollback
+
+r35 carries the eight review rounds of fixes on top of r34 (IM in-flight
+state, generated-question metadata CAS, creation-failure compensation, queue
+probe propagation, desktop updater verification, installer and release-pipeline
+hardening). It does not add migrations or change database write semantics; the
+schema stays at 142.
+
+- Before deploy: back up `/opt/nora/.env` and record the current r34 image
+  tags/digests.
+- Upgrade: change `NORA_IMAGE_TAG` and `NORA_UI_IMAGE_TAG`, then
+  `bin/nora-up.sh up -d --no-deps app frontend`. `DOCREADER_IMAGE` stays
+  pinned unless a separate docreader rebuild is authorized.
+- Rollback: restore the two tag variables, run the same command, and verify
+  `/system/info` reports r34 and the DB version is still 142.
+- Gate check: `scripts/validate-release.sh --rollback weknora-plus-v0.9.1-r34`
+  must report no migration diff. If it reports a diff, stop and use the full
+  state-restore procedure above.

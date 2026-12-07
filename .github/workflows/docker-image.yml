@@ -59,8 +59,30 @@ jobs:
       - name: Check Python dependency licenses
         run: bash scripts/check-python-licenses.sh
 
-  build-ui:
+  # Forks without registry credentials must still run the identity gates
+  # above (tag validation, license checks) but cannot push images. Gate the
+  # publishing jobs on secret presence instead of failing the tag pipeline.
+  # (secrets are not available in job-level if, so probe them here.)
+  preflight:
     needs: validate
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - id: check
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          if [ -n "${DOCKERHUB_USERNAME}" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=registry-not-configured::DOCKERHUB_USERNAME is not set; image build/push jobs are skipped, validate still ran."
+          fi
+
+  build-ui:
+    needs: [validate, preflight]
+    if: ${{ needs.preflight.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -136,7 +158,8 @@ jobs:
           cache-to: type=gha,scope=build-ui,mode=max
 
   build-docreader:
-    needs: validate
+    needs: [validate, preflight]
+    if: ${{ needs.preflight.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Free Disk Space
@@ -226,8 +249,9 @@ jobs:
   verify-images:
     # Post-push identity gate for release tags: pull the three release
     # images and verify their OCI version/revision labels against the tag.
-    needs: [validate, merge, build-ui, build-docreader]
-    if: ${{ startsWith(github.ref, 'refs/tags/') && !cancelled() }}
+    # Skipped together with the publish jobs when no registry is configured.
+    needs: [validate, preflight, merge, build-ui, build-docreader]
+    if: ${{ needs.preflight.outputs.publish == 'true' && startsWith(github.ref, 'refs/tags/') && !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -263,7 +287,8 @@ jobs:
             bash scripts/validate-release.sh --images "${BASE_TAG}"
 
   build-sandbox:
-    needs: validate
+    needs: [validate, preflight]
+    if: ${{ needs.preflight.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -363,7 +388,8 @@ jobs:
           cache-to: type=gha,scope=build-sandbox-desktop-cube,mode=max
 
   build-app:
-    needs: validate
+    needs: [validate, preflight]
+    if: ${{ needs.preflight.outputs.publish == 'true' }}
     strategy:
       matrix:
         include:
@@ -472,7 +498,9 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - validate
+      - preflight
       - build-app
+    if: ${{ needs.preflight.outputs.publish == 'true' }}
     steps:
       - name: Download digests
         uses: actions/download-artifact@v8

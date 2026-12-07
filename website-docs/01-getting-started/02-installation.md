@@ -261,7 +261,7 @@ make package-lite                   # 打包发行 tarball（scripts/package-lit
 桌面应用提供图形界面的本机使用方式：双击启动，进程内自带后端与 SQLite，数据落在系统的应用数据目录；另有端口设置、局域网绑定与更新检查等桌面特有能力。运行时能力与 [Lite 运行时（零外部依赖）](#_7-1-lite-运行时-零外部依赖) 相同。
 
 ::: warning 发布状态
-`release-lite.yml` 在推送 `weknora-plus-v*` tag（或手动触发）时构建跨平台安装包（macOS universal/amd64/arm64、Linux amd64、Windows amd64），并连同 `.sha256` 校验文件一起附到对应 GitHub Release。r34 之前的历史 Release 不含桌面产物，需要按下面的步骤自行构建。
+`release-lite.yml` 在推送 `weknora-plus-v*` tag（或手动触发）时构建跨平台安装包（macOS universal/amd64/arm64、Linux amd64、Windows amd64），并连同 `.sha256` 校验文件一起附到对应 GitHub Release。r35 起 Release 附桌面与 Lite 产物（r34 及更早的历史 Release 不含桌面产物，需要按下面的步骤自行构建）。
 :::
 
 - 入口 `cmd/desktop/main.go` + `cmd/desktop/wails.json`；`cmd/desktop/app.go` 向前端暴露 `GetAPIBaseURL`（返回 `http://127.0.0.1:PORT/api/v1`）、HTTP 端口与「绑定到局域网」设置、`CheckForUpdates` 自动更新检查等绑定方法。
