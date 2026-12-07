@@ -713,6 +713,8 @@ jobs:
         with:
           ref: main
           token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+          fetch-tags: true
 
       - name: Resolve version
         id: ver
@@ -724,13 +726,32 @@ jobs:
           echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
+      # The formula and its updater script live on main; while a release is
+      # cut from an unmerged branch main has neither the tag nor the fork's
+      # asset URL in that script. Only update the formula once the tag is
+      # merged to main (re-run this job then); otherwise skip cleanly.
+      - name: Check the release tag is merged to main
+        id: gate
+        env:
+          TAG_INPUT: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if git merge-base --is-ancestor "refs/tags/${TAG_INPUT}" origin/main; then
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::${TAG_INPUT} is not merged to main; skipping the Homebrew formula update"
+          fi
+
       - name: Wait for release assets to be available
+        if: steps.gate.outputs.merged == 'true'
         run: sleep 15
 
       - name: Update Formula
+        if: steps.gate.outputs.merged == 'true'
         run: ./scripts/update-homebrew-formula.sh "${{ steps.ver.outputs.release_tag }}"
 
       - name: Commit and push
+        if: steps.gate.outputs.merged == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
