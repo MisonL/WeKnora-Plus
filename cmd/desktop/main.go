@@ -524,14 +524,33 @@ func configureDesktopFileStorage(execPath string) {
 	if !useDesktopFilesDir(raw) {
 		return
 	}
-	if appSupport, err := defaultMacAppSupportDir(execPath); err == nil {
-		migrateDesktopFiles(legacyDesktopFilesDir(raw, appSupport), filesPath)
+	for _, legacy := range desktopLegacyFilesDirs(goruntime.GOOS, execPath, raw) {
+		migrateDesktopFiles(legacy, filesPath)
 	}
 	if err := os.MkdirAll(filesPath, 0o755); err != nil {
 		logger.Warnf(context.Background(), "Failed to create desktop files directory %s: %v", filesPath, err)
 		return
 	}
 	_ = os.Setenv("LOCAL_STORAGE_BASE_DIR", filesPath)
+}
+
+// desktopLegacyFilesDirs lists where earlier builds of this platform stored
+// uploads when the relative default applied: inside the bundle's Application
+// Support dir on macOS, next to the executable (Program Files) on Windows.
+func desktopLegacyFilesDirs(goos, execPath, raw string) []string {
+	switch goos {
+	case "darwin":
+		if appSupport, err := defaultMacAppSupportDir(execPath); err == nil {
+			return []string{legacyDesktopFilesDir(raw, appSupport)}
+		}
+	case "windows":
+		if execPath != "" {
+			// The previous build resolved the relative default against the
+			// working directory it chdir'd to: the install dir.
+			return []string{legacyDesktopFilesDir(raw, filepath.Dir(execPath))}
+		}
+	}
+	return nil
 }
 
 func desktopLocalFilesDir(home string) string {
@@ -580,7 +599,15 @@ func migrateDesktopFiles(oldDir, newDir string) {
 		return
 	}
 	if err := os.Rename(oldDir, newDir); err != nil {
-		logger.Warnf(context.Background(), "Failed to migrate desktop files from %s to %s: %v", oldDir, newDir, err)
+		// The legacy directory may sit on another volume or a read-only
+		// install location (Program Files); copy instead.
+		if copyErr := copyTree(oldDir, newDir); copyErr != nil {
+			logger.Warnf(context.Background(),
+				"Failed to migrate desktop files from %s to %s: %v (copy: %v)",
+				oldDir, newDir, err, copyErr)
+			return
+		}
+		logger.Infof(context.Background(), "Copied desktop files to %s (original kept)", newDir)
 	}
 }
 

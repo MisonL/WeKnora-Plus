@@ -59,3 +59,38 @@ func TestDesktopWritableDataRootKeepsDefaultsElsewhere(t *testing.T) {
 		t.Fatal("linux keeps the default relative data path")
 	}
 }
+
+func TestDesktopLegacyFilesDirsWindowsUsesInstallDir(t *testing.T) {
+	execPath := "C:/Program Files/WeKnora-Plus/WeKnora-Plus Lite/app.exe"
+	dirs := desktopLegacyFilesDirs("windows", execPath, "./data/files")
+	want := filepath.Join("C:/Program Files/WeKnora-Plus/WeKnora-Plus Lite", "data", "files")
+	if len(dirs) != 1 || dirs[0] != want {
+		t.Fatalf("dirs = %v, want [%q]", dirs, want)
+	}
+
+	// A custom relative value was resolved against the install dir too.
+	dirs = desktopLegacyFilesDirs("windows", execPath, "myfiles")
+	want = filepath.Join("C:/Program Files/WeKnora-Plus/WeKnora-Plus Lite", "myfiles")
+	if len(dirs) != 1 || dirs[0] != want {
+		t.Fatalf("dirs = %v, want [%q]", dirs, want)
+	}
+}
+
+func TestDesktopLegacyFilesDirsDarwinUsesAppSupport(t *testing.T) {
+	execPath := "/Applications/WeKnora-Plus Lite.app/Contents/MacOS/WeKnora-Plus Lite"
+	dirs := desktopLegacyFilesDirs("darwin", execPath, "./data/files")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(home, "Library", "Application Support", "WeKnora-Plus Lite", "data", "files")
+	if len(dirs) != 1 || dirs[0] != want {
+		t.Fatalf("dirs = %v, want [%q]", dirs, want)
+	}
+}
+
+func TestDesktopLegacyFilesDirsOthersEmpty(t *testing.T) {
+	if dirs := desktopLegacyFilesDirs("linux", "/usr/bin/weknora", ""); len(dirs) != 0 {
+		t.Fatalf("linux dirs = %v, want none", dirs)
+	}
+}
