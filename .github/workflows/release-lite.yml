@@ -386,6 +386,20 @@ jobs:
           echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
+      - name: Build frontend bundle
+        shell: bash
+        run: |
+          # wails.json declares no frontend:install/build commands, so Wails
+          # skips the frontend step; frontend/dist is not tracked either, yet
+          # the packaged app serves it (web/) and NSIS installs it. Build it
+          # explicitly with the release identity baked in.
+          eval "$(./scripts/get_version.sh env)"
+          cd frontend
+          npm ci
+          VITE_FRONTEND_VERSION="${RELEASE_VERSION}" \
+          VITE_FRONTEND_COMMIT="${COMMIT_ID}" \
+            npm run build
+
       - name: Pre-compile Go packages (Windows)
         if: runner.os == 'Windows'
         shell: bash

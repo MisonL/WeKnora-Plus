@@ -154,3 +154,29 @@ func TestVerifyFileSHA256(t *testing.T) {
 		t.Fatal("missing checksum must be rejected")
 	}
 }
+
+// A release asset name is used as a plain file name under the temp
+// directory; separators or control characters must be refused before the
+// download starts.
+func TestSafeAssetName(t *testing.T) {
+	for _, name := range []string{
+		"WeKnora-Lite-App_0.9.1-r34_linux_amd64.tar.gz",
+		"WeKnora-Lite-App_0.9.1-r34_windows_amd64_setup.exe",
+	} {
+		if !safeAssetName(name) {
+			t.Fatalf("safeAssetName(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{
+		"",
+		"../evil",
+		"a/b",
+		`a\b`,
+		"bad\x01name",
+		"bad\x7fname",
+	} {
+		if safeAssetName(name) {
+			t.Fatalf("safeAssetName(%q) = true, want false", name)
+		}
+	}
+}

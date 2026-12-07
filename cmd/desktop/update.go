@@ -404,6 +404,22 @@ func verifyFileSHA256(path string, checksumURL string) error {
 	return nil
 }
 
+// safeAssetName reports whether a release asset name may be used as a plain
+// file name inside the temp directory. Release metadata is normally
+// trustworthy, but a name with path separators or control characters would
+// let the download escape the temp directory or corrupt later shell steps.
+func safeAssetName(name string) bool {
+	if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 func downloadAndInstall(
 	ctx context.Context, url string, filename string, checksumURL string,
 	latestVersion string, silent bool,
@@ -412,6 +428,19 @@ func downloadAndInstall(
 	savePath := filepath.Join(tempDir, filename)
 
 	go func() {
+		if !safeAssetName(filename) {
+			logger.Warnf(context.Background(), "Refusing to download asset with unsafe name %q", filename)
+			if !silent {
+				_, _ = wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
+					Type:          wailsruntime.ErrorDialog,
+					Title:         "Update Failed",
+					Message:       "The update asset name is not a plain file name; download it manually from the release page.",
+					Buttons:       []string{"OK"},
+					DefaultButton: "OK",
+				})
+			}
+			return
+		}
 		logger.Infof(context.Background(), "Starting download from %s to %s", url, savePath)
 		// A whole installer may take minutes on a slow link; the timeout only
 		// bounds a stalled transfer so a hung connection cannot block forever.
@@ -465,6 +494,8 @@ func downloadAndInstall(
 		_, err = io.Copy(out, resp.Body)
 		if err != nil {
 			logger.Warnf(context.Background(), "Error occurred during download copying: %v", err)
+			_ = out.Close()
+			_ = os.Remove(savePath)
 			if !silent {
 				wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
 					Type:          wailsruntime.ErrorDialog,
@@ -478,6 +509,7 @@ func downloadAndInstall(
 		}
 		if err := out.Close(); err != nil {
 			logger.Warnf(context.Background(), "Failed to finish writing the update file: %v", err)
+			_ = os.Remove(savePath)
 			if !silent {
 				_, _ = wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
 					Type:          wailsruntime.ErrorDialog,
