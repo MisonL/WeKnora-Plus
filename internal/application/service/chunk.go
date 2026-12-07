@@ -918,8 +918,13 @@ func (s *chunkService) UpsertGeneratedQuestion(
 	if err := chunk.SetDocumentMetadata(meta); err != nil {
 		return nil, err
 	}
-	if err := s.chunkRepository.UpdateChunk(ctx, chunk); err != nil {
+	applied, err := s.chunkRepository.UpdateChunkMetadataCAS(ctx, chunk, currentRevision)
+	if err != nil {
 		return nil, err
+	}
+	if !applied {
+		return nil, fmt.Errorf("chunk %s changed while the question was being saved: %w",
+			chunkID, ErrChunkRevisionConflict)
 	}
 	if err := s.syncChunkIndex(ctx, chunk); err != nil {
 		return nil, err
@@ -975,7 +980,33 @@ func (s *chunkService) DeleteGeneratedQuestion(ctx context.Context, chunkID stri
 		return fmt.Errorf("question with ID %s not found in chunk %s", questionID, chunkID)
 	}
 
-	// 4. Get knowledge base to get embedding model
+	// 4. Commit the question removal under a revision CAS before any external
+	// state changes. A lost race leaves vectors untouched, so the caller can
+	// retry against a fresh read without reconciling half-applied deletes.
+	newQuestions := make([]types.GeneratedQuestion, 0, len(meta.GeneratedQuestions)-1)
+	for i, q := range meta.GeneratedQuestions {
+		if i != questionIndex {
+			newQuestions = append(newQuestions, q)
+		}
+	}
+	expectedRevision := chunk.ContentRevision
+	meta.GeneratedQuestions = newQuestions
+	if err := chunk.SetDocumentMetadata(meta); err != nil {
+		return fmt.Errorf("failed to set chunk metadata: %w", err)
+	}
+	applied, err := s.chunkRepository.UpdateChunkMetadataCAS(ctx, chunk, expectedRevision)
+	if err != nil {
+		logger.ErrorWithFields(ctx, err, map[string]interface{}{
+			"chunk_id": chunkID,
+		})
+		return fmt.Errorf("failed to update chunk: %w", err)
+	}
+	if !applied {
+		return fmt.Errorf("chunk %s changed while the question was being deleted: %w",
+			chunkID, ErrChunkRevisionConflict)
+	}
+
+	// 5. Get knowledge base to get embedding model
 	kb, err := s.kbRepository.GetKnowledgeBaseByID(ctx, chunk.KnowledgeBaseID)
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{
@@ -984,7 +1015,7 @@ func (s *chunkService) DeleteGeneratedQuestion(ctx context.Context, chunkID stri
 		return fmt.Errorf("failed to get knowledge base: %w", err)
 	}
 
-	// 5. Delete the vector index for this question
+	// 6. Delete the vector index for this question
 	// The source_id format is: {chunk_id}-{question_id}
 	sourceID := types.GeneratedQuestionSourceID(chunkID, questionID)
 
@@ -1009,27 +1040,6 @@ func (s *chunkService) DeleteGeneratedQuestion(ctx context.Context, chunkID stri
 	if err := retrieveEngine.DeleteBySourceIDList(ctx, []string{sourceID}, embeddingModel.GetDimensions(), kb.Type); err != nil {
 		logger.Warnf(ctx, "Failed to delete vector index for question (may not exist): %v", err)
 		// Continue even if vector deletion fails - the question might not have been indexed
-	}
-
-	// 6. Remove the question from metadata
-	newQuestions := make([]types.GeneratedQuestion, 0, len(meta.GeneratedQuestions)-1)
-	for i, q := range meta.GeneratedQuestions {
-		if i != questionIndex {
-			newQuestions = append(newQuestions, q)
-		}
-	}
-
-	// 7. Update chunk metadata
-	meta.GeneratedQuestions = newQuestions
-	if err := chunk.SetDocumentMetadata(meta); err != nil {
-		return fmt.Errorf("failed to set chunk metadata: %w", err)
-	}
-
-	if err := s.chunkRepository.UpdateChunk(ctx, chunk); err != nil {
-		logger.ErrorWithFields(ctx, err, map[string]interface{}{
-			"chunk_id": chunkID,
-		})
-		return fmt.Errorf("failed to update chunk: %w", err)
 	}
 
 	logger.Infof(ctx, "Successfully deleted generated question %s from chunk %s", questionID, chunkID)

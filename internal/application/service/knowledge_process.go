@@ -3123,8 +3123,15 @@ func (s *knowledgeService) RegenerateChunkQuestions(
 	if err := chunk.SetDocumentMetadata(meta); err != nil {
 		return nil, err
 	}
-	if err := s.chunkRepo.UpdateChunk(ctx, chunk); err != nil {
+	// The reread above narrowed the race, but a full-row Save would still
+	// replay this snapshot over an edit landing between the read and the
+	// write; fence the metadata write on the reread revision instead.
+	applied, err := s.chunkRepo.UpdateChunkMetadataCAS(ctx, chunk, chunk.ContentRevision)
+	if err != nil {
 		return nil, err
+	}
+	if !applied {
+		return nil, ErrChunkRevisionConflict
 	}
 	if err := s.updateChunkVector(ctx, chunk.KnowledgeBaseID, []*types.Chunk{chunk}); err != nil {
 		return nil, err

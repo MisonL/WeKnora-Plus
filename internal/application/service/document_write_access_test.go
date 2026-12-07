@@ -84,6 +84,13 @@ func (r *documentChunkSpy) UpdateChunk(ctx context.Context, chunk *types.Chunk) 
 	return r.ChunkRepository.UpdateChunk(ctx, chunk)
 }
 
+func (r *documentChunkSpy) UpdateChunkMetadataCAS(
+	ctx context.Context, chunk *types.Chunk, expectedRevision int,
+) (bool, error) {
+	r.writes++
+	return r.ChunkRepository.UpdateChunkMetadataCAS(ctx, chunk, expectedRevision)
+}
+
 func (r *documentChunkSpy) DeleteChunks(ctx context.Context, tenant uint64, ids []string) error {
 	r.writes++
 	return r.ChunkRepository.DeleteChunks(ctx, tenant, ids)

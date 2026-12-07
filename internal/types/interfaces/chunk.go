@@ -88,6 +88,11 @@ type ChunkRepository interface {
 	ListChunksByParentIDsOnly(ctx context.Context, parentIDs []string) ([]*types.Chunk, error)
 	// UpdateChunk updates a chunk
 	UpdateChunk(ctx context.Context, chunk *types.Chunk) error
+	// UpdateChunkMetadataCAS replaces only the metadata column while the row
+	// still carries expectedRevision, and reports whether the write applied.
+	// Metadata-only editors use it so a snapshot taken before slow work cannot
+	// replay stale content and revision over a concurrent edit.
+	UpdateChunkMetadataCAS(ctx context.Context, chunk *types.Chunk, expectedRevision int) (bool, error)
 	// CreateChunkRevision stores an immutable snapshot of a superseded revision.
 	CreateChunkRevision(ctx context.Context, revision *types.ChunkRevision) error
 	// SaveChunkRevision atomically snapshots the old row and applies the new
