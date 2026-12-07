@@ -105,7 +105,7 @@ jobs:
           path: frontend/dist/
           retention-days: 1
 
-  # ── 2a. Build Web CLI binary per platform (native CGO) ──
+  # ── 2a. Build Web CLI binary per platform (pure-Go cross-compile) ──
   build-cli:
     needs: validate
     strategy:
@@ -118,10 +118,13 @@ jobs:
           - os: ubuntu-24.04-arm
             goos: linux
             goarch: arm64
-          - os: macos-latest
+          # darwin binaries build with CGO_ENABLED=0 below, so they cross-compile
+          # on Linux; macOS runners only add a scarce, repeatedly-unavailable
+          # queue to the pipeline.
+          - os: ubuntu-latest
             goos: darwin
             goarch: amd64
-          - os: macos-latest
+          - os: ubuntu-latest
             goos: darwin
             goarch: arm64
           - os: windows-latest
@@ -347,6 +350,16 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
+      # Release tags cut before licenses/** gained an eol=lf attribute are
+      # checked out with CRLF on Windows (core.autocrlf=true). The license
+      # manifest's checksum column then ends in "\r" and
+      # check-license-bundle.sh rejects it, and its go.mod version comparison
+      # mismatches. Normalize so older tagged trees can still be republished.
+      - name: Normalize license inputs line endings (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: sed -i 's/\r$//' licenses/sources/modules.tsv go.mod go.sum
+
       - name: Install Wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0
 
@@ -389,6 +402,11 @@ jobs:
 
       - name: Build frontend bundle
         shell: bash
+        env:
+          # Vite production builds of this SPA exceed Node's default heap on
+          # macOS runners (FATAL ERROR: Reached heap limit, exit 134);
+          # frontend/Dockerfile sets the same cap for image builds.
+          NODE_OPTIONS: --max-old-space-size=4096
         run: |
           # wails.json declares no frontend:install/build commands, so Wails
           # skips the frontend step; frontend/dist is not tracked either, yet

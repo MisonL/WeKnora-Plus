@@ -58,6 +58,9 @@ if [ "${static}" -eq 0 ]; then
     trap 'rm -rf "${source_stage}"' EXIT
     module_cache="$(cd "${license_root}" && go env GOMODCACHE)"
     while read -r module_name module_version _checksum; do
+        # Trim CR from Windows CRLF checkouts before using the version in
+        # module paths and go mod download coordinates.
+        module_version="${module_version%$'\r'}"
         (cd "${license_root}" && go mod download "${module_name}@${module_version}")
         cp "${module_cache}/cache/download/${module_name}/@v/${module_version}.zip" \
             "${source_stage}/${module_name##*/}-${module_version}.zip"
