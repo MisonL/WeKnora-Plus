@@ -369,9 +369,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
 
+      # The chocolatey package does not put makensis on PATH, and wails only
+      # warns when it cannot find it; the installer then silently goes missing
+      # until packaging fails. Export the install directory and assert it.
       - name: Install NSIS (Windows)
         if: runner.os == 'Windows'
-        run: choco install nsis -y
+        shell: bash
+        run: |
+          choco install nsis -y --no-progress
+          test -x "/c/Program Files (x86)/NSIS/makensis.exe"
+          echo 'C:\Program Files (x86)\NSIS' >> "$GITHUB_PATH"
 
       # The sqlite-vec C shim includes <sqlite3.h>; Windows runners have no
       # system SQLite headers. Reuse the amalgamation header that
@@ -539,8 +546,12 @@ jobs:
           # suffix instead of a hard-coded product name.
           INSTALLER="$(find cmd/desktop/build/bin -maxdepth 1 -name '*-amd64-installer.exe' | head -1)"
           # Do not publish a bare executable if NSIS was unavailable: the
-          # installer also carries the notices/source and supports auto-update.
-          test -n "$INSTALLER" && test -f "$INSTALLER"
+          # installer also supports auto-update. Wails only warns when
+          # makensis is missing, so fail loudly with the actual cause.
+          if [ -z "$INSTALLER" ] || [ ! -f "$INSTALLER" ]; then
+            echo "NSIS installer missing; makensis must be installed and on PATH" >&2
+            exit 1
+          fi
           cp "$INSTALLER" "${ARCHIVE}_setup.exe"
           sha256sum "${ARCHIVE}_setup.exe" > "${ARCHIVE}_setup.exe.sha256"
 
@@ -670,6 +681,7 @@ jobs:
             WeKnora-lite_*.tar.gz.sha256
             weknora-cli_*
             install.sh install.ps1
+            LICENSE NOTICE THIRD_PARTY_NOTICES.md
           )
           # Desktop installers are optional assets; only add them when the
           # desktop leg actually produced them (see the release job's `if`).
