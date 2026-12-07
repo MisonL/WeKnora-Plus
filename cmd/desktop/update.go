@@ -676,15 +676,31 @@ del "%%~f0"
 
 				appDir := filepath.Dir(appBundlePath)
 				scriptPath := filepath.Join(os.TempDir(), "weknora_update.sh")
+				// The new bundle ships .env from .env.lite.example, so a plain
+				// replace would reset a user-edited .env (SYSTEM_AES_KEY,
+				// JWT_SECRET, model endpoints). Carry it over around the swap.
 				scriptContent := fmt.Sprintf(`#!/bin/bash
 sleep 2
-if ! (rm -rf "%s" && cp -a "%s" "%s"); then
-    osascript -e "do shell script \"rm -rf \\\"%s\\\" && cp -a \\\"%s\\\" \\\"%s\\\"\" with administrator privileges"
+OLD="%s"
+NEW="%s"
+DEST="%s"
+SAVED="$(mktemp /tmp/weknora-env.XXXXXX)"
+if [ -f "$OLD/Contents/Resources/.env" ]; then
+    cp "$OLD/Contents/Resources/.env" "$SAVED" || rm -f "$SAVED"
+else
+    rm -f "$SAVED"
+fi
+if ! (rm -rf "$DEST" && cp -a "$NEW" "$DEST"); then
+    osascript -e "do shell script \"rm -rf \\\"$DEST\\\" && cp -a \\\"$NEW\\\" \\\"$DEST\\\"\" with administrator privileges"
+fi
+if [ -f "$SAVED" ]; then
+    cp "$SAVED" "$DEST/Contents/Resources/.env" || true
+    rm -f "$SAVED"
 fi
 hdiutil detach "%s" -force
 open "%s"
 rm "$0"
-`, appBundlePath, newAppPath, appDir, appBundlePath, newAppPath, appDir, mountPoint, appBundlePath)
+`, appBundlePath, newAppPath, appDir, mountPoint, appBundlePath)
 
 				os.WriteFile(scriptPath, []byte(scriptContent), 0755)
 
