@@ -12,7 +12,10 @@ on:
 
 concurrency:
   group: release-lite-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel an in-flight release run: a newer run cancelling a half-way
+  # publish leaves a release with a partial asset set. Tag pipelines are
+  # rare and ordered by hand, so queuing is the right trade-off.
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -227,12 +230,6 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: cli-*
-          merge-multiple: true
-          path: cli-release/
 
       - uses: actions/download-artifact@v8
         with:

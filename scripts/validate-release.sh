@@ -108,7 +108,8 @@ check_images() {
 }
 
 check_promoted_images() {
-    local rc_tag="$1" base_tag="$2" repo rc_ref base_ref rc_id base_id base found
+    local rc_tag="$1" base_tag="$2" commit="$3" repo rc_ref base_ref rc_id base_id base found
+    local label_version label_revision label_release
     [ -n "${PROMOTE_IMAGES:-}" ] || die "--promote requires PROMOTE_IMAGES=<repo[,repo...]> to compare image identities"
     command -v docker >/dev/null 2>&1 || die "docker is required for --promote image comparison"
     # Promotion covers exactly the three release images; a partial list must
@@ -130,7 +131,16 @@ check_promoted_images() {
         rc_id="$(docker image inspect "${rc_ref}" --format '{{.Id}}')"
         base_id="$(docker image inspect "${base_ref}" --format '{{.Id}}')"
         [ "${rc_id}" = "${base_id}" ] || die "${rc_ref} (${rc_id}) and ${base_ref} (${base_id}) are different images"
-        echo "validate-release: ${repo} ${rc_tag} == ${base_tag} (${rc_id})"
+        # The candidate image must already carry the FINAL release identity
+        # (that is the point of embedding RELEASE_TAG at build time); a bare
+        # digest re-tag of an rc-identity image would publish wrong labels.
+        label_version="$(docker image inspect "${base_ref}" --format '{{index .Config.Labels "org.opencontainers.image.version"}}' 2>/dev/null || true)"
+        label_revision="$(docker image inspect "${base_ref}" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null || true)"
+        label_release="$(docker image inspect "${base_ref}" --format '{{index .Config.Labels "io.weknora.release.version"}}' 2>/dev/null || true)"
+        [ "${label_version}" = "${base_tag}" ] || die "${base_ref} version label is '${label_version}', want ${base_tag} (was it built with the final RELEASE_TAG?)"
+        [ "${label_revision}" = "${commit}" ] || die "${base_ref} revision label is '${label_revision}', want ${commit}"
+        [ "${label_release}" = "${base_tag#weknora-plus-v}" ] || die "${base_ref} release.version label is '${label_release}', want ${base_tag#weknora-plus-v}"
+        echo "validate-release: ${repo} ${rc_tag} == ${base_tag} (${rc_id}, labels ok)"
     done
 }
 
@@ -191,7 +201,7 @@ case "${mode}" in
         rc_commit="$(git rev-parse "${target}^{commit}")"
         base_commit="$(git rev-parse "${TAG_BASE}^{commit}")"
         [ "${rc_commit}" = "${base_commit}" ] || die "${target} and ${TAG_BASE} point to different commits"
-        check_promoted_images "${target}" "${TAG_BASE}"
+        check_promoted_images "${target}" "${TAG_BASE}" "${base_commit}"
         echo "validate-release: ${target} can be promoted to ${TAG_BASE} (${base_commit})"
         ;;
     rollback)
@@ -204,11 +214,13 @@ case "${mode}" in
         fi
         git rev-parse --verify "${target}^{commit}" >/dev/null 2>&1 || die "tag ${target} does not exist"
         current_tag="$(tr -d '\n\r' < RELEASE_TAG 2>/dev/null || true)"
-        if [ -n "${current_tag}" ] && git rev-parse --verify "${current_tag}^{commit}" >/dev/null 2>&1; then
-            rollback_target="${current_tag}"
-        else
-            rollback_target="HEAD"
-        fi
+        [ -n "${current_tag}" ] || die "RELEASE_TAG is missing or empty; cannot determine the release this checkout targets"
+        # Fail closed instead of diffing against HEAD: on a dirty or detached
+        # checkout HEAD is not the release, and a wrong base silently downgrades
+        # the migration check to a false "image-only rollback is possible".
+        git rev-parse --verify "refs/tags/${current_tag}^{commit}" >/dev/null 2>&1 \
+            || die "RELEASE_TAG ${current_tag} is not available locally; fetch tags (git fetch --tags) before validating a rollback"
+        rollback_target="${current_tag}"
         echo "validate-release: migrations ${target}..${rollback_target}"
         if git diff --name-only "${target}..${rollback_target}" -- migrations | grep -q .; then
             echo "validate-release: migrations changed between ${target} and ${rollback_target}; UPGRADE.md full-state gate is required" >&2
