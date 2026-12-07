@@ -722,10 +722,12 @@ func migrateLegacyDesktopData(resourcesDir, targetDataDir string) {
 		// Program Files and the per-user data root may sit on different
 		// volumes, where rename cannot move the tree.
 		if copyErr := copyTree(legacyDataDir, targetDataDir); copyErr != nil {
-			logger.Warnf(context.Background(), "Failed to migrate legacy desktop data from %s to %s: %v (copy: %v)", legacyDataDir, targetDataDir, err, copyErr)
+			logger.Warnf(context.Background(),
+				"Failed to migrate legacy desktop data from %s to %s: %v (copy: %v)",
+				legacyDataDir, targetDataDir, err, copyErr)
 			return
 		}
-		logger.Infof(context.Background(), "Copied legacy desktop data to %s (left the read-only original in place)", targetDataDir)
+		logger.Infof(context.Background(), "Copied legacy desktop data to %s (original kept)", targetDataDir)
 		return
 	}
 	logger.Infof(context.Background(), "Migrated legacy desktop data to %s", targetDataDir)

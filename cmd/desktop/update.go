@@ -691,10 +691,12 @@ else
     rm -f "$SAVED"
 fi
 if ! (rm -rf "$DEST" && cp -a "$NEW" "$DEST"); then
-    osascript -e "do shell script \"rm -rf \\\"$DEST\\\" && cp -a \\\"$NEW\\\" \\\"$DEST\\\"\" with administrator privileges"
+    ADMIN_CMD="rm -rf \\\"$DEST\\\" && cp -a \\\"$NEW\\\" \\\"$DEST\\\""
+    osascript -e "do shell script \"$ADMIN_CMD\" with administrator privileges"
 fi
 if [ -f "$SAVED" ]; then
-    cp "$SAVED" "$DEST/Contents/Resources/.env" || true
+    NEXT="$DEST/$(basename "$NEW")"
+    cp "$SAVED" "$NEXT/Contents/Resources/.env" || true
     rm -f "$SAVED"
 fi
 hdiutil detach "%s" -force
