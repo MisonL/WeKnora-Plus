@@ -1,4 +1,4 @@
-WeKnora-Plus Lite
+﻿WeKnora-Plus Lite
 Copyright (C) 2026 WeKnora-Plus contributors.
 
 Distributed under the MIT License below. See NOTICE for the fork
@@ -25,11 +25,11 @@ the same source tree.
 
 WeKnora-Plus is not affiliated with, sponsored by, or endorsed by Tencent.
 "Tencent", "WeKnora", and related marks belong to their respective owners.
-Tencent is pleased to support the open source community by making  WeKnora available. 
+Tencent is pleased to support the open source community by making  WeKnora available.
 
-Copyright (C) 2026 Tencent.  All rights reserved. 
+Copyright (C) 2026 Tencent.  All rights reserved.
 
-The open-source software included in this distribution may have been modified by Tencent (“Tencent Modifications”). All Tencent Modifications are Copyright (C) Tencent. 
+The open-source software included in this distribution may have been modified by Tencent (“Tencent Modifications”). All Tencent Modifications are Copyright (C) Tencent.
 
  WeKnora is licensed under the MIT except for the third-party components listed below.
 

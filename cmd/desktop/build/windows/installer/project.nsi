@@ -109,7 +109,11 @@ Section
     SetOutPath "$INSTDIR\migrations\sqlite"
     File /r "..\..\..\..\..\migrations\sqlite\*"
     SetOutPath $INSTDIR
+    ; Keep a user-edited .env across upgrades (the auto-updater re-runs this
+    ; installer); seed the template only on first install.
+    IfFileExists "$INSTDIR\.env" wk_env_keep
     File /oname=.env "..\..\..\..\..\.env.lite.example"
+    wk_env_keep:
 
     CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
     CreateShortCut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
