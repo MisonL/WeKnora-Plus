@@ -76,6 +76,27 @@ case "${tag}" in
     *) fail "unexpected release tag: ${tag}" ;;
 esac
 
+# --upgrade: skip the download when the installed CLI already reports the
+# release version. A missing install, unparsable output, or a different
+# version falls through to the normal download path (which also refreshes
+# the bundled skills). The release version is the tag without its
+# "weknora-plus-v" prefix, e.g. weknora-plus-v0.9.1-r34 -> 0.9.1-r34.
+if [ "${UPGRADE}" -eq 1 ]; then
+    installed="${INSTALL_DIR}/${BINARY}"
+    if [ -x "${installed}" ]; then
+        installed_version="$("${installed}" version --format json 2>/dev/null \
+            | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)" \
+            || installed_version=""
+        if [ -n "${installed_version}" ] && [ "${installed_version}" = "${tag#weknora-plus-v}" ]; then
+            echo "install: ${BINARY} ${installed_version} is already the latest release (${tag})"
+            exit 0
+        fi
+        if [ -n "${installed_version}" ]; then
+            echo "install: upgrading ${BINARY} ${installed_version} -> ${tag#weknora-plus-v}"
+        fi
+    fi
+fi
+
 asset_prefix="weknora-cli_${tag}_${os}_${arch}"
 asset_name="${asset_prefix}.tar.gz"
 checksum_name="${asset_prefix}.sha256"
