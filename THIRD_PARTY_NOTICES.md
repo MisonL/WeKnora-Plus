@@ -190,12 +190,12 @@ declaration.
 
 - Frontend production licenses are checked by
   `scripts/collect-npm-licenses.mjs` against
-  [`licenses/npm-allowlist.txt`](licenses/npm-allowlist.txt). Generated
-  inventory: `licenses/npm-inventory.txt`.
+  [`licenses/npm-allowlist.txt`](licenses/npm-allowlist.txt). The per-package
+  inventory is produced by that script on demand and is not committed.
 - Docreader Python licenses are checked by
   `scripts/check-python-licenses.sh` against
-  [`licenses/python-allowlist.txt`](licenses/python-allowlist.txt). Generated
-  inventory: `licenses/python-inventory.txt`.
+  [`licenses/python-allowlist.txt`](licenses/python-allowlist.txt). The
+  inventory is produced by that script on demand and is not committed.
 - The app image carries the bundle under `/app/`; the UI image serves it at
   `/licenses/`; the docreader image carries the static bundle under
   `/app/licenses/`.

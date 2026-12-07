@@ -40,6 +40,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Release Engineering
+
+- **Release re-runs now add missing assets only** — the release job refuses to touch a draft release, uploads just the assets absent from a published release by default (full replacement requires the `overwrite_release_assets` dispatch input), and refreshes the release title and notes from the tagged tree after uploading. `gh release upload --clobber` deletes each old asset before re-uploading, so a failed upload previously lost a published artifact.
+- **Release notes list the desktop assets the run actually produced** — the desktop table is generated from collected assets instead of claiming files a failed leg never uploaded, and the manual-upgrade note no longer hard-codes a release number.
+- **Windows installer licensing and upgrades** — the NSIS license page input is regenerated as UTF-8 BOM + CRLF with trailing spaces stripped, the installer now ships the Go module source archives (`licenses/sources/`) to match the macOS/Linux bundles, and an existing user-edited `.env` survives upgrades instead of being overwritten by the template.
+- **CI reliability fixes** — the darwin CLI legs cross-compile on Ubuntu (`CGO_ENABLED=0`), the macOS desktop frontend build gets a 4 GiB Node heap, license manifests are normalized to LF on Windows checkouts (with eol=lf attributes and CR trimming in the bundle scripts), the NSIS toolchain is asserted and put on `PATH`, Linux staging directories are deleted before asset collection, only regular files are uploaded, and the Homebrew formula update is gated on the tag being an ancestor of `main`. The desktop matrix now builds only the universal macOS DMG.
+- **Reverse-proxy scheme forwarding** — the UI nginx forwards `X-Forwarded-Proto` from an upstream TLS terminator (restricted to `https`) instead of the container-local `$scheme`, so same-origin checks behind host-level HTTPS termination see `https`.
+- **Pinned Redis and reproducible MCP image** — Compose and Helm pin `redis:7.4.6-alpine` (the version staging already runs), and the MCP server image installs dependencies from the committed `uv.lock` via `uv export --frozen` instead of the hand-maintained requirements list.
+- **Release-status docs and repository hygiene** — installation/desktop docs, README badges, the Homebrew formula note and the third-party notice inventory wording reflect the r35 asset layout; dead `.gitattributes` rules are gone and `.gitignore` covers `docker-compose.override.yml` and `.env.lite.example`.
+
 ### Known Issues
 
 - **A bare-bones `{{web_search_status}}` prompt template misreports web search.** The per-agent system prompt template cannot see the runtime tool list; it renders `Disabled` unless the template names the tool itself. The built-in prompt and the grounding section read the tools actually registered for the turn, so this only affects deployments that replaced the base template wholesale.

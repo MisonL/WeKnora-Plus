@@ -1,7 +1,7 @@
 # 桌面客户端（WeKnora Lite Desktop）
 
-::: warning 尚未正式发布
-桌面应用目前没有随 Release 提供安装包，需按[安装部署](../01-getting-started/02-installation.md)自行构建。
+::: warning 发布状态
+r35 起 GitHub Release 提供 Linux amd64 与 Windows x64 桌面安装包；macOS universal DMG 依赖 GitHub 托管的 macOS runner，容量不足时在同一个 Release 上补传。r34 及更早的 Release 不含桌面产物，需按[安装部署](../01-getting-started/02-installation.md)自行构建。
 :::
 
 WeKnora Lite 桌面应用基于 [Wails v2](https://wails.io)，在桌面进程中运行 Go 后端，使用 SQLite 和本地文件存储。启动后可管理知识库并进行检索问答，无需 Docker 或外部数据库。源码位于 `cmd/desktop/`，基础能力与[单二进制 Lite](../01-getting-started/02-installation.md)一致；桌面版另外提供免登录启动，以及在 macOS 上运行智能体命令的[本机沙箱](../03-features/22-skills-sandbox.md#lite-host)。
