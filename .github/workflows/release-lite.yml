@@ -217,10 +217,15 @@ jobs:
           - os: ubuntu-24.04-arm
             goos: linux
             goarch: arm64
-          - os: macos-latest
+          # Spread the two darwin legs across distinct macOS image pools:
+          # the macos-latest (macOS 26 arm64) pool is heavily contended and
+          # jobs were repeatedly cancelled in the 15-minute runner
+          # acquisition window. The Intel leg builds natively on the x64
+          # image, the arm64 leg targets the macOS 15 arm64 image.
+          - os: macos-26-intel
             goos: darwin
             goarch: amd64
-          - os: macos-latest
+          - os: macos-15
             goos: darwin
             goarch: arm64
     runs-on: ${{ matrix.os }}
