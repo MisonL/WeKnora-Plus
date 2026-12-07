@@ -702,8 +702,9 @@ del "%%~f0"
 func macUpdaterScript(oldBundle, newBundle, mountPoint string) string {
 	return fmt.Sprintf(`#!/bin/bash
 sleep 2
-OLD="%s"
-NEW="%s"
+OLD=%s
+NEW=%s
+MOUNT=%s
 STAGING="$OLD.new"
 BACKUP="$OLD.bak"
 SAVED="$(mktemp /tmp/weknora-env.XXXXXX)"
@@ -729,7 +730,7 @@ if ! (rm -rf "$STAGING" && cp -a "$NEW" "$STAGING"); then
 fi
 if [ ! -d "$STAGING" ]; then
     rm -f "$SAVED"
-    hdiutil detach "%s" -force
+    hdiutil detach "$MOUNT" -force
     [ -d "$OLD" ] && open "$OLD"
     rm "$0"
     exit 1
@@ -742,10 +743,11 @@ if [ -d "$BACKUP" ] && [ ! -d "$OLD" ] && [ ! -d "$STAGING" ]; then
     mv "$BACKUP" "$OLD" 2>/dev/null
 fi
 if [ -d "$OLD" ] && [ -f "$SAVED" ]; then
+    mkdir -p "$OLD/Contents/Resources"
     cp "$SAVED" "$OLD/Contents/Resources/.env" || true
 fi
 rm -f "$SAVED"
-hdiutil detach "%s" -force
+hdiutil detach "$MOUNT" -force
 if [ -d "$OLD" ]; then
     rm -rf "$BACKUP"
     open "$OLD"
@@ -753,5 +755,13 @@ else
     open "$STAGING"
 fi
 rm "$0"
-`, oldBundle, newBundle, mountPoint, mountPoint)
+`, shellSingleQuote(oldBundle), shellSingleQuote(newBundle), shellSingleQuote(mountPoint))
+}
+
+// shellSingleQuote renders a value for safe interpolation into the generated
+// bash script: paths can contain spaces, quotes, $ or backticks (a DMG entry
+// name is attacker-influenced up to the checksum gate), and single quoting
+// keeps them literal.
+func shellSingleQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }

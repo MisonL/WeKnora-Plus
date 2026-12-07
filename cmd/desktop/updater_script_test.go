@@ -17,8 +17,9 @@ func TestMacUpdaterScriptReplacesBundleInPlace(t *testing.T) {
 	script := macUpdaterScript(oldBundle, newBundle, "/Volumes/WeKnora")
 
 	for _, want := range []string{
-		`OLD="` + oldBundle + `"`,
-		`NEW="` + newBundle + `"`,
+		`OLD=` + shellSingleQuote(oldBundle),
+		`NEW=` + shellSingleQuote(newBundle),
+		`MOUNT=` + shellSingleQuote("/Volumes/WeKnora"),
 		`STAGING="$OLD.new"`,
 		`BACKUP="$OLD.bak"`,
 		`SRC="$OLD"`,
@@ -26,6 +27,7 @@ func TestMacUpdaterScriptReplacesBundleInPlace(t *testing.T) {
 		`if [ -d "$BACKUP" ] && [ ! -d "$OLD" ]; then`,
 		`mv "$STAGING" "$OLD"`,
 		`cp "$SAVED" "$OLD/Contents/Resources/.env"`,
+		`hdiutil detach "$MOUNT" -force`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("script is missing %q:\n%s", want, script)
@@ -210,5 +212,78 @@ func TestMacUpdaterScriptKeepsOldBundleWhenStagingFails(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.sibling, "keep")); err != nil {
 		t.Fatalf("sibling in the parent directory was deleted: %v", err)
+	}
+}
+
+// TestMacUpdaterScriptQuotesHostilePaths runs the update against paths with
+// shell metacharacters and asserts they stay literal: no command substitution
+// runs, the swap still completes and the user .env survives.
+func TestMacUpdaterScriptQuotesHostilePaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the updater script only runs on macOS")
+	}
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+
+	root := t.TempDir()
+	apps := filepath.Join(root, "Applications")
+	mount := filepath.Join(root, "mnt $HOME `id`")
+	oldBundle := filepath.Join(apps, "We'ird $(touch PWNED) `touch PWNED2` \"q\".app")
+	newBundle := filepath.Join(mount, "We'ird $(touch PWNED) `touch PWNED2` \"q\".app")
+	decoy := filepath.Join(root, "decoy")
+
+	writeFile := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(filepath.Join(oldBundle, "Contents", "Resources", ".env"), "SYSTEM_AES_KEY=custom\n")
+	writeFile(filepath.Join(oldBundle, "Contents", "MacOS", "old-marker"), "")
+	writeFile(filepath.Join(newBundle, "Contents", "MacOS", "new-marker"), "")
+	writeFile(filepath.Join(decoy, "keep"), "")
+
+	shimDir := filepath.Join(root, "bin")
+	for _, name := range []string{"hdiutil", "open", "osascript"} {
+		writeFile(filepath.Join(shimDir, name), "#!/bin/bash\nexit 0\n")
+		if err := os.Chmod(filepath.Join(shimDir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	script := macUpdaterScript(oldBundle, newBundle, mount)
+	if bash, err := exec.LookPath("bash"); err == nil {
+		cmd := exec.Command(bash, "-n")
+		cmd.Stdin = strings.NewReader(script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("hostile-path script fails bash -n: %v\n%s", err, out)
+		}
+	}
+	scriptPath := filepath.Join(root, "weknora_update.sh")
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", scriptPath)
+	cmd.Dir = decoy
+	cmd.Env = append(os.Environ(), "PATH="+shimDir+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("hostile-path update failed: %v\n%s", err, out)
+	}
+
+	if _, err := os.Stat(filepath.Join(oldBundle, "Contents", "MacOS", "new-marker")); err != nil {
+		t.Fatalf("swap did not complete with hostile paths: %v", err)
+	}
+	env, err := os.ReadFile(filepath.Join(oldBundle, "Contents", "Resources", ".env"))
+	if err != nil || string(env) != "SYSTEM_AES_KEY=custom\n" {
+		t.Fatalf(".env must survive hostile paths, got %q (err %v)", env, err)
+	}
+	for _, injected := range []string{"PWNED", "PWNED2"} {
+		if _, err := os.Stat(filepath.Join(decoy, injected)); err == nil {
+			t.Fatalf("shell metacharacters in the path executed a command (%s)", injected)
+		}
 	}
 }
