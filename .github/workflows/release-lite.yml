@@ -534,6 +534,9 @@ jobs:
           fi
           tar czf "${ARCHIVE}.tar.gz" "${ARCHIVE}"
           shasum -a 256 "${ARCHIVE}.tar.gz" > "${ARCHIVE}.tar.gz.sha256"
+          # The artifact path glob matches WeKnora-Lite-App_*; drop the staging
+          # directory so the downloaded artifact only holds files.
+          rm -rf "${ARCHIVE}"
 
       # ── Windows: NSIS installer includes licenses and corresponding source ──
       - name: Package Windows app
@@ -685,8 +688,10 @@ jobs:
           )
           # Desktop installers are optional assets; only add them when the
           # desktop leg actually produced them (see the release job's `if`).
+          # Only files: gh release upload fails on directories (older desktop
+          # artifacts still contain their staging directory).
           for f in WeKnora-Lite-App_*; do
-            if [ -e "$f" ]; then assets+=("$f"); fi
+            if [ -f "$f" ]; then assets+=("$f"); fi
           done
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${assets[@]}" --clobber
