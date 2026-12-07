@@ -674,35 +674,8 @@ del "%%~f0"
 					return
 				}
 
-				appDir := filepath.Dir(appBundlePath)
 				scriptPath := filepath.Join(os.TempDir(), "weknora_update.sh")
-				// The new bundle ships .env from .env.lite.example, so a plain
-				// replace would reset a user-edited .env (SYSTEM_AES_KEY,
-				// JWT_SECRET, model endpoints). Carry it over around the swap.
-				scriptContent := fmt.Sprintf(`#!/bin/bash
-sleep 2
-OLD="%s"
-NEW="%s"
-DEST="%s"
-SAVED="$(mktemp /tmp/weknora-env.XXXXXX)"
-if [ -f "$OLD/Contents/Resources/.env" ]; then
-    cp "$OLD/Contents/Resources/.env" "$SAVED" || rm -f "$SAVED"
-else
-    rm -f "$SAVED"
-fi
-if ! (rm -rf "$DEST" && cp -a "$NEW" "$DEST"); then
-    ADMIN_CMD="rm -rf \\\"$DEST\\\" && cp -a \\\"$NEW\\\" \\\"$DEST\\\""
-    osascript -e "do shell script \"$ADMIN_CMD\" with administrator privileges"
-fi
-if [ -f "$SAVED" ]; then
-    NEXT="$DEST/$(basename "$NEW")"
-    cp "$SAVED" "$NEXT/Contents/Resources/.env" || true
-    rm -f "$SAVED"
-fi
-hdiutil detach "%s" -force
-open "%s"
-rm "$0"
-`, appBundlePath, newAppPath, appDir, mountPoint, appBundlePath)
+				scriptContent := macUpdaterScript(appBundlePath, newAppPath, mountPoint)
 
 				os.WriteFile(scriptPath, []byte(scriptContent), 0755)
 
@@ -717,4 +690,34 @@ rm "$0"
 		exec.Command("xdg-open", savePath).Start()
 		wailsruntime.Quit(ctx)
 	}
+}
+
+// macUpdaterScript renders the detached update script. It replaces the
+// bundle in place (same path) and carries the user's .env across the swap;
+// the new bundle would otherwise ship .env from .env.lite.example and reset
+// SYSTEM_AES_KEY, JWT_SECRET and model endpoints. It deletes oldBundle only,
+// never the containing directory.
+func macUpdaterScript(oldBundle, newBundle, mountPoint string) string {
+	return fmt.Sprintf(`#!/bin/bash
+sleep 2
+OLD="%s"
+NEW="%s"
+SAVED="$(mktemp /tmp/weknora-env.XXXXXX)"
+if [ -f "$OLD/Contents/Resources/.env" ]; then
+    cp "$OLD/Contents/Resources/.env" "$SAVED" || rm -f "$SAVED"
+else
+    rm -f "$SAVED"
+fi
+if ! (rm -rf "$OLD" && cp -a "$NEW" "$OLD"); then
+    ADMIN_CMD="rm -rf \\\"$OLD\\\" && cp -a \\\"$NEW\\\" \\\"$OLD\\\""
+    osascript -e "do shell script \"$ADMIN_CMD\" with administrator privileges"
+fi
+if [ -f "$SAVED" ]; then
+    cp "$SAVED" "$OLD/Contents/Resources/.env" || true
+    rm -f "$SAVED"
+fi
+hdiutil detach "%s" -force
+open "%s"
+rm "$0"
+`, oldBundle, newBundle, mountPoint, oldBundle)
 }
