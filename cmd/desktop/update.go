@@ -736,7 +736,8 @@ if [ ! -d "$STAGING" ]; then
     exit 1
 fi
 if ! swap; then
-    ADMIN_CMD="if [ -d \\\"$BACKUP\\\" ] && [ ! -d \\\"$OLD\\\" ]; then mv \\\"$STAGING\\\" \\\"$OLD\\\"; else rm -rf \\\"$BACKUP\\\" && mv \\\"$OLD\\\" \\\"$BACKUP\\\" && mv \\\"$STAGING\\\" \\\"$OLD\\\"; fi"
+    ADMIN_CMD="if [ -d \\\"$BACKUP\\\" ] && [ ! -d \\\"$OLD\\\" ]; then mv \\\"$STAGING\\\" \\\"$OLD\\\"; "
+    ADMIN_CMD="${ADMIN_CMD}else rm -rf \\\"$BACKUP\\\" && mv \\\"$OLD\\\" \\\"$BACKUP\\\" && mv \\\"$STAGING\\\" \\\"$OLD\\\"; fi"
     osascript -e "do shell script \"$ADMIN_CMD\" with administrator privileges"
 fi
 if [ -d "$BACKUP" ] && [ ! -d "$OLD" ] && [ ! -d "$STAGING" ]; then

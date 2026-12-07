@@ -773,11 +773,11 @@ func copyMigrationTree(src, dst string) error {
 		return err
 	}
 	if err := copyTree(src, partial); err != nil {
-		os.RemoveAll(partial)
+		_ = os.RemoveAll(partial)
 		return err
 	}
 	if err := os.Rename(partial, dst); err != nil {
-		os.RemoveAll(partial)
+		_ = os.RemoveAll(partial)
 		return err
 	}
 	return nil
