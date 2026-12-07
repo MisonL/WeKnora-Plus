@@ -57,3 +57,24 @@ test('a conflicting index still recovers the named document', () => {
 test('an index remains usable when document metadata is unavailable', () => {
   assert.equal(resolveCitationChunkId('2', { doc: 'Handbook' }, refs.map(({ id }) => ({ id }))), second)
 })
+
+test('web citations keep http(s) URLs in href and data-url', () => {
+  const html = preprocessCitationTags('<web url="https://example.com/a" title="Doc"/>')
+  assert.match(html, /href="https:\/\/example\.com\/a"/)
+  assert.match(html, /data-url="https:\/\/example\.com\/a"/)
+})
+
+test('web citations drop non-http(s) schemes', () => {
+  for (const url of [
+    'javascript:alert(1)',
+    'JavaScript:alert(1)',
+    ' javascript:alert(1)',
+    ' java\tscript:alert(1)',
+    'data:alert(1)',
+    'file:///etc/passwd',
+    'vbscript:msgbox(1)',
+    'not-a-url',
+  ]) {
+    assert.equal(preprocessCitationTags(`<web url="${url}" title="Doc"/>`), '', url)
+  }
+})

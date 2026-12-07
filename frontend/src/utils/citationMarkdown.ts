@@ -1,5 +1,7 @@
 /** Shared citation tag preprocessing for chat markdown (QA + agent). */
 
+import { isHttpUrl } from './safeUrl'
+
 /** Self-closing or unclosed `<kb/>` / `<web/>` tags from model output. */
 export const KB_WEB_TAG_RE = /<(?:kb|web)\b[^>]*?\s*\/?>/g
 const KB_TAG_ATTR_RE = /<kb\b([^>]*?)\s*\/?>/g
@@ -156,7 +158,9 @@ export function preprocessCitationTags(
       const attrs = parseTagAttributes(attrString)
       const url = attrs.url || ''
       const title = attrs.title || ''
-      if (!url) return ''
+      // The URL lands in data-url (unchecked by DOMPurify) and later becomes
+      // an href / window.open target, so only web URLs may pass.
+      if (!isHttpUrl(url)) return ''
 
       let domain = url
       try {
