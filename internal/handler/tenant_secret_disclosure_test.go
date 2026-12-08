@@ -10,6 +10,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/types"
+	secutils "github.com/Tencent/WeKnora/internal/utils"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -173,6 +174,14 @@ func TestGetTenantKVViewerAllowedForNonSecretKey(t *testing.T) {
 }
 
 func TestPutTenantParserConfigAdminPreservesRedactedSecrets(t *testing.T) {
+	// The PUT validates mineru_endpoint through ValidateURLForSSRF, which
+	// resolves the hostname. example.com resolves to reserved benchmarking
+	// addresses (198.18.0.0/15) on some corporate/hijacked resolvers, which
+	// made this test depend on the local DNS. Whitelist the host so the
+	// assertion stays about redacted-secret preservation.
+	secutils.SetSSRFWhitelistFromRaw("example.com")
+	t.Cleanup(func() { secutils.SetSSRFWhitelistFromRaw("") })
+
 	tenant := secretTenantFixture()
 	engine := newTenantHandlerTestEngine(t, types.TenantRoleAdmin, tenant)
 
