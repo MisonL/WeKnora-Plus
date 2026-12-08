@@ -29,7 +29,13 @@ never reused, including after a failed candidate.
    release identity; record the rc digest in the notes when it is promoted
    without a rebuild.
 5. After a staging or production deploy, run
-   `scripts/verify-deploy.sh <release-tag> <base-url>` (with `VERIFY_TOKEN` or
-   `VERIFY_API_KEY`, or `SYSTEM_COMPONENTS_ANONYMOUS=true` on the deployment)
-   and record the result in the notes; it fails non-zero when the running
-   app/docreader/frontend/database versions do not match the tag.
+   `scripts/verify-deploy.sh <release-tag> <base-url>` against the public
+   origin (with `VERIFY_TOKEN` or `VERIFY_API_KEY`, or
+   `SYSTEM_COMPONENTS_ANONYMOUS=true` on the deployment) and record the result
+   in the notes; it fails non-zero when the running
+   app/docreader/frontend/database versions do not match the tag. The
+   docreader row expects `DOCREADER_VERSION` (the tag without the
+   `weknora-plus-v` prefix); set `VERIFY_DOCREADER_VERSION=skip` for upstream
+   docreaders (v0.9.0 has no `GetInfo`) or HTTP-transport deployments, which
+   expose no build identity. Supplied credentials that are rejected fail the
+   run instead of falling back to the anonymous endpoint.
