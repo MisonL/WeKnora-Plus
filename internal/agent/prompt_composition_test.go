@@ -239,6 +239,8 @@ func TestWebSearchStatusFallsBackToExplicitFlagWithoutToolList(t *testing.T) {
 
 	// The registry stays authoritative when it does list the tool.
 	prompt = BuildSystemPromptWithOptions(
-		nil, true, &BuildSystemPromptOptions{SelectedTools: []string{tools.ToolWebSearch}}, "Web: {{web_search_status}}")
+		nil, true,
+		&BuildSystemPromptOptions{SelectedTools: []string{tools.ToolWebSearch}},
+		"Web: {{web_search_status}}")
 	require.Contains(t, prompt, "Web: Enabled")
 }

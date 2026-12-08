@@ -30,11 +30,11 @@ const (
 func installExtension(ctx context.Context, sqlDB *sql.DB, ext string) error {
 	var lastErr error
 	for attempt := 1; attempt <= installAttempts; attempt++ {
-		if _, err := sqlDB.ExecContext(ctx, fmt.Sprintf("INSTALL %s;", ext)); err == nil {
+		_, err := sqlDB.ExecContext(ctx, fmt.Sprintf("INSTALL %s;", ext))
+		if err == nil {
 			return nil
-		} else {
-			lastErr = err
 		}
+		lastErr = err
 		if attempt < installAttempts {
 			time.Sleep(installRetryDelay << (attempt - 1))
 		}
