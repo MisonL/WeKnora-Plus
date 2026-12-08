@@ -373,17 +373,8 @@ func (h *SystemHandler) GetSystemInfo(c *gin.Context) {
 	}
 
 	var docReaderVersion, docReaderCommitID string
-	if reader, ok := h.documentReader.(interface {
-		GetVersionInfo(context.Context) (string, string, error)
-	}); ok {
-		// A disconnected or older docreader must not fail system/info.
-		versionCtx, cancel := context.WithTimeout(ctx, time.Second)
-		version, commitID, err := reader.GetVersionInfo(versionCtx)
-		cancel()
-		if err == nil {
-			docReaderVersion, docReaderCommitID = version, commitID
-		}
-	}
+	// A disconnected or older docreader must not fail system/info.
+	docReaderVersion, docReaderCommitID, _ = h.docReaderVersionInfo(ctx)
 
 	response := GetSystemInfoResponse{
 		Version:             Version,
@@ -413,6 +404,177 @@ func (h *SystemHandler) GetSystemInfo(c *gin.Context) {
 		"msg":  "success",
 		"data": response,
 	})
+}
+
+// docReaderVersionInfo probes the running docreader for the build identity
+// embedded in its image. reachable=false means the service did not answer
+// (disconnected or an older build without GetInfo); it is not an error for
+// callers, which must render the row as unavailable rather than fail.
+func (h *SystemHandler) docReaderVersionInfo(ctx context.Context) (version, commitID string, reachable bool) {
+	reader, ok := h.documentReader.(interface {
+		GetVersionInfo(context.Context) (string, string, error)
+	})
+	if !ok || reader == nil {
+		return "", "", false
+	}
+	versionCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	version, commitID, err := reader.GetVersionInfo(versionCtx)
+	if err != nil {
+		return "", "", false
+	}
+	return version, commitID, true
+}
+
+// SystemComponentsAppInfo is the backend build identity embedded by ldflags.
+type SystemComponentsAppInfo struct {
+	Version         string `json:"version" extensions:"x-agent"`
+	ReleaseTag      string `json:"release_tag" extensions:"x-agent"`
+	UpstreamVersion string `json:"upstream_version" extensions:"x-agent"`
+	CommitID        string `json:"commit_id" extensions:"x-agent"`
+	BuildTime       string `json:"build_time" extensions:"x-agent"`
+	GoVersion       string `json:"go_version" extensions:"x-agent"`
+	Edition         string `json:"edition" extensions:"x-agent"`
+}
+
+// SystemComponentsDatabaseInfo is the schema state captured at startup.
+type SystemComponentsDatabaseInfo struct {
+	Dialect string `json:"dialect" extensions:"x-agent"`
+	// MigrationVersion is null when the version was never captured (for
+	// example, the database could not be opened at startup).
+	MigrationVersion *int64 `json:"migration_version" extensions:"x-agent"`
+	Dirty            bool   `json:"dirty" extensions:"x-agent"`
+	MigrationFailed  bool   `json:"migration_failed" extensions:"x-agent"`
+}
+
+// SystemComponentsDocReaderInfo is the docreader build identity; fields are
+// omitted when the service is unreachable. The aliases keep the flattened
+// agent projection free of duplicate keys (app.version / app.commit_id).
+type SystemComponentsDocReaderInfo struct {
+	Reachable bool   `json:"reachable" extensions:"x-agent"`
+	Version   string `json:"version,omitempty" extensions:"x-agent=docreader_version"`
+	CommitID  string `json:"commit_id,omitempty" extensions:"x-agent=docreader_commit_id"`
+}
+
+// SystemComponentsRuntimeInfo describes where this process runs.
+type SystemComponentsRuntimeInfo struct {
+	Shape         string `json:"shape" extensions:"x-agent"`
+	UptimeSeconds int64  `json:"uptime_seconds" extensions:"x-agent"`
+}
+
+// SystemComponentsResponse aggregates everything this deployment can report
+// about its component versions without parsing images or binaries.
+type SystemComponentsResponse struct {
+	App       SystemComponentsAppInfo       `json:"app" extensions:"x-agent"`
+	Database  SystemComponentsDatabaseInfo  `json:"database" extensions:"x-agent"`
+	DocReader SystemComponentsDocReaderInfo `json:"docreader" extensions:"x-agent"`
+	Runtime   SystemComponentsRuntimeInfo   `json:"runtime" extensions:"x-agent"`
+}
+
+func (h *SystemHandler) buildComponentsResponse(ctx context.Context) SystemComponentsResponse {
+	resp := SystemComponentsResponse{
+		App: SystemComponentsAppInfo{
+			Version:         Version,
+			ReleaseTag:      ReleaseTag,
+			UpstreamVersion: UpstreamVersion,
+			CommitID:        CommitID,
+			BuildTime:       BuildTime,
+			GoVersion:       GoVersion,
+			Edition:         Edition,
+		},
+		Database: SystemComponentsDatabaseInfo{
+			Dialect:         relationalDBDialect(),
+			MigrationFailed: database.CachedMigrationError() != "",
+		},
+		Runtime: SystemComponentsRuntimeInfo{
+			Shape:         runtime.DeploymentShape(),
+			UptimeSeconds: int64(runtime.ServerUptime().Seconds()),
+		},
+	}
+	if ver, dirty, ok := database.CachedMigrationVersion(); ok {
+		v := int64(ver)
+		resp.Database.MigrationVersion = &v
+		resp.Database.Dirty = dirty
+	}
+	version, commitID, reachable := h.docReaderVersionInfo(ctx)
+	resp.DocReader = SystemComponentsDocReaderInfo{
+		Reachable: reachable,
+		Version:   version,
+		CommitID:  commitID,
+	}
+	return resp
+}
+
+// GetSystemComponents godoc
+// @Summary      获取组件版本清单
+// @Description  聚合后端构建身份、数据库迁移版本与方言、docreader 构建身份（可达时）以及部署形态，供部署验收脚本比对期望 tag
+// @Tags         系统
+// @Accept       json
+// @Produce      json
+// @Success      200  {object}  DataResponse{data=SystemComponentsResponse}  "组件版本清单"
+// @Security     Bearer
+// @Security     ApiKeyAuth
+// @x-agent {"id":"system.get_components","risk":"read"}
+// @x-agent-hint "Returns one row per component: app (release_tag, version, commit_id), database (dialect, migration_version, dirty, migration_failed), docreader (reachable, version, commit_id) and runtime (shape, uptime). Compare release_tag with the expected release, not version strings alone. Frontend build identity is served separately at /version.json."
+// @Router       /system/components [get]
+func (h *SystemHandler) GetSystemComponents(c *gin.Context) {
+	ctx := logger.CloneContext(c.Request.Context())
+	resp := h.buildComponentsResponse(ctx)
+	logger.Info(ctx, "System components retrieved successfully")
+	c.JSON(http.StatusOK, gin.H{
+		"code": 0,
+		"msg":  "success",
+		"data": resp,
+	})
+}
+
+// componentsAnonymousEnabled reports whether the anonymous /health/components
+// probe may answer (SYSTEM_COMPONENTS_ANONYMOUS=true). Off by default so a
+// stock deployment exposes no version information without credentials.
+func componentsAnonymousEnabled() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("SYSTEM_COMPONENTS_ANONYMOUS")), "true")
+}
+
+// GetAnonymousComponents serves version strings only — no commit hashes, no
+// build time, no tenant data — for load balancers and jump hosts that need to
+// verify what is running without credentials. Registry routes it under
+// /health/components; it answers 404 unless SYSTEM_COMPONENTS_ANONYMOUS=true
+// (issue #3).
+func (h *SystemHandler) GetAnonymousComponents(c *gin.Context) {
+	if !componentsAnonymousEnabled() {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+		return
+	}
+	ctx := logger.CloneContext(c.Request.Context())
+	resp := h.buildComponentsResponse(ctx)
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data": gin.H{
+			"app": gin.H{
+				"version":     resp.App.Version,
+				"release_tag": resp.App.ReleaseTag,
+			},
+			"database": gin.H{
+				"dialect":           resp.Database.Dialect,
+				"migration_version": resp.Database.MigrationVersion,
+				"dirty":             resp.Database.Dirty,
+			},
+			"docreader": gin.H{
+				"reachable": resp.DocReader.Reachable,
+				"version":   resp.DocReader.Version,
+			},
+			"runtime": gin.H{"shape": resp.Runtime.Shape},
+		},
+	})
+}
+
+// relationalDBDialect reports the relational database the process migrated
+// against; the container selects the engine from DB_DRIVER the same way.
+func relationalDBDialect() string {
+	if os.Getenv("DB_DRIVER") == "sqlite" {
+		return "sqlite"
+	}
+	return "postgres"
 }
 
 func (h *SystemHandler) getDocReaderConnInfo() (addr, transport string) {

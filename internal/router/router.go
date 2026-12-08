@@ -157,6 +157,13 @@ func NewRouter(params RouterParams) *gin.Engine {
 		c.JSON(200, gin.H{"status": "ok"})
 	})
 
+	// Anonymous component versions for jump-host/monitoring checks. Answers
+	// 404 unless SYSTEM_COMPONENTS_ANONYMOUS=true; never carries credentials
+	// or commit hashes (issue #3).
+	if params.SystemHandler != nil {
+		r.GET("/health/components", params.SystemHandler.GetAnonymousComponents)
+	}
+
 	// Swagger API 文档（仅在非生产环境下启用）
 	// 通过 GIN_MODE 环境变量判断：release 模式下禁用 Swagger
 	if gin.Mode() != gin.ReleaseMode {

@@ -149,6 +149,7 @@ flowchart LR
 | `AUTO_MIGRATE` | true | 启动时自动执行数据库迁移。PostgreSQL 下也控制按维度后台建 HNSW 索引，设为 `false` 时两者都不做（见[检索引擎](../03-features/05-retrieval-engines.md)） |
 | `AUTO_RECOVER_DIRTY` | true | 自动修复 golang-migrate 的 dirty 状态（上次迁移中断留下的）。手工排查迁移问题时应临时设为 false，否则启动会自动改写迁移版本记录，见[数据库与迁移](../06-development/02-database-schema.md) |
 | `WEKNORA_TRUSTED_PROXIES` | 空 | gin 信任代理 CIDR（逗号分隔） |
+| `SYSTEM_COMPONENTS_ANONYMOUS` | false | 设为 `true` 时开放匿名 `GET /health/components`：仅返回各组件版本字符串（不含 commit 哈希与租户数据），供跳板机/监控无凭据核验部署版本；关闭时该路径返回 404 |
 | `MAX_SKILL_BUNDLE_SIZE_MB` | 256 MiB（默认不小于 MAX_FILE_SIZE_MB，上限 512 MiB） | 技能 ZIP 上传与来源下载上限；反向代理请求体限制也需足够大 |
 | `MAX_FILE_SIZE_MB` | 50 | 上传文件大小限制（app/frontend/docreader 三处共用）；Helm 部署使用 `global.maxFileSizeMB` |
 | `UPLOAD_MAX_CONCURRENCY` | 2 | 同时接受的知识库文档上传请求数；超出返回 429（带 `Retry-After`），客户端稍后重试 |

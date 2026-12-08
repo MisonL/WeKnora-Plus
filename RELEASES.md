@@ -28,3 +28,8 @@ never reused, including after a failed candidate.
 4. Candidates use `weknora-plus-v<upstream>-r<N>-rc.<M>` and share the final
    release identity; record the rc digest in the notes when it is promoted
    without a rebuild.
+5. After a staging or production deploy, run
+   `scripts/verify-deploy.sh <release-tag> <base-url>` (with `VERIFY_TOKEN` or
+   `VERIFY_API_KEY`, or `SYSTEM_COMPONENTS_ANONYMOUS=true` on the deployment)
+   and record the result in the notes; it fails non-zero when the running
+   app/docreader/frontend/database versions do not match the tag.

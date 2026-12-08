@@ -22660,6 +22660,54 @@
                 }
             }
         },
+        "/system/components": {
+            "get": {
+                "description": "聚合后端构建身份、数据库迁移版本与方言、docreader 构建身份（可达时）以及部署形态，供部署验收脚本比对期望 tag",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统"
+                ],
+                "summary": "获取组件版本清单",
+                "responses": {
+                    "200": {
+                        "description": "组件版本清单",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.DataResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/internal_handler.SystemComponentsResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "x-agent": {
+                    "id": "system.get_components",
+                    "risk": "read"
+                },
+                "x-agent-hint": "Returns one row per component: app (release_tag, version, commit_id), database (dialect, migration_version, dirty, migration_failed), docreader (reachable, version, commit_id) and runtime (shape, uptime). Compare release_tag with the expected release, not version strings alone. Frontend build identity is served separately at /version.json."
+            }
+        },
         "/system/docreader/reconnect": {
             "post": {
                 "description": "重连进程全局 DocReader 解析服务（仅 SystemAdmin JWT 会话可调用，API Key 拒绝）",
@@ -43362,6 +43410,128 @@
                 },
                 "suggestion_set_id": {
                     "type": "string"
+                }
+            }
+        },
+        "internal_handler.SystemComponentsAppInfo": {
+            "type": "object",
+            "properties": {
+                "build_time": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "commit_id": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "edition": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "go_version": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "release_tag": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "upstream_version": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "version": {
+                    "type": "string",
+                    "x-agent": true
+                }
+            }
+        },
+        "internal_handler.SystemComponentsDatabaseInfo": {
+            "type": "object",
+            "properties": {
+                "dialect": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "dirty": {
+                    "type": "boolean",
+                    "x-agent": true
+                },
+                "migration_failed": {
+                    "type": "boolean",
+                    "x-agent": true
+                },
+                "migration_version": {
+                    "description": "MigrationVersion is null when the version was never captured (for\nexample, the database could not be opened at startup).",
+                    "type": "integer",
+                    "x-agent": true
+                }
+            }
+        },
+        "internal_handler.SystemComponentsDocReaderInfo": {
+            "type": "object",
+            "properties": {
+                "commit_id": {
+                    "type": "string",
+                    "x-agent": "docreader_commit_id"
+                },
+                "reachable": {
+                    "type": "boolean",
+                    "x-agent": true
+                },
+                "version": {
+                    "type": "string",
+                    "x-agent": "docreader_version"
+                }
+            }
+        },
+        "internal_handler.SystemComponentsResponse": {
+            "type": "object",
+            "properties": {
+                "app": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/internal_handler.SystemComponentsAppInfo"
+                        }
+                    ],
+                    "x-agent": true
+                },
+                "database": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/internal_handler.SystemComponentsDatabaseInfo"
+                        }
+                    ],
+                    "x-agent": true
+                },
+                "docreader": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/internal_handler.SystemComponentsDocReaderInfo"
+                        }
+                    ],
+                    "x-agent": true
+                },
+                "runtime": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/internal_handler.SystemComponentsRuntimeInfo"
+                        }
+                    ],
+                    "x-agent": true
+                }
+            }
+        },
+        "internal_handler.SystemComponentsRuntimeInfo": {
+            "type": "object",
+            "properties": {
+                "shape": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "uptime_seconds": {
+                    "type": "integer",
+                    "x-agent": true
                 }
             }
         },

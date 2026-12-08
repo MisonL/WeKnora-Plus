@@ -13780,6 +13780,88 @@ definitions:
     - event_type
     - suggestion_set_id
     type: object
+  internal_handler.SystemComponentsAppInfo:
+    properties:
+      build_time:
+        type: string
+        x-agent: true
+      commit_id:
+        type: string
+        x-agent: true
+      edition:
+        type: string
+        x-agent: true
+      go_version:
+        type: string
+        x-agent: true
+      release_tag:
+        type: string
+        x-agent: true
+      upstream_version:
+        type: string
+        x-agent: true
+      version:
+        type: string
+        x-agent: true
+    type: object
+  internal_handler.SystemComponentsDatabaseInfo:
+    properties:
+      dialect:
+        type: string
+        x-agent: true
+      dirty:
+        type: boolean
+        x-agent: true
+      migration_failed:
+        type: boolean
+        x-agent: true
+      migration_version:
+        description: |-
+          MigrationVersion is null when the version was never captured (for
+          example, the database could not be opened at startup).
+        type: integer
+        x-agent: true
+    type: object
+  internal_handler.SystemComponentsDocReaderInfo:
+    properties:
+      commit_id:
+        type: string
+        x-agent: docreader_commit_id
+      reachable:
+        type: boolean
+        x-agent: true
+      version:
+        type: string
+        x-agent: docreader_version
+    type: object
+  internal_handler.SystemComponentsResponse:
+    properties:
+      app:
+        allOf:
+        - $ref: '#/definitions/internal_handler.SystemComponentsAppInfo'
+        x-agent: true
+      database:
+        allOf:
+        - $ref: '#/definitions/internal_handler.SystemComponentsDatabaseInfo'
+        x-agent: true
+      docreader:
+        allOf:
+        - $ref: '#/definitions/internal_handler.SystemComponentsDocReaderInfo'
+        x-agent: true
+      runtime:
+        allOf:
+        - $ref: '#/definitions/internal_handler.SystemComponentsRuntimeInfo'
+        x-agent: true
+    type: object
+  internal_handler.SystemComponentsRuntimeInfo:
+    properties:
+      shape:
+        type: string
+        x-agent: true
+      uptime_seconds:
+        type: integer
+        x-agent: true
+    type: object
   internal_handler.TagPageResult:
     properties:
       data:
@@ -29826,6 +29908,37 @@ paths:
       summary: 获取部署能力清单
       tags:
       - 系统
+  /system/components:
+    get:
+      consumes:
+      - application/json
+      description: 聚合后端构建身份、数据库迁移版本与方言、docreader 构建身份（可达时）以及部署形态，供部署验收脚本比对期望 tag
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 组件版本清单
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/internal_handler.SystemComponentsResponse'
+              type: object
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 获取组件版本清单
+      tags:
+      - 系统
+      x-agent:
+        id: system.get_components
+        risk: read
+      x-agent-hint: 'Returns one row per component: app (release_tag, version, commit_id),
+        database (dialect, migration_version, dirty, migration_failed), docreader
+        (reachable, version, commit_id) and runtime (shape, uptime). Compare release_tag
+        with the expected release, not version strings alone. Frontend build identity
+        is served separately at /version.json.'
   /system/docreader/reconnect:
     post:
       consumes:
