@@ -72,3 +72,22 @@ schema stays at 142.
 - Gate check: `scripts/validate-release.sh --rollback weknora-plus-v0.9.1-r34`
   must report no migration diff. If it reports a diff, stop and use the full
   state-restore procedure above.
+
+## r36 (round-ten review fixes) — image-only rollback
+
+r36 carries the post-r35 review fixes (X-Forwarded-Proto trust restricted to
+loopback/private proxy peers, http(s)-only web citation URLs, escaped
+attachment failure text, desktop data/path/updater hardening, release-pipeline
+fixes). It does not add migrations or change database write semantics; the
+schema stays at 142.
+
+- Before deploy: back up `/opt/nora/.env` and record the current r35 image
+  tags/digests.
+- Upgrade: change `NORA_IMAGE_TAG` and `NORA_UI_IMAGE_TAG`, then
+  `bin/nora-up.sh up -d --no-deps app frontend`. `DOCREADER_IMAGE` stays
+  pinned unless a separate docreader rebuild is authorized.
+- Rollback: restore the two tag variables, run the same command, and verify
+  `/system/info` reports r35 and the DB version is still 142.
+- Gate check: `scripts/validate-release.sh --rollback weknora-plus-v0.9.1-r35`
+  must report no migration diff. If it reports a diff, stop and use the full
+  state-restore procedure above.

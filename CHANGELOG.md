@@ -2,43 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [WeKnora-Plus r35] - 2026-12-07
-
-### Fixed
-
-- **IM 并发在途状态** — 同一用户的并发请求不再互相覆盖在途 QA 状态：entry 的 session/message 字段走互斥读写，清理用 `sync.Map.CompareAndDelete` 只删自己的条目，Redis 映射清理用 Lua compare-and-delete，per-user/全局 gate 释放只对正值 DECR（TTL 过期后不会重建出 -1 的永久超额）。消息去重按聊天作用域，Slack 消息保留原始时间戳；Telegram 孤儿流按最后活动时间判定，TTL 15 分钟覆盖 10 分钟回合上限。
-- **生成问题的元数据写入按 revision 栅栏** — 生成/删除/重生成分块问题只写 metadata 列并以 `content_revision` 做 CAS；并发修改时返回 409 且零副作用（删除路径先 CAS 再动向量）。此前全行写入会把并发更新一起覆盖。
-- **创建失败的行保持可见的失败态** — 知识创建过程中 tag 挂接失败时，行被标记为 failed 并记录失败步骤、结束上传工作，接口返回同样的失败而不是悬挂的 pending。
-- **队列与探针错误不再被吞** — asynq 队列探针区分"队列不存在"（合法 no-match）与其他错误并向上传播，housekeeping 在探测失败时推迟而非误删；不可读的任务 payload 不再被当作成功 ACK；文档解析任务携带请求 ID，Lite executor 任务带可关联的任务 ID。
-- **release 模式路由计数** — Gin 只在 debug 模式回调路由注册，生产日志此前恒为 "registered 0 routes"；现在从构建完成的引擎统计真实路由数。
-
-### Changed
-
-- **安装器 `--upgrade`** — bash 与 PowerShell 安装器现在检测已装版本：同版本跳过二进制下载但仍刷新 bundled skills（损坏/缺失的 skills 会被修复）；不同版本升级后刷新。`install.ps1` 此前只打印 "upgrading" 而从不检查版本。
-- **桌面更新器（安全）** — 只接受 `WeKnora-Lite-App_` 前缀资产并校验同名 `.sha256`（缺失或不符则删除文件并拒绝安装）；资产名拒绝空名、`.`、`..`、路径分隔符与控制字符；下载 10 分钟、校验 30 秒超时；失败路径清理残留文件。
-- **发布流水线** — release job 不再被桌面矩阵阻塞（`always()` + 仅 validate/build-binary 门禁，桌面产物 optional）；桌面矩阵在 CI 内构建前端产物；release-lite 按实际发布 tag 串行（`inputs.tag || github.ref_name`，不取消进行中的发布）；docker-image 在未配置 Docker Hub 凭据时跳过 build/push 但仍强制执行 tag 身份校验——fork 的 tag 流水线不再必然变红。
-- **发布校验** — `--promote` 断言候选镜像已携带最终身份 labels；`--rollback` 在 `RELEASE_TAG` 不可解析时 fail-closed（不再静默对比 HEAD）；`--tag` 要求上一发布 tag 存在且为 HEAD 祖先；镜像变量只设一部分会被拒绝；镜像身份检查断言 `io.weknora.release.version`。
-- **工具链固定** — app 镜像固定 golang-migrate v4.20.1 与 rustc 1.100.1（两个 stage 各自 ARG），helm CI 固定 PyYAML 6.0.2，消除重建漂移。
-- **UI 安全头** — SPA 文档新增最小 CSP（`frame-ancestors 'self'; object-src 'none'; base-uri 'self'`），embed 页保持 per-channel CSP 不受影响。
-- **许可证门禁** — 对 MPL 标题后接 GNU 家族正文等混合文本 fail-closed，EbookLib 要求附带许可文本，AGPL-3.0 例外 token 带版本尾。
-
-### Upgrade Notes
-
-- r35 无数据库迁移（仍为 142）；r34→r35 回滚只需旧镜像与 `.env` tag。
-- 早于 r34 的桌面客户端按 semver 比较，需手动升级一次；r34 及以后由 rN 比较器接管，可直接自动更新到 r35。
-
-## [WeKnora-Plus r34] - 2026-12-04
-
-### Changed
-
-- **Fork renamed to WeKnora-Plus** — the public fork, repository links, UI/desktop titles, CLI help, Helm metadata, cloud-image default source and package metadata now use WeKnora-Plus. Nora remains the internal deployment name (`/opt/nora`, `nora.qdama.cn`, compose project `nora`, `NORA_IMAGE_TAG`); the Go module, `weknora` command, chart name, image repository names and database/container names are unchanged.
-- **Single release identity** — `VERSION` stays the upstream baseline, `UPSTREAM_COMMIT` records the baseline commit, and `RELEASE_TAG` records the fork tag. Builds inject the full `weknora-plus-v0.9.1-r34` tag, the `0.9.1-r34` release version, the upstream version/commit and the full 40-character commit SHA into `/system/info`, OCI labels and frontend version display. `scripts/validate-release.sh` checks tag grammar, rN monotonicity, `RELEASE_TAG`/`VERSION` consistency, the release ledger and migration diffs.
-- **Release automation** — Docker image and Lite/desktop workflows trigger on `weknora-plus-v*`; release tags produce the matching image tag and `latest`, while rc tags only produce candidates and real tags publish GitHub Releases. The desktop updater reads fork releases and compares upstream `X.Y.Z` plus the rN sequence, so `0.9.1` upgrades to `0.9.1-r34`; clients older than r34 need one manual download.
-- **License bundle** — added the root `NOTICE` (WeKnora-Plus contributors), included it in app/Lite/desktop bundles, copied the bundle into the UI (`/licenses/`) and docreader (`/app/licenses/`) images, and added OCI `licenses=MIT`. npm and docreader Python dependency licenses are checked against allowlists; jszip uses its MIT option.
-- **Deployment defaults** — `deploy/nora` defaults to `weknora-plus-v0.9.1-r34`; Helm keeps upstream defaults and ships `helm/values-weknora-plus.yaml.example` for fork images; cloud-image downloads the fork source. r34 has no database migrations.
-- **CLI skills default directory** — `weknora skills install` now writes to `~/.agents/skills` by default (was `~/.claude/skills`); pass `--dir` to keep the old target. `cli/README.md` and the CLI docs page are updated.
-
-## [Unreleased]
+## [WeKnora-Plus r36] - 2026-12-08
 
 ### Fixed
 
@@ -273,6 +237,45 @@ All notable changes to this project will be documented in this file.
 - **The upload-work handoff sweep no longer blocks reservations on a queue scan** — the sweep consulted the queue probe under the reservation lock on every reservation, even when no claim had expired, and the probe's three-second budget could hold up every upload, release and worker claim behind it. The probe now runs outside the lock and only when there is a candidate row, and the queue scan honours the caller's deadline instead of leaving it unused.
 - **SDK: `ExportFAQEntries` returned error bodies as data** — a refused export (404/429/500) came back as the response body with no error, so a caller could save the server's JSON error as an FAQ snapshot. Non-2xx responses now return `*client.APIError` with `Retry-After` parsed, and the code parser reads both the top-level and the nested `error.code` envelope.
 - **Web upload panel respected only the first backoff hint** — admission 429s from the upload queue share one retry timer; it re-arms to the longest `Retry-After` seen rather than the first, the queue's own `add`/`retry` paths wait for it instead of sending early, `clear()` cancels a pending timer, and the panel starts only one upload at or above the server's 32 MiB "big" threshold at a time instead of collecting a predictable 429.
+
+## [WeKnora-Plus r35] - 2026-12-07
+
+### Fixed
+
+- **IM 并发在途状态** — 同一用户的并发请求不再互相覆盖在途 QA 状态：entry 的 session/message 字段走互斥读写，清理用 `sync.Map.CompareAndDelete` 只删自己的条目，Redis 映射清理用 Lua compare-and-delete，per-user/全局 gate 释放只对正值 DECR（TTL 过期后不会重建出 -1 的永久超额）。消息去重按聊天作用域，Slack 消息保留原始时间戳；Telegram 孤儿流按最后活动时间判定，TTL 15 分钟覆盖 10 分钟回合上限。
+- **生成问题的元数据写入按 revision 栅栏** — 生成/删除/重生成分块问题只写 metadata 列并以 `content_revision` 做 CAS；并发修改时返回 409 且零副作用（删除路径先 CAS 再动向量）。此前全行写入会把并发更新一起覆盖。
+- **创建失败的行保持可见的失败态** — 知识创建过程中 tag 挂接失败时，行被标记为 failed 并记录失败步骤、结束上传工作，接口返回同样的失败而不是悬挂的 pending。
+- **队列与探针错误不再被吞** — asynq 队列探针区分"队列不存在"（合法 no-match）与其他错误并向上传播，housekeeping 在探测失败时推迟而非误删；不可读的任务 payload 不再被当作成功 ACK；文档解析任务携带请求 ID，Lite executor 任务带可关联的任务 ID。
+- **release 模式路由计数** — Gin 只在 debug 模式回调路由注册，生产日志此前恒为 "registered 0 routes"；现在从构建完成的引擎统计真实路由数。
+
+### Changed
+
+- **安装器 `--upgrade`** — bash 与 PowerShell 安装器现在检测已装版本：同版本跳过二进制下载但仍刷新 bundled skills（损坏/缺失的 skills 会被修复）；不同版本升级后刷新。`install.ps1` 此前只打印 "upgrading" 而从不检查版本。
+- **桌面更新器（安全）** — 只接受 `WeKnora-Lite-App_` 前缀资产并校验同名 `.sha256`（缺失或不符则删除文件并拒绝安装）；资产名拒绝空名、`.`、`..`、路径分隔符与控制字符；下载 10 分钟、校验 30 秒超时；失败路径清理残留文件。
+- **发布流水线** — release job 不再被桌面矩阵阻塞（`always()` + 仅 validate/build-binary 门禁，桌面产物 optional）；桌面矩阵在 CI 内构建前端产物；release-lite 按实际发布 tag 串行（`inputs.tag || github.ref_name`，不取消进行中的发布）；docker-image 在未配置 Docker Hub 凭据时跳过 build/push 但仍强制执行 tag 身份校验——fork 的 tag 流水线不再必然变红。
+- **发布校验** — `--promote` 断言候选镜像已携带最终身份 labels；`--rollback` 在 `RELEASE_TAG` 不可解析时 fail-closed（不再静默对比 HEAD）；`--tag` 要求上一发布 tag 存在且为 HEAD 祖先；镜像变量只设一部分会被拒绝；镜像身份检查断言 `io.weknora.release.version`。
+- **工具链固定** — app 镜像固定 golang-migrate v4.20.1 与 rustc 1.100.1（两个 stage 各自 ARG），helm CI 固定 PyYAML 6.0.2，消除重建漂移。
+- **UI 安全头** — SPA 文档新增最小 CSP（`frame-ancestors 'self'; object-src 'none'; base-uri 'self'`），embed 页保持 per-channel CSP 不受影响。
+- **许可证门禁** — 对 MPL 标题后接 GNU 家族正文等混合文本 fail-closed，EbookLib 要求附带许可文本，AGPL-3.0 例外 token 带版本尾。
+
+### Upgrade Notes
+
+- r35 无数据库迁移（仍为 142）；r34→r35 回滚只需旧镜像与 `.env` tag。
+- 早于 r34 的桌面客户端按 semver 比较，需手动升级一次；r34 及以后由 rN 比较器接管，可直接自动更新到 r35。
+
+## [WeKnora-Plus r34] - 2026-12-04
+
+### Changed
+
+- **Fork renamed to WeKnora-Plus** — the public fork, repository links, UI/desktop titles, CLI help, Helm metadata, cloud-image default source and package metadata now use WeKnora-Plus. Nora remains the internal deployment name (`/opt/nora`, `nora.qdama.cn`, compose project `nora`, `NORA_IMAGE_TAG`); the Go module, `weknora` command, chart name, image repository names and database/container names are unchanged.
+- **Single release identity** — `VERSION` stays the upstream baseline, `UPSTREAM_COMMIT` records the baseline commit, and `RELEASE_TAG` records the fork tag. Builds inject the full `weknora-plus-v0.9.1-r34` tag, the `0.9.1-r34` release version, the upstream version/commit and the full 40-character commit SHA into `/system/info`, OCI labels and frontend version display. `scripts/validate-release.sh` checks tag grammar, rN monotonicity, `RELEASE_TAG`/`VERSION` consistency, the release ledger and migration diffs.
+- **Release automation** — Docker image and Lite/desktop workflows trigger on `weknora-plus-v*`; release tags produce the matching image tag and `latest`, while rc tags only produce candidates and real tags publish GitHub Releases. The desktop updater reads fork releases and compares upstream `X.Y.Z` plus the rN sequence, so `0.9.1` upgrades to `0.9.1-r34`; clients older than r34 need one manual download.
+- **License bundle** — added the root `NOTICE` (WeKnora-Plus contributors), included it in app/Lite/desktop bundles, copied the bundle into the UI (`/licenses/`) and docreader (`/app/licenses/`) images, and added OCI `licenses=MIT`. npm and docreader Python dependency licenses are checked against allowlists; jszip uses its MIT option.
+- **Deployment defaults** — `deploy/nora` defaults to `weknora-plus-v0.9.1-r34`; Helm keeps upstream defaults and ships `helm/values-weknora-plus.yaml.example` for fork images; cloud-image downloads the fork source. r34 has no database migrations.
+- **CLI skills default directory** — `weknora skills install` now writes to `~/.agents/skills` by default (was `~/.claude/skills`); pass `--dir` to keep the old target. `cli/README.md` and the CLI docs page are updated.
+
+## [Unreleased]
+
 ## [0.9.1] - Unreleased
 
 Changes since v0.9.0. [Release and upgrade guide](./website-docs/07-releases/v0.9.1.md)
