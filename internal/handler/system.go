@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -47,6 +49,11 @@ type SystemHandler struct {
 	modelCatalogSvc  *service.ModelCatalogService
 	systemSettingSvc interfaces.SystemSettingService
 	apiKeySvc        interfaces.TenantAPIKeyService
+	// docReaderVersion caches the identity probed from the docreader so
+	// /system/info, /system/components and the anonymous /health/components
+	// probe do not turn every request into a gRPC call.
+	docReaderVersionMu sync.Mutex
+	docReaderVersion   docReaderVersionSnapshot
 	// auditSvc is optional — when nil, emitAdminAudit no-ops so unit
 	// tests that wire a partial container still compile. In production
 	// the dig graph always provides one.
@@ -406,22 +413,74 @@ func (h *SystemHandler) GetSystemInfo(c *gin.Context) {
 	})
 }
 
+// docReaderVersionCacheTTL bounds how often the docreader is asked for its
+// build identity. The identity cannot change without a reconnect, and the
+// anonymous component probe must not fan out to the docreader on every
+// request.
+const docReaderVersionCacheTTL = 5 * time.Second
+
+// docReaderVersionSnapshot caches one docreader identity probe.
+type docReaderVersionSnapshot struct {
+	version   string
+	commitID  string
+	reachable bool
+	at        time.Time
+}
+
+// readerOrNil returns the wired document reader, or nil for both a nil
+// interface and a typed-nil pointer stored inside it. Calling a method on the
+// latter would panic; the type assertion alone cannot catch it.
+func (h *SystemHandler) readerOrNil() interfaces.DocumentReader {
+	if h.documentReader == nil {
+		return nil
+	}
+	value := reflect.ValueOf(h.documentReader)
+	switch value.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice:
+		if value.IsNil() {
+			return nil
+		}
+	}
+	return h.documentReader
+}
+
 // docReaderVersionInfo probes the running docreader for the build identity
-// embedded in its image. reachable=false means the service did not answer
-// (disconnected or an older build without GetInfo); it is not an error for
-// callers, which must render the row as unavailable rather than fail.
+// embedded in its image. reachable reports whether the reader is connected;
+// transports without identity support (HTTP) stay reachable with an empty
+// version instead of failing the whole row. It is not an error for callers,
+// which must render the row as unavailable rather than fail.
 func (h *SystemHandler) docReaderVersionInfo(ctx context.Context) (version, commitID string, reachable bool) {
-	reader, ok := h.documentReader.(interface {
-		GetVersionInfo(context.Context) (string, string, error)
-	})
-	if !ok || reader == nil {
+	reader := h.readerOrNil()
+	if reader == nil || !reader.IsConnected() {
 		return "", "", false
 	}
+	versionReader, ok := reader.(interface {
+		GetVersionInfo(context.Context) (string, string, error)
+	})
+	if !ok {
+		// The HTTP transport speaks documents, not build metadata.
+		return "", "", true
+	}
+
+	h.docReaderVersionMu.Lock()
+	defer h.docReaderVersionMu.Unlock()
+	if !h.docReaderVersion.at.IsZero() && time.Since(h.docReaderVersion.at) < docReaderVersionCacheTTL {
+		return h.docReaderVersion.version, h.docReaderVersion.commitID, h.docReaderVersion.reachable
+	}
+
 	versionCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	version, commitID, err := reader.GetVersionInfo(versionCtx)
+	version, commitID, err := versionReader.GetVersionInfo(versionCtx)
 	if err != nil {
-		return "", "", false
+		// Connected, but this docreader cannot report its identity (an older
+		// build without GetInfo) or the probe failed once. Cache the negative
+		// result so a flapping docreader does not serialize every request
+		// behind a one-second timeout.
+		h.docReaderVersion = docReaderVersionSnapshot{reachable: true, at: time.Now()}
+		return "", "", true
+	}
+	h.docReaderVersion = docReaderVersionSnapshot{
+		version: version, commitID: commitID, reachable: true, at: time.Now(),
 	}
 	return version, commitID, true
 }
@@ -440,8 +499,9 @@ type SystemComponentsAppInfo struct {
 // SystemComponentsDatabaseInfo is the schema state captured at startup.
 type SystemComponentsDatabaseInfo struct {
 	Dialect string `json:"dialect" extensions:"x-agent"`
-	// MigrationVersion is null when the version was never captured (for
-	// example, the database could not be opened at startup).
+	// MigrationVersion is null when the version was never captured: the
+	// process runs with AUTO_MIGRATE=false (migrations handled outside the
+	// app), or the database could not be opened at startup.
 	MigrationVersion *int64 `json:"migration_version" extensions:"x-agent"`
 	Dirty            bool   `json:"dirty" extensions:"x-agent"`
 	MigrationFailed  bool   `json:"migration_failed" extensions:"x-agent"`
@@ -458,8 +518,10 @@ type SystemComponentsDocReaderInfo struct {
 
 // SystemComponentsRuntimeInfo describes where this process runs.
 type SystemComponentsRuntimeInfo struct {
-	Shape         string `json:"shape" extensions:"x-agent"`
-	UptimeSeconds int64  `json:"uptime_seconds" extensions:"x-agent"`
+	Shape string `json:"shape" extensions:"x-agent"`
+	// UptimeSeconds is omitted when the process entrypoint never marked its
+	// start (the desktop app): zero would read as "just started".
+	UptimeSeconds *int64 `json:"uptime_seconds,omitempty" extensions:"x-agent"`
 }
 
 // SystemComponentsResponse aggregates everything this deployment can report
@@ -487,9 +549,12 @@ func (h *SystemHandler) buildComponentsResponse(ctx context.Context) SystemCompo
 			MigrationFailed: database.CachedMigrationError() != "",
 		},
 		Runtime: SystemComponentsRuntimeInfo{
-			Shape:         runtime.DeploymentShape(),
-			UptimeSeconds: int64(runtime.ServerUptime().Seconds()),
+			Shape: runtime.DeploymentShape(),
 		},
+	}
+	if boot := runtime.ServerStartedAt(); !boot.IsZero() {
+		uptime := int64(runtime.ServerUptime().Seconds())
+		resp.Runtime.UptimeSeconds = &uptime
 	}
 	if ver, dirty, ok := database.CachedMigrationVersion(); ok {
 		v := int64(ver)
@@ -515,12 +580,15 @@ func (h *SystemHandler) buildComponentsResponse(ctx context.Context) SystemCompo
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @x-agent {"id":"system.get_components","risk":"read"}
-// @x-agent-hint "Returns one row per component: app (release_tag, version, commit_id), database (dialect, migration_version, dirty, migration_failed), docreader (reachable, version, commit_id) and runtime (shape, uptime). Compare release_tag with the expected release, not version strings alone. Frontend build identity is served separately at /version.json."
+// @x-agent-hint "Returns app (release_tag, version, commit_id), database (dialect, migration_version, dirty, migration_failed), docreader (reachable, docreader_version, docreader_commit_id) and runtime (shape, uptime_seconds). Fields are flattened into one row; the docreader identity keys carry the docreader_ prefix to keep them distinct from the app. Compare release_tag with the expected release, not version strings alone. Frontend build identity is served separately at /version.json."
 // @Router       /system/components [get]
 func (h *SystemHandler) GetSystemComponents(c *gin.Context) {
 	ctx := logger.CloneContext(c.Request.Context())
 	resp := h.buildComponentsResponse(ctx)
 	logger.Info(ctx, "System components retrieved successfully")
+	// The payload reflects process state (uptime) and can expose version
+	// information; never let a proxy or CDN store it.
+	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
 		"code": 0,
 		"msg":  "success",
@@ -541,6 +609,9 @@ func componentsAnonymousEnabled() bool {
 // /health/components; it answers 404 unless SYSTEM_COMPONENTS_ANONYMOUS=true
 // (issue #3).
 func (h *SystemHandler) GetAnonymousComponents(c *gin.Context) {
+	// The gate can flip at any time; an intermediary must never replay a 200
+	// after it is closed.
+	c.Header("Cache-Control", "no-store")
 	if !componentsAnonymousEnabled() {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
@@ -558,6 +629,9 @@ func (h *SystemHandler) GetAnonymousComponents(c *gin.Context) {
 				"dialect":           resp.Database.Dialect,
 				"migration_version": resp.Database.MigrationVersion,
 				"dirty":             resp.Database.Dirty,
+				// Kept: without it an anonymous check reads a failed migration
+				// as clean whenever dirty is false or the version is unknown.
+				"migration_failed": resp.Database.MigrationFailed,
 			},
 			"docreader": gin.H{
 				"reachable": resp.DocReader.Reachable,

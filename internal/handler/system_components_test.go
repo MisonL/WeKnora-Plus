@@ -1,15 +1,39 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
+	"github.com/Tencent/WeKnora/internal/runtime"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// docReaderWithoutMetadata is a connected docreader whose transport cannot
+// report a build identity: the HTTP transport has no GetVersionInfo.
+type docReaderWithoutMetadata struct{ *docparser.HTTPDocumentReader }
+
+func (docReaderWithoutMetadata) IsConnected() bool { return true }
+
+// countingDocReader answers GetVersionInfo and records how often it was
+// probed, so a missing cache is visible as a failed assertion.
+type countingDocReader struct {
+	*docparser.HTTPDocumentReader
+	probes atomic.Int64
+}
+
+func (countingDocReader) IsConnected() bool { return true }
+
+func (r *countingDocReader) GetVersionInfo(context.Context) (string, string, error) {
+	r.probes.Add(1)
+	return "0.9.1-r37", "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", nil
+}
 
 // withBuildIdentity pins the ldflags-injected identity for a test and
 // restores the previous values afterwards.
@@ -27,6 +51,19 @@ func serveComponents(t *testing.T, method func(*gin.Context)) *httptest.Response
 	engine.GET("/system/components", method)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/system/components", nil)
+	engine.ServeHTTP(rec, req)
+	return rec
+}
+
+// serveAnonymousComponents mounts the anonymous handler on the path the router
+// registers it on (router.go: /health/components).
+func serveAnonymousComponents(t *testing.T, method func(*gin.Context)) *httptest.ResponseRecorder {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.GET("/health/components", method)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/health/components", nil)
 	engine.ServeHTTP(rec, req)
 	return rec
 }
@@ -50,6 +87,55 @@ func TestSystemComponentsReportsBuildIdentity(t *testing.T) {
 	assert.False(t, payload.Data.DocReader.Reachable)
 	assert.Contains(t, []string{"process", "docker", "kubernetes"}, payload.Data.Runtime.Shape)
 	assert.Contains(t, []string{"sqlite", "postgres"}, payload.Data.Database.Dialect)
+	// Uptime is only reported when the process actually knows it; the desktop
+	// entrypoint never marks the server started.
+	if runtime.ServerStartedAt().IsZero() {
+		assert.Nil(t, payload.Data.Runtime.UptimeSeconds)
+		assert.NotContains(t, rec.Body.String(), "uptime_seconds")
+	}
+}
+
+func TestConnectedDocReaderWithoutMetadataStaysReachable(t *testing.T) {
+	handler := &SystemHandler{documentReader: docReaderWithoutMetadata{}}
+
+	rec := serveComponents(t, handler.GetSystemComponents)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var payload struct {
+		Data SystemComponentsResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+	// A connected HTTP docreader is reachable; it simply has no embedded
+	// identity. Reporting it unreachable made acceptance scripts blame a
+	// healthy deployment.
+	assert.True(t, payload.Data.DocReader.Reachable)
+	assert.Empty(t, payload.Data.DocReader.Version)
+}
+
+func TestDocReaderVersionProbeIsCached(t *testing.T) {
+	reader := &countingDocReader{}
+	handler := &SystemHandler{documentReader: reader}
+
+	for range 2 {
+		rec := serveComponents(t, handler.GetSystemComponents)
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Contains(t, rec.Body.String(), "0.9.1-r37")
+	}
+	assert.Equal(t, int64(1), reader.probes.Load(),
+		"the docreader identity probe must be cached; anonymous checks must not fan out per request")
+}
+
+func TestTypedNilDocReaderDoesNotPanic(t *testing.T) {
+	handler := &SystemHandler{documentReader: (*docparser.GRPCDocumentReader)(nil)}
+
+	rec := serveComponents(t, handler.GetSystemComponents)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var payload struct {
+		Data SystemComponentsResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+	assert.False(t, payload.Data.DocReader.Reachable)
 }
 
 func TestAnonymousComponentsIsOffByDefault(t *testing.T) {
@@ -57,9 +143,12 @@ func TestAnonymousComponentsIsOffByDefault(t *testing.T) {
 	t.Setenv("SYSTEM_COMPONENTS_ANONYMOUS", "")
 	handler := &SystemHandler{}
 
-	rec := serveComponents(t, handler.GetAnonymousComponents)
+	rec := serveAnonymousComponents(t, handler.GetAnonymousComponents)
 	assert.Equal(t, http.StatusNotFound, rec.Code)
+	// A closed switch must answer like a route that does not exist.
+	assert.JSONEq(t, `{"error":"not found"}`, rec.Body.String())
 	assert.NotContains(t, rec.Body.String(), "0.9.1-r37")
+	assert.NotContains(t, rec.Body.String(), "secretcommitsha")
 }
 
 func TestAnonymousComponentsOmitsCommitWhenEnabled(t *testing.T) {
@@ -67,13 +156,20 @@ func TestAnonymousComponentsOmitsCommitWhenEnabled(t *testing.T) {
 	t.Setenv("SYSTEM_COMPONENTS_ANONYMOUS", "true")
 	handler := &SystemHandler{}
 
-	rec := serveComponents(t, handler.GetAnonymousComponents)
+	rec := serveAnonymousComponents(t, handler.GetAnonymousComponents)
 	require.Equal(t, http.StatusOK, rec.Code)
+	// The answer must never be cached by an intermediary: the gate can be
+	// closed at any time, and a stored 200 would keep leaking versions.
+	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 
 	body := rec.Body.String()
 	assert.Contains(t, body, "weknora-plus-v0.9.1-r37")
-	// Version strings only: no commit hashes, no build time, no tenant data.
+	// Version and schema state only: no commit hashes, no build time, no
+	// tenant data. migration_failed must stay present so an anonymous check
+	// cannot read a failed migration as clean.
+	assert.Contains(t, body, "migration_failed")
 	assert.NotContains(t, body, "secretcommitsha")
 	assert.NotContains(t, body, "commit_id")
 	assert.NotContains(t, body, "build_time")
+	assert.NotContains(t, body, "uptime_seconds")
 }

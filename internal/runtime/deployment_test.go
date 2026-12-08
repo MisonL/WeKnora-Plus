@@ -20,6 +20,11 @@ func TestDeploymentShape(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
 	require.Equal(t, ShapeKubernetes, DeploymentShape())
 
+	// Arbitrary values are not deployment shapes; ignore them instead of
+	// echoing them back through the API.
+	t.Setenv(env, "bare-metal")
+	require.Equal(t, ShapeKubernetes, DeploymentShape())
+
 	// Without the Kubernetes marker the answer depends on the machine:
 	// / .dockerenv exists in containerized test runners.
 	_ = os.Unsetenv("KUBERNETES_SERVICE_HOST")

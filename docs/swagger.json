@@ -22705,7 +22705,7 @@
                     "id": "system.get_components",
                     "risk": "read"
                 },
-                "x-agent-hint": "Returns one row per component: app (release_tag, version, commit_id), database (dialect, migration_version, dirty, migration_failed), docreader (reachable, version, commit_id) and runtime (shape, uptime). Compare release_tag with the expected release, not version strings alone. Frontend build identity is served separately at /version.json."
+                "x-agent-hint": "Returns app (release_tag, version, commit_id), database (dialect, migration_version, dirty, migration_failed), docreader (reachable, docreader_version, docreader_commit_id) and runtime (shape, uptime_seconds). Fields are flattened into one row; the docreader identity keys carry the docreader_ prefix to keep them distinct from the app. Compare release_tag with the expected release, not version strings alone. Frontend build identity is served separately at /version.json."
             }
         },
         "/system/docreader/reconnect": {
@@ -43462,7 +43462,7 @@
                     "x-agent": true
                 },
                 "migration_version": {
-                    "description": "MigrationVersion is null when the version was never captured (for\nexample, the database could not be opened at startup).",
+                    "description": "MigrationVersion is null when the version was never captured: the\nprocess runs with AUTO_MIGRATE=false (migrations handled outside the\napp), or the database could not be opened at startup.",
                     "type": "integer",
                     "x-agent": true
                 }
@@ -43530,6 +43530,7 @@
                     "x-agent": true
                 },
                 "uptime_seconds": {
+                    "description": "UptimeSeconds is omitted when the process entrypoint never marked its\nstart (the desktop app): zero would read as \"just started\".",
                     "type": "integer",
                     "x-agent": true
                 }

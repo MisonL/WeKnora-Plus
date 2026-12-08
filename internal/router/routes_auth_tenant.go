@@ -267,13 +267,13 @@ func RegisterAuthRoutes(r *gin.RouterGroup, handler *handler.AuthHandler, g *rba
 
 // RegisterSystemRoutes registers system information routes
 //
-// Reads (GetSystemInfo / ListParserEngines / GetStorageEngineStatus)
-// are gated to Viewer+ — any tenant member can see "is the parser
-// reachable". The /*-check endpoints actively probe remote services with
-// tenant credentials without mutating process-global state, so they're
-// Admin+. ReconnectDocReader mutates the process-wide DocumentReader
-// singleton shared by all tenants, so it is restricted to SystemAdmin
-// JWT sessions and undeclared for API keys (default-deny).
+// Reads (GetSystemInfo / GetSystemComponents / ListParserEngines /
+// GetStorageEngineStatus) are gated to Viewer+ — any tenant member can see
+// "is the parser reachable". The /*-check endpoints actively probe remote
+// services with tenant credentials without mutating process-global state, so
+// they're Admin+. ReconnectDocReader mutates the process-wide DocumentReader
+// singleton shared by all tenants, so it is restricted to SystemAdmin JWT
+// sessions and undeclared for API keys (default-deny).
 func RegisterSystemRoutes(
 	r *gin.RouterGroup,
 	handler *handler.SystemHandler,

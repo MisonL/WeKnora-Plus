@@ -34,7 +34,10 @@ var (
 
 // 无需认证的API列表
 var noAuthAPI = map[string][]string{
-	"/health":                 {"GET"},
+	"/health": {"GET"},
+	// Registered before this middleware in NewRouter; listed anyway so the
+	// anonymous contract survives a future reordering of the route table.
+	"/health/components":      {"GET"},
 	"/api/v1/auth/register":   {"POST"},
 	"/api/v1/auth/login":      {"POST"},
 	"/api/v1/auth/auto-setup": {"POST"},

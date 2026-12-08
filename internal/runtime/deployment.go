@@ -13,13 +13,17 @@ const (
 )
 
 // deploymentShapeEnv lets tests force a shape; production code never sets it.
-var deploymentShapeEnv = "WEKNORA_DEPLOYMENT_SHAPE"
+const deploymentShapeEnv = "WEKNORA_DEPLOYMENT_SHAPE"
 
 // DeploymentShape reports how this process is deployed, from the
 // environment it runs in: a Kubernetes pod, a plain container, or the
 // host process (Lite / desktop).
 func DeploymentShape() string {
-	if override := strings.ToLower(strings.TrimSpace(os.Getenv(deploymentShapeEnv))); override != "" {
+	// Only the shapes this package defines are accepted as an override;
+	// anything else falls through to the probes so a stray env var cannot
+	// relabel the deployment in /system/components.
+	switch override := strings.ToLower(strings.TrimSpace(os.Getenv(deploymentShapeEnv))); override {
+	case ShapeProcess, ShapeDocker, ShapeKubernetes:
 		return override
 	}
 	if os.Getenv("KUBERNETES_SERVICE_HOST") != "" {
