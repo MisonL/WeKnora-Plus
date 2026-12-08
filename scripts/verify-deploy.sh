@@ -37,7 +37,9 @@ usage() {
 usage: verify-deploy.sh <expected-tag> <base-url>
 
   expected-tag  e.g. weknora-plus-v0.9.1-r36
-  base-url      e.g. https://nora.example.com
+  base-url      public origin that serves the UI and /version.json; its
+                /api and /health are proxied to the app from that origin
+                (e.g. https://nora.example.com)
 
 Optional auth via VERIFY_TOKEN (Bearer) or VERIFY_API_KEY (X-API-Key);
 VERIFY_TENANT_ID selects the tenant for multi-tenant JWT users.
@@ -199,8 +201,10 @@ PY
                 row docreader MISSING "unreachable (set VERIFY_DOCREADER_VERSION=skip for upstream/HTTP docreaders)"
             elif [ "${doc_version}" = "${expected_docreader}" ]; then
                 row docreader OK "${doc_version}"
+            elif [ -z "${doc_version}" ]; then
+                row docreader MISMATCH "no build identity; set VERIFY_DOCREADER_VERSION=skip for upstream/HTTP docreaders"
             else
-                row docreader MISMATCH "got '${doc_version:-unknown}' want '${expected_docreader}'"
+                row docreader MISMATCH "got '${doc_version}' want '${expected_docreader}'"
             fi
             ;;
     esac
@@ -217,7 +221,10 @@ PY
     fi
 else
     row app MISSING "no endpoint answered"
-    row docreader MISSING "no endpoint answered"
+    case "${expected_docreader}" in
+        skip|none|any|unknown) row_info docreader SKIP "not checked (no endpoint answered)" ;;
+        *) row docreader MISSING "no endpoint answered" ;;
+    esac
     row database MISSING "no endpoint answered"
 fi
 
@@ -230,6 +237,8 @@ import json, sys
 try:
     data = json.load(open(sys.argv[1]))
 except Exception:
+    data = {}
+if not isinstance(data, dict):
     data = {}
 print(data.get("release_tag") or "")
 print(data.get("version") or "")
@@ -244,7 +253,7 @@ PY
     if [ "${fe_kind}" != "json" ]; then
         # The SPA fallback answers 200 with index.html for unknown paths on
         # builds that predate /version.json.
-        row frontend MISSING "/version.json not served (frontend predates this build?)"
+        row frontend MISSING "/version.json not served (base-url must be the UI origin, or the frontend predates this build?)"
     elif [ "${fe_tag}" = "${expected_tag}" ]; then
         row frontend OK "${fe_tag}"
     elif [ -z "${fe_tag}" ] && [ "${fe_version}" = "${expected_tag#weknora-plus-v}" ]; then
