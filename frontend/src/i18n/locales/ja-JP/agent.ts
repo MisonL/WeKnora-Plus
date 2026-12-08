@@ -64,220 +64,112 @@ export default {
     },
     settingsPages: {
       fallback: {
-        description: 'I can explain what this settings page does, what a change affects, and what to configure first.',
-        q1: 'What is this settings page for?',
-        q2: 'What will change if I edit these options?',
-        q3: 'Which settings should I configure first?'
+        description: 'この設定ページの役割と、変更による影響、先に設定すべき項目を説明できます。',
+        q1: 'この設定ページは何のためにありますか？',
+        q2: 'このオプションを変更すると何が変わりますか？',
+        q3: 'どの設定から先に構成すべきですか？'
       },
       general: {
-        description: 'I can explain language, theme and other personal preferences, and where they apply.',
-        q1: 'Which parts of the UI do these preferences affect?',
-        q2: 'How do I change the language or theme?',
-        q3: 'Which personal settings should I set up first?'
+        description: '言語やテーマなどの個人設定の内容と、適用される範囲を説明できます。',
+        q1: 'この設定はUIのどの部分に影響しますか？',
+        q2: '言語やテーマはどう変更しますか？',
+        q3: '最初に設定しておくべき個人設定はどれですか？'
       },
       userprofile: {
-        description: 'I can help review and update your account profile, and explain what happens after a change.',
-        q1: 'Where do I change my account details?',
-        q2: 'How do I change my avatar, name or password?',
-        q3: 'Do I need to sign in again after updating my account?'
+        description: 'アカウントプロフィールの確認と更新、変更後に何が起きるかを案内できます。',
+        q1: 'アカウント情報はどこで変更しますか？',
+        q2: 'アバター、名前、パスワードはどう変更しますか？',
+        q3: 'アカウント更新後に再ログインが必要ですか？'
       },
       assistant: {
-        description: 'I can explain the assistant entry points, permission levels, and what it may or may not do for you.',
-        q1: 'What does each assistant permission level mean?',
-        q2: 'How do I put the assistant in the sidebar or the corner?',
-        q3: 'Can the assistant change settings or delete things for me?'
+        description: 'アシスタントの入口、権限レベル、できること・できないことを説明できます。',
+        q1: 'アシスタントの各権限レベルはどういう意味ですか？',
+        q2: 'アシスタントをサイドバーや隅に配置するにはどうしますか？',
+        q3: 'アシスタントが設定の変更や削除を代行できますか？'
       },
       mymemory: {
-        description: 'I can show your personal memories, where they are used, and how to add or delete them.',
-        q1: 'Which personal memories are saved here?',
-        q2: 'How do I add or delete a memory?',
-        q3: 'Which conversations use these memories?'
+        description: '個人メモリの内容、使用される場所、追加・削除の方法を表示できます。',
+        q1: 'ここにはどの個人メモリが保存されていますか？',
+        q2: 'メモリはどう追加・削除しますか？',
+        q3: 'どの会話がこれらのメモリを使いますか？'
       },
       envvars: {
-        description: 'I can explain where these environment variables are used, and how personal values differ from workspace ones.',
-        q1: 'Which skills or agents use these environment variables?',
-        q2: 'How do I fill in my own secrets safely?',
-        q3: 'What is the difference between workspace and personal variables?'
+        description: 'この環境変数がどこで使われるか、個人値とワークスペース値の違いを説明できます。',
+        q1: 'どのスキルやエージェントがこの環境変数を使いますか？',
+        q2: '自分のシークレットは安全にどう入力しますか？',
+        q3: 'ワークスペース変数と個人変数の違いは何ですか？'
       },
       tenant: {
-        description: 'I can show this workspace’s name, quota and basic info, and what you can edit.',
-        q1: 'What is this workspace’s name and storage quota?',
-        q2: 'How do I change the workspace name or description?',
-        q3: 'What happens when storage is almost full?'
+        description: 'このワークスペースの名前、クォータ、基本情報と、編集できる項目を表示できます。',
+        q1: 'このワークスペースの名前とストレージクォータは？',
+        q2: 'ワークスペース名や説明はどう変更しますか？',
+        q3: 'ストレージがほぼ満杯になると何が起きますか？'
       },
       members: {
-        description: 'I can list members and roles, explain invites, and what each role can do.',
-        q1: 'Who is in this workspace, and what are their roles?',
-        q2: 'How do I invite a new member?',
-        q3: 'What can an admin do that a regular member cannot?'
+        description: 'メンバーとロールの一覧、招待の方法、各ロールでできることを説明できます。',
+        q1: 'このワークスペースのメンバーとロールは？',
+        q2: '新しいメンバーはどう招待しますか？',
+        q3: '管理者は一般メンバーと何が違いますか？'
       },
       chathistory: {
-        description: 'I can tell you whether chat-history search is on, what it can find, and how to build the index.',
-        q1: 'Is chat-history search turned on?',
-        q2: 'What past conversations can it search after I turn it on?',
-        q3: 'How do I index past conversations?'
+        description: 'チャット履歴検索が有効か、何を検索できるか、インデックスの作り方を説明できます。',
+        q1: 'チャット履歴検索は有効ですか？',
+        q2: '有効にすると、どの過去の会話を検索できますか？',
+        q3: '過去の会話はどうインデックスしますか？'
       },
       memory: {
-        description: 'I can tell workspace memory apart from personal memory, and how to keep workspace conventions.',
-        q1: 'How is workspace memory different from my personal memory?',
-        q2: 'Which memory rules are enabled now?',
-        q3: 'How do I make agents remember this workspace’s conventions?'
+        description: 'ワークスペースメモリと個人メモリの違い、ワークスペースのルールを保つ方法を説明できます。',
+        q1: 'ワークスペースメモリは個人メモリとどう違いますか？',
+        q2: '現在どのメモリルールが有効ですか？',
+        q3: 'エージェントにこのワークスペースのルールを覚えさせるには？'
       },
       ollama: {
-        description: 'I can walk you through connecting local Ollama and adding its models to this workspace.',
-        q1: 'How do I connect a local Ollama instance?',
-        q2: 'How do I add its models to this workspace after connecting?',
-        q3: 'What should I check if Ollama will not connect?'
+        description: 'ローカルOllamaの接続と、そのモデルをこのワークスペースに追加する方法を案内できます。',
+        q1: 'ローカルOllamaインスタンスはどう接続しますか？',
+        q2: '接続後、モデルをこのワークスペースにどう追加しますか？',
+        q3: 'Ollamaに接続できないときは何を確認すべきですか？'
       },
       weknoracloud: {
-        description: 'I can explain which models WeKnora Cloud offers, and how to bind and choose them.',
-        q1: 'Which models does WeKnora Cloud provide?',
-        q2: 'How do I enable or bind a Cloud account?',
-        q3: 'When should I use Cloud models versus ones I connect myself?'
+        description: 'WeKnora Cloudが提供するモデルと、連携・選択の方法を説明できます。',
+        q1: 'WeKnora Cloudはどのモデルを提供していますか？',
+        q2: 'Cloudアカウントの有効化・連携はどうしますか？',
+        q3: 'Cloudモデルと自分で接続したモデルはどう使い分けますか？'
       },
       vectorstore: {
-        description: 'I can explain the current vector engine, what changing it does, and how to check it.',
-        q1: 'Which vector search engine is in use now?',
-        q2: 'Will changing the engine affect existing knowledge bases?',
-        q3: 'How do I check that the search engine is working?'
+        description: '現在のベクトルエンジン、変更の影響、動作確認の方法を説明できます。',
+        q1: '現在どのベクトル検索エンジンを使っていますか？',
+        q2: 'エンジンを変更すると既存のナレッジベースに影響しますか？',
+        q3: '検索エンジンが正常に動いているかはどう確認しますか？'
       },
       parser: {
-        description: 'I can show the default document parser, which formats need another engine, and what to change after a failure.',
-        q1: 'Which document parser is the default?',
-        q2: 'Which file formats need a different parser?',
-        q3: 'What should I change when document parsing fails?'
+        description: '既定のドキュメントパーサー、別エンジンが必要な形式、失敗時の調整項目を表示できます。',
+        q1: '既定のドキュメントパーサーはどれですか？',
+        q2: 'どのファイル形式が別のパーサーを必要としますか？',
+        q3: 'ドキュメントのパースに失敗したら何を変えるべきですか？'
       },
       storage: {
-        description: 'I can explain where files are stored, how to switch to object storage, and what happens at quota.',
-        q1: 'Where are uploaded files stored right now?',
-        q2: 'How do I switch to object storage?',
-        q3: 'What happens when the storage quota is used up?'
+        description: 'ファイルの保存場所、オブジェクトストレージへの切り替え、クォータ到達時の動作を説明できます。',
+        q1: 'アップロードしたファイルは今どこに保存されていますか？',
+        q2: 'オブジェクトストレージにはどう切り替えますか？',
+        q3: 'ストレージクォータを使い切ると何が起きますか？'
       },
       sandbox: {
-        description: 'I can explain what the sandbox runs, how to add a config, and what to check when scripts fail.',
-        q1: 'What is the sandbox used for?',
-        q2: 'How do I add a sandbox configuration?',
-        q3: 'Which sandbox settings should I check when an agent script fails?'
+        description: 'サンドボックスの用途、構成の追加方法、スクリプト失敗時の確認項目を説明できます。',
+        q1: 'サンドボックスは何に使いますか？',
+        q2: 'サンドボックス構成はどう追加しますか？',
+        q3: 'エージェントのスクリプトが失敗したら、どのサンドボックス設定を確認すべきですか？'
       },
       websearch: {
-        description: 'I can show configured web-search providers and how to let agents search the web.',
-        q1: 'Which web search services are configured?',
-        q2: 'How do I give agents web search?',
-        q3: 'Where do I put the search API key?'
+        description: '構成済みのWeb検索プロバイダーと、エージェントにWeb検索を許可する方法を表示できます。',
+        q1: 'どのWeb検索サービスが構成されていますか？',
+        q2: 'エージェントにWeb検索をどう許可しますか？',
+        q3: '検索APIキーはどこに入力しますか？'
       },
       system: {
-        description: 'I can tell you the current version, component status, and what to check before an upgrade.',
-        q1: 'What version is this, and what changed recently?',
-        q2: 'How do I check the status of this deployment’s components?',
-        q3: 'What should I review or back up before upgrading?'
-      },
-      'system-global': {
-        description: 'I can walk through this deployment’s global settings, users and workspaces, and security switches.',
-        q1: 'Which global settings does this deployment have?',
-        q2: 'How do I manage users and workspaces on the platform?',
-        q3: 'What do the security switches control?'
-      },
-      'system-global-access': {
-        description: 'I can explain the login, signup and access-control switches.',
-        q1: 'What does each access-control switch restrict?',
-        q2: 'How do I turn off open signup or limit sign-in methods?',
-        q3: 'Do I need to restart the service after changing these?'
-      },
-      'system-global-users': {
-        description: 'I can list platform users, explain roles, and how to disable or adjust an account.',
-        q1: 'Which users are on this platform?',
-        q2: 'How do I disable a user or change their permissions?',
-        q3: 'How is a system admin different from a regular user?'
-      },
-      'system-global-tenant': {
-        description: 'I can explain workspace policy, default quotas, and what a new workspace inherits.',
-        q1: 'What defaults apply when someone creates a workspace?',
-        q2: 'How do I limit how many workspaces one person can create?',
-        q3: 'What is the default storage quota for a workspace?'
-      },
-      'system-global-runtime': {
-        description: 'I can explain how runtime, task and resource options affect background work.',
-        q1: 'Which background tasks do these runtime settings affect?',
-        q2: 'How do I limit concurrency or timeouts?',
-        q3: 'When do runtime changes take effect?'
-      },
-      'system-global-security': {
-        description: 'I can explain security policy, keys and session switches, and the risk of changing them.',
-        q1: 'What does each security switch protect?',
-        q2: 'How do I rotate or revoke a platform-level key?',
-        q3: 'Which security changes affect users who are already signed in?'
-      },
-      'system-global-other': {
-        description: 'I can explain uncategorized global settings and what to watch before changing them.',
-        q1: 'What are these uncategorized settings for?',
-        q2: 'What does changing one of them affect?',
-        q3: 'Which of these should I avoid changing in production?'
-      },
-      'model-catalog': {
-        description: 'I can browse the model catalog and explain how to add a vendor model to this workspace.',
-        q1: 'Which vendors and models can I connect from the catalog?',
-        q2: 'How do I add a catalog model to this workspace?',
-        q3: 'What is still missing before I can use a vendor?'
-      },
-      'runtime-queues': {
-        description: 'I can show stuck task queues and how to retry failed parse or index jobs.',
-        q1: 'Which task queues are stuck right now?',
-        q2: 'How do I retry a failed parse or index job?',
-        q3: 'How do I see the jobs running in a queue?'
-      },
-      'platform-api-keys': {
-        description: 'I can tell platform keys from workspace keys, and how to create or revoke them.',
-        q1: 'What is the difference between a platform API key and a workspace key?',
-        q2: 'How do I create a key that can only access one workspace?',
-        q3: 'How do I revoke a leaked key immediately?'
-      },
-      'system-audit-log': {
-        description: 'I can filter audit events, find risky actions, and say how long logs are kept.',
-        q1: 'What high-risk actions happened recently?',
-        q2: 'How do I filter audit records by person or workspace?',
-        q3: 'How long are these logs kept?'
-      },
-      'integration-im': {
-        description: 'I can walk you through connecting Feishu or WeCom, and what to check when the bot is silent.',
-        q1: 'How do I connect Feishu or WeCom to this workspace?',
-        q2: 'How do people use an agent from the IM chat?',
-        q3: 'What should I check if the bot is not receiving messages?'
-      },
-      'integration-embed': {
-        description: 'I can explain how to embed the chat widget, and which knowledge bases visitors can use.',
-        q1: 'How do I embed the chat widget on my website?',
-        q2: 'Which knowledge bases or agents can visitors use?',
-        q3: 'Which parameters do I need to change in the embed code?'
-      },
-      'integration-api': {
-        description: 'I can explain how to start a chat over the API, which auth to send, and show an example.',
-        q1: 'How do I start a conversation through the API?',
-        q2: 'What authentication does a request need?',
-        q3: 'Is there a ready-made request example?'
-      },
-      'integration-mcpserver': {
-        description: 'I can explain how to expose WeKnora-Plus as an MCP server, and which tools it offers.',
-        q1: 'How do I offer WeKnora-Plus as an MCP server?',
-        q2: 'How does an external client connect?',
-        q3: 'Which tools does this server expose?'
-      },
-      'integration-cli': {
-        description: 'I can walk you through installing and signing in to the CLI, and the common commands.',
-        q1: 'How do I install and sign in to the WeKnora-Plus CLI?',
-        q2: 'What knowledge-base and chat operations can the CLI do?',
-        q3: 'What are the most useful commands?'
-      },
-      'integration-chrome': {
-        description: 'I can explain what the browser extension does, how to install it, and where selected text goes.',
-        q1: 'What can the browser extension do?',
-        q2: 'How do I install and sign in to the extension?',
-        q3: 'Where does text I select in the extension get sent?'
-      },
-      'integration-claw': {
-        description: 'I can explain how to connect WeKnora-Plus to Claw, and which skill to install.',
-        q1: 'How do I connect WeKnora-Plus to Claw?',
-        q2: 'Which skill do I need to install?',
-        q3: 'What can I do in Claw after it is connected?'
+        description: '現在のバージョン、コンポーネントの状態、アップグレード前に確認すべき項目を説明できます。',
+        q1: '現在のバージョンと最近の変更は何ですか？',
+        q2: 'このデプロイのコンポーネント状態はどう確認しますか？',
+        q3: 'アップグレード前に何を確認し、何をバックアップすべきですか？'
       }
     },
     startFailed: 'アシスタントを起動できませんでした。もう一度お試しください。',
