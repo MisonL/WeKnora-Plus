@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- **`{{web_search_status}}` no longer misreports when the caller has no tool list** — the placeholder was forced to `Disabled` whenever `BuildSystemPromptWithOptions` received options without `SelectedTools` (diagnostics, previews, non-tool flows), so deployments whose custom base template relied on it said web search was off while the flag said on. The registry now overrides the explicit flag only when it actually supplied a list; a nil list keeps the caller's `webSearchEnabled`. The registry path itself was already correct and stays covered by its own test (issue #6).
+
 ## [WeKnora-Plus r36] - 2026-12-08
 
 ### Fixed
