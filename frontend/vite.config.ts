@@ -40,7 +40,18 @@ function versionManifest(): Plugin {
     generateBundle(_options, bundle) {
       const hash = createHash('sha256')
       for (const name of Object.keys(bundle).sort()) {
+        const item = bundle[name]
+        // Hash the emitted content, not just the file names: a manifest that
+        // only tracked names would stay identical across rebuilds of the same
+        // entry set.
         hash.update(name)
+        hash.update('\0')
+        if (item.type === 'chunk') {
+          hash.update(item.code)
+        } else {
+          hash.update(typeof item.source === 'string' ? item.source : Buffer.from(item.source))
+        }
+        hash.update('\0')
       }
       const payload = {
         version: FRONTEND_VERSION,

@@ -461,6 +461,7 @@ jobs:
           npm ci
           VITE_FRONTEND_VERSION="${RELEASE_VERSION}" \
           VITE_FRONTEND_COMMIT="${COMMIT_ID}" \
+          VITE_RELEASE_TAG="${RELEASE_TAG}" \
             npm run build
 
       - name: Pre-compile Go packages (Windows)
@@ -481,7 +482,6 @@ jobs:
           eval "$(./scripts/get_version.sh env)"
           export VITE_FRONTEND_VERSION="${RELEASE_VERSION}"
           export VITE_FRONTEND_COMMIT="${COMMIT_ID}"
-          export VITE_RELEASE_TAG="${RELEASE_TAG}"
           LDFLAGS="$(./scripts/get_version.sh ldflags) -X 'google.golang.org/protobuf/reflect/protoregistry.conflictPolicy=warn'"
           export CGO_CFLAGS="-Wno-deprecated-declarations"
           if [ "${{ runner.os }}" = "Windows" ]; then

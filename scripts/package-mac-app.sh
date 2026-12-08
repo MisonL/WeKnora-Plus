@@ -25,6 +25,10 @@ echo ""
 if [ "${SKIP_FRONTEND:-}" != "1" ]; then
     if [ -f frontend/package.json ]; then
         echo ">> Building frontend..."
+        # shellcheck source=/dev/null
+        eval "$("${ROOT_DIR}/scripts/get_version.sh" env)"
+        export VITE_FRONTEND_VERSION="${VITE_FRONTEND_VERSION:-${RELEASE_VERSION:-unknown}}"
+        export VITE_RELEASE_TAG="${VITE_RELEASE_TAG:-${RELEASE_TAG:-}}"
         (cd frontend && npm ci --prefer-offline && npm run build)
         # Lite 后端从 ./web 提供 SPA（见 internal/router serveFrontendStatic），与 package-lite.sh 一致须用 dist 更新 web
         echo ">> Sync frontend/dist -> web/"
