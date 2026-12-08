@@ -1433,7 +1433,8 @@ export default {
           list_members: '查詢目前空間成員'
         },
         system: {
-          get_info: '查詢版本與系統資訊'
+          get_info: '查詢版本與系統資訊',
+          get_components: '查詢各元件版本'
         },
         web_search_provider: {
           list: '取得網路搜尋服務列表',

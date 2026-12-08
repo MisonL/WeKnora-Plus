@@ -1325,7 +1325,8 @@ export default {
           list_members: 'Участники текущего пространства'
         },
         system: {
-          get_info: 'Версия и сведения о системе'
+          get_info: 'Версия и сведения о системе',
+          get_components: 'Версии компонентов'
         },
         web_search_provider: {
           list: 'Список поисковых сервисов',

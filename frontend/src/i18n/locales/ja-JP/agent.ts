@@ -1327,7 +1327,8 @@ export default {
           list_members: '現在のワークスペースのメンバーを取得'
         },
         system: {
-          get_info: 'バージョンとシステム情報を取得'
+          get_info: 'バージョンとシステム情報を取得',
+          get_components: 'コンポーネントのバージョンを取得'
         },
         web_search_provider: {
           list: 'ウェブ検索サービス一覧を取得',

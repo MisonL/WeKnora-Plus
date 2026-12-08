@@ -1325,7 +1325,8 @@ export default {
           list_members: '현재 워크스페이스 구성원 조회'
         },
         system: {
-          get_info: '버전 및 시스템 정보 조회'
+          get_info: '버전 및 시스템 정보 조회',
+          get_components: '구성 요소 버전 조회'
         },
         web_search_provider: {
           list: '웹 검색 서비스 목록 조회',
