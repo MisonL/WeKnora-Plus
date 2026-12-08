@@ -92,14 +92,16 @@ jobs:
         working-directory: frontend
         run: |
           set -euo pipefail
-          RELEASE_VERSION="$(tr -d '\n\r' < ../RELEASE_TAG)"
-          RELEASE_VERSION="${RELEASE_VERSION#weknora-plus-v}"
+          RELEASE_TAG_FULL="$(tr -d '\n\r' < ../RELEASE_TAG)"
+          RELEASE_VERSION="${RELEASE_TAG_FULL#weknora-plus-v}"
           COMMIT_ID="$(git -C .. rev-parse HEAD)"
           VITE_FRONTEND_VERSION="${RELEASE_VERSION}" \
           VITE_FRONTEND_COMMIT="${COMMIT_ID}" \
+          VITE_RELEASE_TAG="${RELEASE_TAG_FULL}" \
             npm ci
           VITE_FRONTEND_VERSION="${RELEASE_VERSION}" \
           VITE_FRONTEND_COMMIT="${COMMIT_ID}" \
+          VITE_RELEASE_TAG="${RELEASE_TAG_FULL}" \
             npm run build
           grep -rq "${RELEASE_VERSION}" dist/assets || { echo "frontend version not injected" >&2; exit 1; }
 
@@ -479,6 +481,7 @@ jobs:
           eval "$(./scripts/get_version.sh env)"
           export VITE_FRONTEND_VERSION="${RELEASE_VERSION}"
           export VITE_FRONTEND_COMMIT="${COMMIT_ID}"
+          export VITE_RELEASE_TAG="${RELEASE_TAG}"
           LDFLAGS="$(./scripts/get_version.sh ldflags) -X 'google.golang.org/protobuf/reflect/protoregistry.conflictPolicy=warn'"
           export CGO_CFLAGS="-Wno-deprecated-declarations"
           if [ "${{ runner.os }}" = "Windows" ]; then

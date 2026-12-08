@@ -147,6 +147,7 @@ jobs:
           build-args: |
             VITE_FRONTEND_VERSION=${{ steps.version.outputs.release_version }}
             VITE_FRONTEND_COMMIT=${{ steps.version.outputs.commit_id }}
+            VITE_RELEASE_TAG=${{ steps.version.outputs.release_tag }}
             RELEASE_TAG_ARG=${{ steps.version.outputs.release_tag }}
             RELEASE_VERSION_ARG=${{ steps.version.outputs.release_version }}
             UPSTREAM_VERSION_ARG=${{ steps.version.outputs.upstream_version }}

@@ -2,6 +2,7 @@ import { fileURLToPath, URL } from 'node:url'
 import { resolve, dirname } from 'node:path'
 import { existsSync } from 'node:fs'
 import { execSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { copyPdfJsAssets } from './scripts/copy-pdfjs-wasm.mjs'
 import { createRequire } from 'node:module'
 import { defineConfig, type Plugin } from 'vite'
@@ -29,6 +30,32 @@ function resolveFrontendCommit(): string {
 }
 
 const FRONTEND_COMMIT = resolveFrontendCommit()
+
+/** Machine-readable build identity at /version.json (issue #3). */
+function versionManifest(): Plugin {
+  const releaseTag = process.env.VITE_RELEASE_TAG || ''
+  return {
+    name: 'weknora-version-manifest',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      const hash = createHash('sha256')
+      for (const name of Object.keys(bundle).sort()) {
+        hash.update(name)
+      }
+      const payload = {
+        version: FRONTEND_VERSION,
+        release_tag: releaseTag,
+        commit: FRONTEND_COMMIT,
+        build_id: hash.digest('hex').slice(0, 12),
+      }
+      this.emitFile({
+        type: 'asset',
+        fileName: 'version.json',
+        source: `${JSON.stringify(payload, null, 2)}\n`,
+      })
+    },
+  }
+}
 
 /** Dev parity with nginx: serve embed.html for /embed/:channelId (not the main SPA). */
 function embedHtmlDevFallback(): Plugin {
@@ -143,6 +170,7 @@ export default defineConfig({
     vueJsx(),
     embedHtmlDevFallback(),
     pdfJsAssets(),
+    versionManifest(),
   ],
   resolve: {
     dedupe: ['vue', 'vue-demi'],
