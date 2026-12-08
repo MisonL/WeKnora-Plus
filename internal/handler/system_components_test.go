@@ -28,7 +28,7 @@ type countingDocReader struct {
 	probes atomic.Int64
 }
 
-func (countingDocReader) IsConnected() bool { return true }
+func (r *countingDocReader) IsConnected() bool { return true }
 
 func (r *countingDocReader) GetVersionInfo(context.Context) (string, string, error) {
 	r.probes.Add(1)
