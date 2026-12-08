@@ -444,6 +444,14 @@ func (h *SystemHandler) readerOrNil() interfaces.DocumentReader {
 	return h.documentReader
 }
 
+// invalidateDocReaderVersion drops the cached identity so the next request
+// probes the reader again (used after a reconnect).
+func (h *SystemHandler) invalidateDocReaderVersion() {
+	h.docReaderVersionMu.Lock()
+	h.docReaderVersion = docReaderVersionSnapshot{}
+	h.docReaderVersionMu.Unlock()
+}
+
 // docReaderVersionInfo probes the running docreader for the build identity
 // embedded in its image. reachable reports whether the reader is connected;
 // transports without identity support (HTTP) stay reachable with an empty
@@ -472,12 +480,14 @@ func (h *SystemHandler) docReaderVersionInfo(ctx context.Context) (version, comm
 	defer cancel()
 	version, commitID, err := versionReader.GetVersionInfo(versionCtx)
 	if err != nil {
-		// Connected, but this docreader cannot report its identity (an older
-		// build without GetInfo) or the probe failed once. Cache the negative
-		// result so a flapping docreader does not serialize every request
-		// behind a one-second timeout.
-		h.docReaderVersion = docReaderVersionSnapshot{reachable: true, at: time.Now()}
-		return "", "", true
+		// A failed probe must not erase an identity that only a reconnect can
+		// change: keep the last known answer and retry after the TTL. The
+		// first failure (nothing known yet) caches an empty identity so a
+		// flapping docreader cannot serialize every request behind the
+		// one-second timeout; the reader is connected either way.
+		h.docReaderVersion.at = time.Now()
+		h.docReaderVersion.reachable = true
+		return h.docReaderVersion.version, h.docReaderVersion.commitID, true
 	}
 	h.docReaderVersion = docReaderVersionSnapshot{
 		version: version, commitID: commitID, reachable: true, at: time.Now(),
@@ -603,11 +613,11 @@ func componentsAnonymousEnabled() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("SYSTEM_COMPONENTS_ANONYMOUS")), "true")
 }
 
-// GetAnonymousComponents serves version strings only — no commit hashes, no
-// build time, no tenant data — for load balancers and jump hosts that need to
-// verify what is running without credentials. Registry routes it under
-// /health/components; it answers 404 unless SYSTEM_COMPONENTS_ANONYMOUS=true
-// (issue #3).
+// GetAnonymousComponents serves component versions plus the migration and
+// deployment state — no commit hashes, no build time, no tenant data — for
+// load balancers and jump hosts that need to verify what is running without
+// credentials. Registry routes it under /health/components; it answers 404
+// unless SYSTEM_COMPONENTS_ANONYMOUS=true (issue #3).
 func (h *SystemHandler) GetAnonymousComponents(c *gin.Context) {
 	// The gate can flip at any time; an intermediary must never replay a 200
 	// after it is closed.
@@ -764,6 +774,9 @@ func (h *SystemHandler) ReconnectDocReader(c *gin.Context) {
 		c.JSON(200, gin.H{"code": 1, "msg": fmt.Sprintf("连接失败: %v", err)})
 		return
 	}
+	// The cached identity belonged to the previous docreader; probe the new
+	// one instead of serving the old answer for up to the TTL.
+	h.invalidateDocReaderVersion()
 
 	activeAddr, docreaderTransport := h.getDocReaderConnInfo()
 	if activeAddr == "" {
