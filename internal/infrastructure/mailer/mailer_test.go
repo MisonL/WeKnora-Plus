@@ -21,8 +21,9 @@ import (
 // fakeSMTP is a minimal in-process SMTP server: enough of the protocol to
 // exercise the sender's three security modes and its failure classification.
 type fakeSMTP struct {
-	ln  net.Listener
-	msg chan string
+	ln       net.Listener
+	msg      chan string
+	envelope chan string
 }
 
 type fakeOptions struct {
@@ -46,14 +47,14 @@ func newFakeSMTP(t *testing.T, opts fakeOptions) *fakeSMTP {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	fake := &fakeSMTP{ln: ln, msg: make(chan string, 4)}
+	fake := &fakeSMTP{ln: ln, msg: make(chan string, 4), envelope: make(chan string, 8)}
 	go func() {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go serveFake(conn, opts, fake.msg)
+			go serveFake(conn, opts, fake.msg, fake.envelope)
 		}
 	}()
 	t.Cleanup(func() { _ = ln.Close() })
@@ -73,7 +74,7 @@ func (f *fakeSMTP) waitMessage(t *testing.T) string {
 	}
 }
 
-func serveFake(conn net.Conn, opts fakeOptions, out chan<- string) {
+func serveFake(conn net.Conn, opts fakeOptions, out chan<- string, envelope chan<- string) {
 	defer func() { _ = conn.Close() }()
 	if opts.silentDialer {
 		// Hold the connection without greeting so the client trips its
@@ -118,6 +119,10 @@ func serveFake(conn net.Conn, opts fakeOptions, out chan<- string) {
 			authedOnce = true
 			write("235 2.7.0 accepted")
 		case strings.HasPrefix(upper, "MAIL FROM:"), strings.HasPrefix(upper, "RCPT TO:"):
+			select {
+			case envelope <- cmd:
+			default:
+			}
 			if !authedOnce && opts.failAuth {
 				write("530 5.7.0 authentication required")
 				continue
@@ -269,6 +274,41 @@ func TestSendPlainDeliversUnicodeSubject(t *testing.T) {
 	}
 }
 
+func TestSendNormalizesDisplayNameEnvelope(t *testing.T) {
+	fake := newFakeSMTP(t, fakeOptions{mode: "plain"})
+	sender := &Sender{}
+	cfg := baseConfig(fake.port(), SecurityPlain)
+
+	if err := sender.Send(context.Background(), cfg, Message{
+		To: `"Ops Desk" <ops@example.com>`, Subject: "s", Body: "b",
+	}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	var sawMail, sawRcpt bool
+	for i := 0; i < 2; i++ {
+		select {
+		case cmd := <-fake.envelope:
+			if strings.HasPrefix(strings.ToUpper(cmd), "MAIL FROM:") {
+				sawMail = true
+				if cmd != "MAIL FROM:<noreply@example.com>" {
+					t.Fatalf("MAIL FROM must carry the bare sender, got %q", cmd)
+				}
+			}
+			if strings.HasPrefix(strings.ToUpper(cmd), "RCPT TO:") {
+				sawRcpt = true
+				if cmd != "RCPT TO:<ops@example.com>" {
+					t.Fatalf("RCPT TO must carry the bare recipient, got %q", cmd)
+				}
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for the envelope")
+		}
+	}
+	if !sawMail || !sawRcpt {
+		t.Fatalf("envelope commands missing: mail=%v rcpt=%v", sawMail, sawRcpt)
+	}
+}
+
 func TestSendRejectsHeaderInjection(t *testing.T) {
 	sender := &Sender{}
 	cfg := baseConfig(25, SecurityPlain)
@@ -378,6 +418,39 @@ func TestSendSTARTTLSMissingExtensionIsClassified(t *testing.T) {
 	requireCategory(t, err, CategoryTLS)
 }
 
+// A server that accepts TCP but stalls before finishing the TLS handshake
+// must hit the total deadline (CategoryTimeout), not hang until the peer
+// goes away. Deleting SetDeadline/HandshakeContext before the handshake
+// leaves this test blocked and failing on the client-side timeout only
+// after the fake closes.
+func TestSendSSLHandshakeStallTimesOut(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		// Hold the connection without ever answering the ClientHello.
+		time.Sleep(3 * time.Second)
+		_ = conn.Close()
+	}()
+
+	sender := &Sender{}
+	cfg := baseConfig(ln.Addr().(*net.TCPAddr).Port, SecuritySSL)
+	cfg.Timeout = 200 * time.Millisecond
+
+	start := time.Now()
+	err = sender.Send(context.Background(), cfg, Message{To: "u@example.com", Subject: "s", Body: "b"})
+	requireCategory(t, err, CategoryTimeout)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("the deadline must bound the stalled handshake, took %v", elapsed)
+	}
+}
+
 func TestSendImplicitSSLDelivers(t *testing.T) {
 	cert, pool := testCert(t)
 	fake := newFakeSMTP(t, fakeOptions{
@@ -444,8 +517,8 @@ func TestRenderTemplates(t *testing.T) {
 	if _, _, err := Render(TemplateNotice, "en", map[string]string{"Title": "T"}); err == nil {
 		t.Fatal("a missing required variable must fail the render")
 	}
-	if _, _, err := Render(TemplateInvitation, "zh", map[string]string{
-		"TenantName": "T", "InviterName": "I", "InviteURL": " ",
+	if _, _, err := Render(TemplateNotice, "en", map[string]string{
+		"Title": "T", "Body": "  ",
 	}); err == nil {
 		t.Fatal("a blank required variable must fail the render")
 	}

@@ -230,12 +230,23 @@ func (s *Service) deliver(ctx context.Context, to, subject, body string, enforce
 // callers keep the classified shape and everything downstream (dead
 // letter, Lite failure log, admin response) sees scrubbed text only.
 func scrubSendError(err error, to, password string) error {
+	// The recipient may be given as a display-name form while a verbose
+	// relay echoes only the bare address (or vice versa); scrub both.
+	maskedTo := maskAddress(to)
+	bareTo := ""
+	if parsed, err := mail.ParseAddress(to); err == nil {
+		bareTo = parsed.Address
+		maskedTo = maskAddress(bareTo)
+	}
 	scrub := func(text string) string {
 		if password != "" && strings.Contains(text, password) {
 			text = strings.ReplaceAll(text, password, "***")
 		}
 		if to != "" && strings.Contains(text, to) {
-			text = strings.ReplaceAll(text, to, maskAddress(to))
+			text = strings.ReplaceAll(text, to, maskedTo)
+		}
+		if bareTo != "" && bareTo != to && strings.Contains(text, bareTo) {
+			text = strings.ReplaceAll(text, bareTo, maskedTo)
 		}
 		return text
 	}

@@ -406,3 +406,62 @@ func TestEnqueueAsyncPassesQueueOptions(t *testing.T) {
 		t.Fatalf("timeout option: %v", tmo)
 	}
 }
+
+func TestScrubSendErrorMasksBothAddressForms(t *testing.T) {
+	settings := configuredSettings()
+	settings.strs["mail.smtp.password"] = "hunter2-secret"
+	svc, sender, _ := newTestService(settings)
+	sender.err = &mailer.SendError{Category: mailer.CategoryProtocol,
+		Err: errors.New(`501 bad recipient <"Ops Desk" <ops@example.com>>` + " (bare ops@example.com)")}
+
+	err := svc.SendNow(context.Background(), interfaces.MailMessage{
+		To: `"Ops Desk" <ops@example.com>`, Template: mailer.TemplateTest,
+	})
+	if err == nil {
+		t.Fatal("expected a delivery error")
+	}
+	for _, form := range []string{`"Ops Desk" <ops@example.com>`, "ops@example.com"} {
+		if strings.Contains(err.Error(), form) {
+			t.Fatalf("error must not contain %q, got %q", form, err.Error())
+		}
+	}
+	if !strings.Contains(err.Error(), "o***@example.com") {
+		t.Fatalf("masked recipient missing: %q", err.Error())
+	}
+	if got := classify(err); got != mailer.CategoryProtocol {
+		t.Fatalf("classification lost: %q", got)
+	}
+}
+
+func TestUndecryptablePasswordIsConfigFailure(t *testing.T) {
+	// The ciphertext is produced with one key and the service runs with a
+	// different one (a key rotation that left the settings row behind).
+	t.Setenv("SYSTEM_AES_KEY", "3132333435363738393031323334353637383930313233343536373839303132")
+	settings := configuredSettings()
+	settings.strs["mail.smtp.username"] = "bot"
+	cipher, err := utils.EncryptAESGCM("smtp-pass", utils.GetAESKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Rotate the key so the ciphertext no longer decrypts.
+	t.Setenv("SYSTEM_AES_KEY", "6162636465666768696a6b6c6d6e6f706162636465666768696a6b6c6d6e6f70")
+	settings.strs["mail.smtp.password"] = cipher
+	svc, sender, _ := newTestService(settings)
+
+	err = svc.SendNow(context.Background(), interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplateTest,
+	})
+	if got := classify(err); got != mailer.CategoryConfig {
+		t.Fatalf("decrypt failures must classify as config, got %v", err)
+	}
+	if len(sender.sent) != 0 {
+		t.Fatal("nothing may be delivered with an undecryptable password")
+	}
+
+	// The async path must skip retries: no retry can fix the key.
+	payload, _ := json.Marshal(interfaces.MailMessage{To: "u@example.com", Template: mailer.TemplateTest})
+	err = svc.HandleSend(context.Background(), asynq.NewTask(types.TypeMailSend, payload))
+	if !errors.Is(err, asynq.SkipRetry) {
+		t.Fatalf("decrypt failures must skip retry, got %v", err)
+	}
+}

@@ -222,7 +222,7 @@ var registry = map[string]settingSpec{
 		EnvName:     "WEKNORA_MAIL_RATE_LIMIT_PER_DOMAIN_HOUR",
 		Default:     int64(60),
 		Category:    "mail",
-		Description: "同一收件域每小时最大发送量，防止部署被当作垃圾邮件中继。内存计数，多副本各自统计。范围 1-10000。",
+		Description: "同一收件域每小时最大发送量，防止部署被当作垃圾邮件中继。内存计数，多副本各自统计；每副本最多跟踪 4096 个不同收件域，超出后新域直接返回 rate_limited。范围 1-10000。",
 	},
 	"auth.default_tenant_mode": {
 		Type:     "string",

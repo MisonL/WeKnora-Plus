@@ -231,10 +231,13 @@ func (s *Sender) Send(ctx context.Context, cfg Config, msg Message) error {
 		}
 	}
 
-	if err := client.Mail(cfg.From); err != nil {
+	// Envelope addresses are bare addr-specs: display-name forms are legal
+	// in headers but net/smtp would emit RCPT TO:<"Ops" <ops@corp>> and
+	// every server answers 501. The To header keeps the original form.
+	if err := client.Mail(rawAddress(cfg.From)); err != nil {
 		return sendErr(CategoryProtocol, err)
 	}
-	if err := client.Rcpt(msg.To); err != nil {
+	if err := client.Rcpt(rawAddress(msg.To)); err != nil {
 		return sendErr(CategoryProtocol, err)
 	}
 	writer, err := client.Data()
@@ -267,6 +270,17 @@ func (a plainAuth) Start(*smtp.ServerInfo) (string, []byte, error) {
 
 func (a plainAuth) Next([]byte, bool) ([]byte, error) {
 	return nil, errors.New("unexpected continuation from server")
+}
+
+// rawAddress strips a display name so the address can be used in an SMTP
+// envelope. Inputs that fail to parse are returned unchanged; they were
+// already validated by the caller and will fail loudly at the protocol
+// level.
+func rawAddress(addr string) string {
+	if parsed, err := mail.ParseAddress(addr); err == nil {
+		return parsed.Address
+	}
+	return addr
 }
 
 // buildMessage renders the RFC 5322 envelope body. net/smtp's Data writer
