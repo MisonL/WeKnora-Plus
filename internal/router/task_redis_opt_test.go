@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 // RedisClientOpt builds a client with ContextTimeoutEnabled unset.
 func TestAsynqRedisClientHonoursContextDeadlines(t *testing.T) {
 	t.Setenv("REDIS_ADDR", "127.0.0.1:6379")
+	t.Setenv("REDIS_USE_TLS", "false")
 	opt := getAsynqRedisClientOpt()
 	client, ok := opt.MakeRedisClient().(*redis.Client)
 	if !ok {
@@ -31,7 +33,9 @@ func TestAsynqRedisClientHonoursContextDeadlines(t *testing.T) {
 // With TLS enabled, go-redis's stock dialer hands the handshake to
 // tls.DialWithDialer, which ignores the caller's context and can outlive
 // the enqueue deadline by the full dial timeout. The handshake must obey
-// the caller's context instead.
+// the caller's context instead — while still inferring ServerName from
+// the address, or default certificate verification would fail before a
+// byte hits the wire.
 func TestAsynqRedisTLSDialHonoursContext(t *testing.T) {
 	// A listener that accepts and then stays silent: the TCP dial succeeds
 	// instantly and only the TLS handshake can run into the deadline.
@@ -40,16 +44,21 @@ func TestAsynqRedisTLSDialHonoursContext(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	defer func() { _ = ln.Close() }()
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
 	go func() {
 		conn, acceptErr := ln.Accept()
-		if acceptErr == nil {
-			defer func() { _ = conn.Close() }()
-			select {} // hold the socket open without ever answering
+		if acceptErr != nil {
+			return
 		}
+		defer func() { _ = conn.Close() }()
+		<-done // hold the socket open without ever answering TLS
 	}()
 
+	// Certificate verification stays ON (no skip-verify): the handshake
+	// must reach the wire, which requires ServerName inference.
 	t.Setenv("REDIS_USE_TLS", "true")
-	t.Setenv("REDIS_TLS_INSECURE_SKIP_VERIFY", "true")
+	t.Setenv("REDIS_TLS_INSECURE_SKIP_VERIFY", "false")
 	t.Setenv("REDIS_ADDR", "127.0.0.1:6379")
 	opt := getAsynqRedisClientOpt()
 	client, ok := opt.MakeRedisClient().(*redis.Client)
@@ -66,7 +75,12 @@ func TestAsynqRedisTLSDialHonoursContext(t *testing.T) {
 	if err == nil {
 		t.Fatal("a silent TLS peer must not dial successfully")
 	}
-	if elapsed > 500*time.Millisecond {
-		t.Fatalf("the TLS handshake must honour the caller deadline; took %v", elapsed)
+	if strings.Contains(err.Error(), "either ServerName or InsecureSkipVerify") {
+		t.Fatalf("ServerName must be inferred from the address: %v", err)
+	}
+	// A rejected config fails instantly; a real handshake waits for the
+	// deadline (~40ms), so the lower bound proves the handshake happened.
+	if elapsed < 30*time.Millisecond || elapsed > 500*time.Millisecond {
+		t.Fatalf("the TLS handshake must wait for and honour the caller deadline; took %v", elapsed)
 	}
 }

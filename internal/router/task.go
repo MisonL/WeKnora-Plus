@@ -104,23 +104,21 @@ func (o contextAwareRedisOpt) MakeRedisClient() interface{} {
 		// context and can outlive an enqueue deadline by the whole dial
 		// timeout. Mirror the default dialer, but run socket dial and
 		// handshake under the caller's context.
-		tlsConfig := o.TLSConfig
 		dialTimeout := o.DialTimeout
 		if dialTimeout == 0 {
 			dialTimeout = 5 * time.Second // go-redis default
 		}
-		netDialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 5 * time.Minute}
+		// tls.Dialer runs the handshake under the caller's context, lets
+		// net.Dialer.Timeout bound connect+handshake as a whole, and
+		// infers ServerName from the address — a hand-built tls.Client
+		// skips that inference and breaks default certificate
+		// verification.
+		tlsDialer := &tls.Dialer{
+			NetDialer: &net.Dialer{Timeout: dialTimeout, KeepAlive: 5 * time.Minute},
+			Config:    o.TLSConfig,
+		}
 		opts.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := netDialer.DialContext(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			tlsConn := tls.Client(conn, tlsConfig)
-			if err := tlsConn.HandshakeContext(ctx); err != nil {
-				_ = conn.Close()
-				return nil, err
-			}
-			return tlsConn, nil
+			return tlsDialer.DialContext(ctx, network, addr)
 		}
 	} else {
 		opts.TLSConfig = o.TLSConfig

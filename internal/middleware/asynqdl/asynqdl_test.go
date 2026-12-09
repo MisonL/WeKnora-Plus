@@ -21,12 +21,24 @@ import (
 // the subset of TaskDeadLetterRepository the middleware uses; the
 // Lister methods are unused in the middleware path.
 type fakeRepo struct {
-	mu   sync.Mutex
-	rows []*types.TaskDeadLetter
-	fail error
+	mu    sync.Mutex
+	rows  []*types.TaskDeadLetter
+	fail  error
+	calls int
 }
 
 func (f *fakeRepo) Insert(ctx context.Context, dl *types.TaskDeadLetter) error {
+	f.noteCall()
+	return f.storeRow(dl)
+}
+
+func (f *fakeRepo) noteCall() {
+	f.mu.Lock()
+	f.calls++
+	f.mu.Unlock()
+}
+
+func (f *fakeRepo) storeRow(dl *types.TaskDeadLetter) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fail != nil {
@@ -35,6 +47,12 @@ func (f *fakeRepo) Insert(ctx context.Context, dl *types.TaskDeadLetter) error {
 	cp := *dl // defensive copy: callers may reuse the struct
 	f.rows = append(f.rows, &cp)
 	return nil
+}
+
+func (f *fakeRepo) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
 }
 
 func (f *fakeRepo) ListByScope(context.Context, string, string, string, int) ([]*types.TaskDeadLetter, string, error) {
@@ -82,6 +100,21 @@ func runMiddlewareWithRepo(
 	return wrapped.ProcessTask(context.Background(), t)
 }
 
+// waitRows waits briefly for the detached dead-letter writes to land.
+func waitRows(t *testing.T, repo interface{ rowCount() int }, want int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if repo.rowCount() == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %d dead-letter rows, got %d", want, repo.rowCount())
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 func TestMiddleware_NilHandlerErr_NoInsert(t *testing.T) {
 	repo := &fakeRepo{}
 	if err := runMiddleware(repo, "any:task", []byte(`{"tenant_id":1}`), nil); err != nil {
@@ -104,9 +137,7 @@ func TestMiddleware_FailureWithoutAsynqCtx_RecordsRow(t *testing.T) {
 	if !errors.Is(gotErr, wantErr) {
 		t.Fatalf("expected the original task error to propagate, got %v", gotErr)
 	}
-	if got := repo.rowCount(); got != 1 {
-		t.Fatalf("expected exactly one insert, got %d", got)
-	}
+	waitRows(t, repo, 1)
 	row := repo.captureRow(0)
 	if row.TaskType != "wiki:ingest" {
 		t.Errorf("task_type: got %q", row.TaskType)
@@ -138,9 +169,7 @@ func TestMiddleware_UnknownPayload_StillRecords(t *testing.T) {
 	// Payload that doesn't carry any of the well-known identifier keys.
 	payload := []byte(`{"some_unrelated":"value"}`)
 	_ = runMiddleware(repo, "future:weird", payload, errors.New("nope"))
-	if got := repo.rowCount(); got != 1 {
-		t.Fatalf("expected one insert for unknown payload, got %d", got)
-	}
+	waitRows(t, repo, 1)
 	row := repo.captureRow(0)
 	if row.Scope != types.TaskScopeUnknown {
 		t.Errorf("expected scope=unknown for unparseable payload, got %q", row.Scope)
@@ -156,6 +185,7 @@ func TestMiddleware_UnknownPayload_StillRecords(t *testing.T) {
 func TestMiddleware_NilPayload_DefaultsToEmptyObject(t *testing.T) {
 	repo := &fakeRepo{}
 	_ = runMiddleware(repo, "any:task", nil, errors.New("err"))
+	waitRows(t, repo, 1)
 	row := repo.captureRow(0)
 	if row == nil {
 		t.Fatal("expected a row")
@@ -172,6 +202,7 @@ func TestMiddleware_LongErrorTruncated(t *testing.T) {
 		long[i] = 'x'
 	}
 	_ = runMiddleware(repo, "any", []byte("{}"), errors.New(string(long)))
+	waitRows(t, repo, 1)
 	row := repo.captureRow(0)
 	if got := len(row.LastError); got > 8192 {
 		t.Errorf("expected last_error truncated to <=8192 bytes, got %d", got)
@@ -188,6 +219,7 @@ func TestMiddleware_LongMultiByteErrorStaysValidUTF8(t *testing.T) {
 	// (8192 minus the suffix) into the middle of one.
 	long := "E" + strings.Repeat("解析失败", 1000)
 	_ = runMiddleware(repo, "any", []byte("{}"), errors.New(long))
+	waitRows(t, repo, 1)
 	row := repo.captureRow(0)
 	if got := len(row.LastError); got > 8192 {
 		t.Errorf("expected last_error truncated to <=8192 bytes, got %d", got)
@@ -313,8 +345,11 @@ func TestMiddleware_NonFinalPlainFailure_NoInsert(t *testing.T) {
 	if gotErr == nil {
 		t.Fatal("a retryable failure must propagate so asynq backs off and retries")
 	}
-	if got := repo.rowCount(); got != 0 {
-		t.Fatalf("a retryable failure must not write a dead-letter row, got %d", got)
+	// The insert path is detached; give a wrong implementation time to
+	// spawn its writer before declaring victory.
+	time.Sleep(30 * time.Millisecond)
+	if got := repo.callCount(); got != 0 {
+		t.Fatalf("a retryable failure must not even attempt a dead-letter write, got %d calls", got)
 	}
 }
 
@@ -333,9 +368,7 @@ func TestMiddleware_NonFinalSkipRetry_RecordsRow(t *testing.T) {
 	if !errors.Is(gotErr, asynq.SkipRetry) {
 		t.Fatalf("SkipRetry must propagate to asynq, got %v", gotErr)
 	}
-	if got := repo.rowCount(); got != 1 {
-		t.Fatalf("SkipRetry is archived immediately; expected one dead letter, got %d", got)
-	}
+	waitRows(t, repo, 1)
 	row := repo.captureRow(0)
 	if row.TaskType != types.TypeMailSend {
 		t.Errorf("task_type: got %q", row.TaskType)
@@ -366,20 +399,23 @@ func stubInsertTimeout(t *testing.T, d time.Duration) {
 type slowInsertRepo struct {
 	fakeRepo
 	settle time.Duration
-	calls  int
 }
 
 func (f *slowInsertRepo) Insert(ctx context.Context, dl *types.TaskDeadLetter) error {
-	f.calls++
+	f.noteCall()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-time.After(f.settle):
 	}
-	return f.fakeRepo.Insert(ctx, dl)
+	return f.storeRow(dl)
 }
 
-func TestMiddleware_SlowDeadLetterInsertIsBounded(t *testing.T) {
+// The write must never sit between the handler's return and asynq's
+// archive/retry decision: the task deadline and the broker lease expire on
+// independent timers, and a synchronous insert outliving either turns the
+// permanent SkipRetry into an ordinary retry.
+func TestMiddleware_DeadLetterInsertIsDetachedFromReturn(t *testing.T) {
 	repo := &slowInsertRepo{settle: 500 * time.Millisecond}
 	stubRetryCounters(t, 1, 5)
 	stubInsertTimeout(t, 50*time.Millisecond)
@@ -389,15 +425,22 @@ func TestMiddleware_SlowDeadLetterInsertIsBounded(t *testing.T) {
 	gotErr := runMiddlewareWithRepo(repo, types.TypeMailSend, []byte(`{"template":"test"}`), skipErr)
 	elapsed := time.Since(start)
 
-	// The permanent error must reach asynq promptly even when the
-	// dead-letter write stalls: blowing the task deadline would turn the
-	// archive into an ordinary retry.
 	if !errors.Is(gotErr, asynq.SkipRetry) {
 		t.Fatalf("the original error must still reach asynq, got %v", gotErr)
 	}
-	if elapsed > 250*time.Millisecond {
-		t.Fatalf("dead-letter insert must be bounded; middleware took %v", elapsed)
+	if elapsed > 50*time.Millisecond {
+		t.Fatalf("the middleware must not wait for the dead-letter write; took %v", elapsed)
 	}
+	// The detached writer still attempts the insert and drops it when its
+	// own 50ms budget runs out.
+	deadline := time.Now().Add(2 * time.Second)
+	for repo.callCount() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the detached writer never attempted the insert")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
 	if got := repo.rowCount(); got != 0 {
 		t.Fatalf("a timed-out insert must record nothing, got %d rows", got)
 	}
@@ -416,42 +459,10 @@ func runMiddlewareWithCtx(
 	return wrapped.ProcessTask(ctx, t)
 }
 
-// The insert must finish clearly BEFORE the task deadline: asynq's
-// processor races the handler's return value against a lease-expiry timer,
-// and a write that finishes after the deadline turns the permanent
-// SkipRetry into an ordinary retry. The middleware therefore keeps a
-// margin of the remaining budget untouched.
-func TestMiddleware_InsertLeavesMarginBeforeTaskDeadline(t *testing.T) {
-	repo := &slowInsertRepo{settle: 500 * time.Millisecond}
-	stubRetryCounters(t, 1, 5)
-	// Remaining budget 400ms minus the 300ms margin leaves ~100ms for the
-	// write; the settling repo would need 500ms.
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-	defer cancel()
-
-	start := time.Now()
-	gotErr := runMiddlewareWithCtx(
-		ctx, repo, types.TypeMailSend, []byte(`{"template":"test"}`),
-		fmt.Errorf("%w: bad payload", asynq.SkipRetry),
-	)
-	elapsed := time.Since(start)
-
-	if !errors.Is(gotErr, asynq.SkipRetry) {
-		t.Fatalf("the original error must still reach asynq, got %v", gotErr)
-	}
-	if elapsed > 300*time.Millisecond {
-		t.Fatalf("the insert must leave a margin before the task deadline; took %v", elapsed)
-	}
-	if got := repo.rowCount(); got != 0 {
-		t.Fatalf("an aborted insert must record nothing, got %d rows", got)
-	}
-}
-
-// When the remaining budget is already inside the margin, no insert is
-// attempted at all: the permanent error must reach asynq before its
-// lease-expiry timer fires, and the row is best-effort anyway.
-func TestMiddleware_InsertSkippedInsideDeadlineMargin(t *testing.T) {
-	repo := &slowInsertRepo{settle: 500 * time.Millisecond}
+// Expiry of the task context during the write must not abort it: the row
+// still lands after the deadline that triggered the failure has passed.
+func TestMiddleware_DeadLetterInsertSurvivesTaskDeadline(t *testing.T) {
+	repo := &slowInsertRepo{settle: 100 * time.Millisecond}
 	stubRetryCounters(t, 1, 5)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer cancel()
@@ -467,9 +478,30 @@ func TestMiddleware_InsertSkippedInsideDeadlineMargin(t *testing.T) {
 		t.Fatalf("the original error must still reach asynq, got %v", gotErr)
 	}
 	if elapsed > 30*time.Millisecond {
-		t.Fatalf("no write should be attempted inside the margin; took %v", elapsed)
+		t.Fatalf("the return must not wait for the write or the deadline; took %v", elapsed)
 	}
-	if repo.calls != 0 || repo.rowCount() != 0 {
-		t.Fatalf("insert must be skipped inside the margin: calls=%d rows=%d", repo.calls, repo.rowCount())
+	waitRows(t, repo, 1)
+}
+
+// A plain error on the FINAL attempt is the dead-letter main path; the
+// retried == maxRetry boundary itself must be exercised, or an off-by-one
+// in isFinalAttempt would go unnoticed.
+func TestMiddleware_FinalAttemptPlainErrorRecords(t *testing.T) {
+	repo := &fakeRepo{}
+	stubRetryCounters(t, 5, 5)
+	gotErr := runMiddleware(repo, "wiki:ingest", []byte(`{"tenant_id":1}`), errors.New("boom"))
+	if gotErr == nil {
+		t.Fatal("error must propagate")
 	}
+	waitRows(t, repo, 1)
+}
+
+// SkipRetry records on a non-final attempt for every task type, not just
+// mail: asynq archives any task whose error wraps SkipRetry.
+func TestMiddleware_NonFinalSkipRetryNonMailType(t *testing.T) {
+	repo := &fakeRepo{}
+	stubRetryCounters(t, 1, 5)
+	skipErr := fmt.Errorf("%w: permanent", asynq.SkipRetry)
+	_ = runMiddleware(repo, "wiki:ingest", []byte(`{"tenant_id":1}`), skipErr)
+	waitRows(t, repo, 1)
 }

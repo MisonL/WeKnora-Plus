@@ -379,3 +379,39 @@ func TestCreateInvitationDoesNotBlockOnMail(t *testing.T) {
 		t.Fatalf("async hydration lost the tenant name: %+v", msgs[0].Vars)
 	}
 }
+
+// panicInviteTenantSvc explodes inside the detached notification goroutine.
+type panicInviteTenantSvc struct {
+	interfaces.TenantService
+}
+
+func (panicInviteTenantSvc) GetTenantByID(context.Context, uint64) (*types.Tenant, error) {
+	panic("tenant lookup exploded")
+}
+
+// Without the goroutine-local recover, this panic aborts the whole process
+// (the HTTP Recovery middleware cannot see a detached goroutine). The
+// request itself must still complete with 201; the notification silently
+// degrades to "not sent".
+func TestInvitationEmailPanicInGoroutineDoesNotCrash(t *testing.T) {
+	t.Setenv("FRONTEND_BASE_URL", "https://nora.example.com")
+	mail := &inviteMailSvc{}
+	h, _ := newInviteEmailHandler(mail)
+	h.tenantService = panicInviteTenantSvc{}
+	router := newInviteEmailRouter(h)
+
+	body := []byte(`{"email":"invitee@example.com","role":"viewer"}`)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/tenants/42/invitations", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status: %d body=%s", rec.Code, rec.Body.String())
+	}
+	// Let the panicking goroutine recover before the test ends.
+	time.Sleep(100 * time.Millisecond)
+	if got := mail.messages(); len(got) != 0 {
+		t.Fatalf("a panicking notification must not enqueue: %+v", got)
+	}
+}

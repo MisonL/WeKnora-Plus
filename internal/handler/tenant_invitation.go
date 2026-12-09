@@ -441,6 +441,14 @@ func (h *TenantInvitationHandler) enqueueInvitationEmail(
 		context.WithoutCancel(ctx), invitationEmailTimeout)
 	go func() {
 		defer cancel()
+		// Recovery middleware never sees this goroutine; an unrecovered
+		// panic here would kill the whole process.
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Warnf(notifyCtx,
+					"invitation %d: notification goroutine panicked: %v", inv.ID, r)
+			}
+		}()
 		tenantName := ""
 		if h.tenantService != nil {
 			tenant, tenantErr := h.tenantService.GetTenantByID(notifyCtx, inv.TenantID)

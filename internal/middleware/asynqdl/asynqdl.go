@@ -138,21 +138,18 @@ var (
 	getRetryCount = asynq.GetRetryCount
 	getMaxRetry   = asynq.GetMaxRetry
 	// deadLetterInsertTimeout bounds the INSERT so a stalled database
-	// cannot hold the middleware past the task's own deadline — that
-	// would make asynq see ctx.Err() first and retry a permanent error.
-	// The row is best-effort and is dropped on timeout.
+	// cannot hold the writer goroutine forever. The row is best-effort
+	// and is dropped on timeout.
 	deadLetterInsertTimeout = 3 * time.Second
 )
 
-// deadLetterDeadlineMargin is kept free before the task deadline: asynq's
-// processor races the handler's return value against its lease-expiry
-// timer, and a write finishing at the deadline loses that race, turning a
-// permanent SkipRetry error into an ordinary retry.
-const deadLetterDeadlineMargin = 300 * time.Millisecond
-
-// insertDeadLetter records the row within a budget that also leaves the
-// deadline margin untouched; when the remaining budget is already inside
-// the margin the row is skipped (best-effort by design).
+// insertDeadLetter records the row in a detached, bounded goroutine. The
+// write must never sit between the handler's return and asynq's archive/
+// retry decision: the task deadline and the broker lease expire on
+// independent timers, and a synchronous INSERT outliving either of them
+// turns a permanent SkipRetry error into an ordinary retry. The write is
+// detached from the task ctx (WithoutCancel) so it still lands when the
+// deadline that triggered the failure expires mid-write.
 func insertDeadLetter(
 	ctx context.Context,
 	repo interfaces.TaskDeadLetterRepository,
@@ -160,23 +157,15 @@ func insertDeadLetter(
 	dl *types.TaskDeadLetter,
 	taskErr error,
 ) {
-	budget := deadLetterInsertTimeout
-	if deadline, ok := ctx.Deadline(); ok {
-		budget = min(budget, time.Until(deadline)-deadLetterDeadlineMargin)
-	}
-	if budget <= 0 {
-		logger.Warnf(ctx,
-			"asynq dead-letter: %s task finished inside the deadline margin; skipping record (original task error: %v)",
-			taskType, taskErr)
-		return
-	}
-	insertCtx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	if insertErr := repo.Insert(insertCtx, dl); insertErr != nil {
-		logger.Warnf(ctx,
-			"asynq dead-letter: failed to record %s task: %v (original task error: %v)",
-			taskType, insertErr, taskErr)
-	}
+	insertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deadLetterInsertTimeout)
+	go func() {
+		defer cancel()
+		if insertErr := repo.Insert(insertCtx, dl); insertErr != nil {
+			logger.Warnf(insertCtx,
+				"asynq dead-letter: failed to record %s task: %v (original task error: %v)",
+				taskType, insertErr, taskErr)
+		}
+	}()
 }
 
 // buildDeadLetter constructs a TaskDeadLetter from the task and the
