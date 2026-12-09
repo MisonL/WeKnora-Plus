@@ -93,6 +93,14 @@ func validateAddress(label, value string) error {
 	return nil
 }
 
+// ValidateRecipient reports whether addr is a single RFC 5322 address that
+// is safe to put in an envelope. Callers validate before enqueueing or
+// rate-limiting so an invalid address is a permanent payload error rather
+// than a retried delivery.
+func ValidateRecipient(addr string) error {
+	return validateAddress("recipient address", addr)
+}
+
 // Message is one rendered outbound email. Body is plain text; the mailer
 // never emits HTML, so downstream email clients cannot be fed markup from
 // user-controlled template variables.
@@ -167,25 +175,31 @@ func (s *Sender) Send(ctx context.Context, cfg Config, msg Message) error {
 
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	dialer := &net.Dialer{Timeout: cfg.Timeout}
+	// One total budget for the whole send, counted from before the dial so
+	// dial + TLS handshake + the SMTP conversation cannot each consume a
+	// full timeout back to back.
+	deadline := time.Now().Add(cfg.Timeout)
 
-	var conn net.Conn
-	var err error
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		// Dial failures are connectivity problems in every security mode;
+		// only the TLS handshake below classifies as "tls".
+		return sendErr(CategoryConnect, err)
+	}
 	if cfg.Security == SecuritySSL {
-		conn, err = tls.DialWithDialer(dialer, "tcp", addr, s.tlsConfig(cfg))
-		if err != nil {
+		_ = conn.SetDeadline(deadline)
+		tconn := tls.Client(conn, s.tlsConfig(cfg))
+		if err := tconn.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
 			return sendErr(CategoryTLS, err)
 		}
-	} else {
-		conn, err = dialer.DialContext(ctx, "tcp", addr)
-		if err != nil {
-			return sendErr(CategoryConnect, err)
-		}
+		conn = tconn
 	}
 	defer func() { _ = conn.Close() }()
 
-	// One deadline for the whole conversation: greetings, TLS upgrade,
-	// auth, envelope and DATA all share the operator-set budget.
-	_ = conn.SetDeadline(time.Now().Add(cfg.Timeout))
+	// The same deadline keeps covering greetings, STARTTLS upgrade, auth,
+	// envelope and DATA (it survives the TLS wrapper).
+	_ = conn.SetDeadline(deadline)
 
 	client, err := smtp.NewClient(conn, cfg.Host)
 	if err != nil {

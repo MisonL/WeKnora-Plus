@@ -185,3 +185,116 @@ func TestEnvBackedSecretRowsAreMarkedSecret(t *testing.T) {
 	require.NotNil(t, row)
 	assert.True(t, row.IsSecret)
 }
+
+// persistedSettingRepo stores rows by key and supports List/Delete, so
+// List, Get, Update-on-existing and Reset can all be exercised against a
+// table that started with an out-of-band row.
+type persistedSettingRepo struct {
+	interfaces.SystemSettingRepository
+	rows map[string]*types.SystemSetting
+}
+
+func newPersistedSettingRepo() *persistedSettingRepo {
+	return &persistedSettingRepo{rows: make(map[string]*types.SystemSetting)}
+}
+
+func (r *persistedSettingRepo) Get(_ context.Context, key string) (*types.SystemSetting, error) {
+	return r.rows[key], nil
+}
+
+func (r *persistedSettingRepo) Upsert(_ context.Context, row *types.SystemSetting) error {
+	r.rows[row.Key] = row
+	return nil
+}
+
+func (r *persistedSettingRepo) Delete(_ context.Context, key string) (bool, error) {
+	_, ok := r.rows[key]
+	delete(r.rows, key)
+	return ok, nil
+}
+
+func (r *persistedSettingRepo) List(context.Context) ([]*types.SystemSetting, error) {
+	out := make([]*types.SystemSetting, 0, len(r.rows))
+	for _, row := range r.rows {
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+// A row that predates the registry's secret flag (hand-inserted, or
+// written before the registry declared mail.smtp.password secret) must be
+// corrected on every read path and on the next Update — otherwise the API
+// lists the value and the post-Update response returns new ciphertext.
+func TestPersistedRowSecretFlagMergedOnRead(t *testing.T) {
+	repo := newPersistedSettingRepo()
+	repo.rows["mail.smtp.password"] = &types.SystemSetting{
+		Key:       "mail.smtp.password",
+		Value:     types.JSON(`"legacy-plain"`),
+		ValueType: "string",
+		Category:  "mail",
+		IsSecret:  false,
+	}
+	svc := &systemSettingService{repo: repo, cache: make(map[string]*types.SystemSetting)}
+
+	rows, err := svc.List(context.Background())
+	require.NoError(t, err)
+	var listed *types.SystemSetting
+	for _, row := range rows {
+		if row.Key == "mail.smtp.password" {
+			listed = row
+		}
+	}
+	require.NotNil(t, listed)
+	assert.True(t, listed.IsSecret, "List must merge the registry secret flag onto persisted rows")
+
+	got, err := svc.Get(context.Background(), "mail.smtp.password")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.True(t, got.IsSecret, "Get must merge the registry secret flag onto persisted rows")
+}
+
+func TestPersistedRowSecretFlagMergedOnUpdate(t *testing.T) {
+	t.Setenv("SYSTEM_AES_KEY", testAESKeyHex)
+	repo := newPersistedSettingRepo()
+	repo.rows["mail.smtp.password"] = &types.SystemSetting{
+		Key:       "mail.smtp.password",
+		Value:     types.JSON(`"legacy-plain"`),
+		ValueType: "string",
+		Category:  "mail",
+		IsSecret:  false,
+	}
+	svc := &systemSettingService{repo: repo, cache: make(map[string]*types.SystemSetting)}
+
+	// Straight to Update, no read path first: a hand-inserted row must not
+	// stay is_secret=false merely because the pre-image lacked the flag.
+	updated, err := svc.Update(context.Background(), "mail.smtp.password", "new-pass")
+	require.NoError(t, err)
+	assert.True(t, updated.IsSecret,
+		"the Update response must be redacted, or it hands back the new ciphertext")
+	stored := repo.rows["mail.smtp.password"]
+	require.NotNil(t, stored)
+	assert.True(t, stored.IsSecret, "Update must persist the registry secret flag")
+	var storedValue string
+	require.NoError(t, json.Unmarshal(stored.Value, &storedValue))
+	assert.True(t, strings.HasPrefix(storedValue, utils.EncPrefix))
+}
+
+// Resetting a secret override deletes the row; the audit pre-image must
+// be masked, or the ciphertext lands in audit_logs.
+func TestResetSecretSettingMasksAuditPreImage(t *testing.T) {
+	t.Setenv("SYSTEM_AES_KEY", testAESKeyHex)
+	audit := &capturingAuditService{}
+	repo := newPersistedSettingRepo()
+	svc := &systemSettingService{repo: repo, cache: make(map[string]*types.SystemSetting), audit: audit}
+
+	_, err := svc.Update(context.Background(), "mail.smtp.password", "s3cret-pass")
+	require.NoError(t, err)
+	audit.entries = nil
+
+	require.NoError(t, svc.Reset(context.Background(), "mail.smtp.password"))
+	require.Len(t, audit.entries, 1)
+	details := string(audit.entries[0].Details)
+	assert.Contains(t, details, `"***"`)
+	assert.NotContains(t, details, utils.EncPrefix, "the audit trail must not carry ciphertext")
+	assert.NotContains(t, details, "s3cret-pass")
+}

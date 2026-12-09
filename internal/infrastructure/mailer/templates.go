@@ -112,8 +112,21 @@ It expires in {{.ExpiresMinutes}} minutes. Never share this code. If you did not
 // defaultBrand is substituted for {{.Brand}} when the caller does not set it.
 const defaultBrand = "WeKnora-Plus"
 
+// templateRequiredVars lists the variables a template cannot render
+// meaningfully without. A message that reaches delivery missing one of
+// these is a bad payload, not a transient failure: an invitation with an
+// empty link or a code mail with an empty code must fail the render so the
+// queue can stop retrying instead of emailing garbage.
+var templateRequiredVars = map[string][]string{
+	TemplateInvitation:       {"TenantName", "InviterName", "InviteURL", "ExpiresAt"},
+	TemplatePasswordReset:    {"ResetURL", "ExpiresMinutes"},
+	TemplateVerificationCode: {"Code", "ExpiresMinutes"},
+	TemplateNotice:           {"Title", "Body"},
+}
+
 // Render resolves a template + locale into a subject and plain-text body.
-// Unknown template names fail; unknown locales fall back to en.
+// Unknown template names fail; unknown locales fall back to en. Missing
+// required variables fail as well.
 func Render(name, locale string, vars map[string]string) (subject, body string, err error) {
 	byLocale, ok := templates[name]
 	if !ok {
@@ -130,6 +143,11 @@ func Render(name, locale string, vars map[string]string) (subject, body string, 
 	}
 	if _, ok := data["Brand"]; !ok {
 		data["Brand"] = defaultBrand
+	}
+	for _, reqVar := range templateRequiredVars[name] {
+		if strings.TrimSpace(data[reqVar]) == "" {
+			return "", "", fmt.Errorf("mail template %q requires variable %q", name, reqVar)
+		}
 	}
 
 	render := func(field, text string) (string, error) {

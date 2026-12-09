@@ -285,7 +285,7 @@ import {
 import UserManagement from './UserManagement.vue'
 import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities'
 import { PASSWORD_SPECIAL_CHARS } from '@/utils/passwordPolicy'
-import { isSettingValueDirty, resolveCurrentSetting } from './systemSettingsEdit'
+import { isSettingEditDirty, resolveCurrentSetting } from './systemSettingsEdit'
 import { STORAGE_QUOTA_KEYS, resolveStorageQuota, formatStorageQuota } from './storageQuota'
 
 const deploymentCapabilities = useDeploymentCapabilitiesStore()
@@ -713,7 +713,7 @@ async function snapSsrfWhitelistToSaved(item: SystemSettingItem) {
 }
 
 function isDirty(item: SystemSettingItem): boolean {
-  return isSettingValueDirty(editValues[item.key], item.value)
+  return isSettingEditDirty(editValues[item.key], item.value, item.is_secret)
 }
 
 function formatDate(isoString: string): string {
@@ -1007,9 +1007,14 @@ async function persistSetting(item: SystemSettingItem) {
     if (idx >= 0) {
       settings.value[idx] = updated
     }
-    editValues[item.key] = Array.isArray(updated.value)
-      ? [...(updated.value as unknown[])]
-      : updated.value
+    // Secret rows come back redacted (value null); seed the password input
+    // with '' again, mirroring loadSettings, so "blank keeps the stored
+    // value" stays true without a reload.
+    editValues[item.key] = updated.is_secret
+      ? ''
+      : Array.isArray(updated.value)
+        ? [...(updated.value as unknown[])]
+        : updated.value
     markSettingSaved(updated)
     MessagePlugin.success(t('system.globalSettings.messages.saveSuccess'))
     await refreshSandboxDockerCapability(item.key)

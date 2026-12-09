@@ -750,7 +750,7 @@ func (s *systemSettingService) GetInt(ctx context.Context, key string, envName s
 				return v
 			}
 		}
-		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as int, falling back", key, string(raw))
+		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as int, falling back", key, rawForLog(key, raw))
 	}
 	if envName != "" {
 		if v := os.Getenv(envName); v != "" {
@@ -762,6 +762,16 @@ func (s *systemSettingService) GetInt(ctx context.Context, key string, envName s
 	return def
 }
 
+// rawForLog redacts a raw setting value whose key the registry declares
+// secret. Parse-failure warnings must not echo credentials (plaintext or
+// ciphertext) into the log sink when a row is malformed.
+func rawForLog(key string, raw types.JSON) string {
+	if spec, ok := registry[key]; ok && spec.Secret {
+		return "<redacted>"
+	}
+	return string(raw)
+}
+
 // GetString resolves a string setting. Same priority + degradation as GetInt.
 func (s *systemSettingService) GetString(ctx context.Context, key string, envName string, def string) string {
 	if raw, ok := s.resolveRaw(ctx, key); ok {
@@ -769,7 +779,7 @@ func (s *systemSettingService) GetString(ctx context.Context, key string, envNam
 		if err := json.Unmarshal(raw, &v); err == nil {
 			return v
 		}
-		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as string, falling back", key, string(raw))
+		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as string, falling back", key, rawForLog(key, raw))
 	}
 	if envName != "" {
 		if v := os.Getenv(envName); v != "" {
@@ -787,7 +797,7 @@ func (s *systemSettingService) GetBool(ctx context.Context, key string, envName 
 		if err := json.Unmarshal(raw, &v); err == nil {
 			return v
 		}
-		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as bool, falling back", key, string(raw))
+		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as bool, falling back", key, rawForLog(key, raw))
 	}
 	if envName != "" {
 		if v := os.Getenv(envName); v != "" {
@@ -819,7 +829,7 @@ func (s *systemSettingService) GetStringList(ctx context.Context, key string, en
 			}
 			return v
 		}
-		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as string_list, falling back", key, string(raw))
+		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as string_list, falling back", key, rawForLog(key, raw))
 	}
 	if envName != "" {
 		if raw := os.Getenv(envName); raw != "" {
@@ -1154,7 +1164,11 @@ func (s *systemSettingService) Update(ctx context.Context, key string, rawValue 
 		oldValue = prev.Value
 		category = prev.Category
 		description = prev.Description
-		isSecret = prev.IsSecret
+		// Merge rather than inherit: a row written before the registry
+		// declared the key secret (hand-inserted or pre-registry) must pick
+		// the flag up on its next Update, or the post-Update response would
+		// hand back the new ciphertext.
+		isSecret = prev.IsSecret || spec.Secret
 		requiresRestart = prev.RequiresRestart
 	} else {
 		// First-write path: derive category/description from registry

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"net/smtp"
 	"strings"
 	"testing"
 	"time"
@@ -119,6 +120,13 @@ func serveFake(conn net.Conn, opts fakeOptions, out chan<- string) {
 		case strings.HasPrefix(upper, "MAIL FROM:"), strings.HasPrefix(upper, "RCPT TO:"):
 			if !authedOnce && opts.failAuth {
 				write("530 5.7.0 authentication required")
+				continue
+			}
+			// A server that advertised STARTTLS refuses the envelope in
+			// cleartext, so the success test fails if the client skips the
+			// upgrade.
+			if opts.offerTLS && !upgraded {
+				write("530 5.7.0 must issue a STARTTLS command first")
 				continue
 			}
 			write("250 OK")
@@ -290,6 +298,13 @@ func TestSendConnectFailureIsClassified(t *testing.T) {
 	cfg.Timeout = 2 * time.Second
 	err = sender.Send(context.Background(), cfg, Message{To: "u@example.com", Subject: "s", Body: "b"})
 	requireCategory(t, err, CategoryConnect)
+
+	// The ssl mode dials before it wraps TLS, so an unreachable host is a
+	// connect failure, not a certificate problem.
+	cfg = baseConfig(port, SecuritySSL)
+	cfg.Timeout = 2 * time.Second
+	err = sender.Send(context.Background(), cfg, Message{To: "u@example.com", Subject: "s", Body: "b"})
+	requireCategory(t, err, CategoryConnect)
 }
 
 func TestSendTimeoutIsClassified(t *testing.T) {
@@ -311,6 +326,27 @@ func TestSendAuthFailureIsClassified(t *testing.T) {
 
 	err := sender.Send(context.Background(), cfg, Message{To: "u@example.com", Subject: "s", Body: "b"})
 	requireCategory(t, err, CategoryAuth)
+}
+
+// TestPlainAuthPayload pins the custom PLAIN exchange used for the
+// plaintext mode. smtp.PlainAuth also allows cleartext to loopback, so the
+// end-to-end auth test cannot distinguish the two; this test fails if the
+// custom implementation is swapped for smtp.PlainAuth or broken.
+func TestPlainAuthPayload(t *testing.T) {
+	auth := plainAuth{username: "bot", password: "pw"}
+	mech, payload, err := auth.Start(&smtp.ServerInfo{Name: "relay.internal", TLS: false})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if mech != "PLAIN" {
+		t.Fatalf("mechanism: %q", mech)
+	}
+	if string(payload) != "\x00bot\x00pw" {
+		t.Fatalf("payload: %q", payload)
+	}
+	if _, err := auth.Next(nil, true); err == nil {
+		t.Fatal("a server continuation must be rejected")
+	}
 }
 
 func TestSendSTARTTLSUpgradesAndDelivers(t *testing.T) {
@@ -403,7 +439,17 @@ func TestRenderTemplates(t *testing.T) {
 		t.Fatal("unknown template must fail")
 	}
 
-	// Missing variables render as empty rather than failing the send.
+	// A missing required variable must fail the render so a bad queued
+	// payload stops retrying instead of emailing an empty link or code.
+	if _, _, err := Render(TemplateNotice, "en", map[string]string{"Title": "T"}); err == nil {
+		t.Fatal("a missing required variable must fail the render")
+	}
+	if _, _, err := Render(TemplateInvitation, "zh", map[string]string{
+		"TenantName": "T", "InviterName": "I", "InviteURL": " ",
+	}); err == nil {
+		t.Fatal("a blank required variable must fail the render")
+	}
+
 	if _, body, err := Render(TemplateNotice, "en", map[string]string{"Title": "T", "Body": "B"}); err != nil ||
 		!strings.Contains(body, "B") {
 		t.Fatalf("notice template: %v %q", err, body)

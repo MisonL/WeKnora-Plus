@@ -79,10 +79,12 @@ func (f *fakeSender) Send(_ context.Context, cfg mailer.Config, msg mailer.Messa
 
 type fakeEnqueuer struct {
 	tasks []*asynq.Task
+	opts  [][]asynq.Option
 }
 
-func (f *fakeEnqueuer) Enqueue(task *asynq.Task, _ ...asynq.Option) (*asynq.TaskInfo, error) {
+func (f *fakeEnqueuer) Enqueue(task *asynq.Task, options ...asynq.Option) (*asynq.TaskInfo, error) {
 	f.tasks = append(f.tasks, task)
+	f.opts = append(f.opts, options)
 	return &asynq.TaskInfo{}, nil
 }
 
@@ -156,7 +158,11 @@ func TestDeliveryFailureIsClassifiedAndRedacted(t *testing.T) {
 	settings.strs["mail.smtp.username"] = "bot"
 	settings.strs["mail.smtp.password"] = "hunter2-secret"
 	svc, sender, _ := newTestService(settings)
-	sender.err = &mailer.SendError{Category: mailer.CategoryAuth, Err: errors.New("535 credentials rejected")}
+	// A hostile reply that echoes the credentials and the recipient, the
+	// way a verbose relay would. Both must be scrubbed before the error
+	// reaches the handler response or the asynq failure log.
+	sender.err = &mailer.SendError{Category: mailer.CategoryAuth,
+		Err: errors.New("535 rejected password hunter2-secret for u@example.com")}
 
 	err := svc.SendNow(context.Background(), interfaces.MailMessage{
 		To: "u@example.com", Template: mailer.TemplateTest,
@@ -170,9 +176,30 @@ func TestDeliveryFailureIsClassifiedAndRedacted(t *testing.T) {
 	if strings.Contains(err.Error(), "hunter2-secret") {
 		t.Fatal("error must never contain the SMTP password")
 	}
+	if strings.Contains(err.Error(), "u@example.com") {
+		t.Fatal("error must never contain the raw recipient address")
+	}
+	if !strings.Contains(err.Error(), "u***@example.com") {
+		t.Fatalf("the recipient must stay correlatable in masked form, got %q", err.Error())
+	}
 	status := svc.Status()
 	if status.FailedTotal != 1 || status.LastError != mailer.CategoryAuth {
 		t.Fatalf("status: %+v", status)
+	}
+}
+
+func TestMaskAddress(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"u@example.com", "u***@example.com"},
+		{"ops@sub.example.com", "o***@sub.example.com"},
+		{"not-an-address", "***"},
+		{"@example.com", "***"},
+		{"", "***"},
+	}
+	for _, tc := range cases {
+		if got := maskAddress(tc.in); got != tc.want {
+			t.Fatalf("maskAddress(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 
@@ -281,5 +308,101 @@ func TestHandleSendBehaviour(t *testing.T) {
 	err := svc.HandleSend(context.Background(), asynq.NewTask(types.TypeMailSend, badPayload))
 	if !errors.Is(err, asynq.SkipRetry) {
 		t.Fatalf("unknown template must skip retry, got %v", err)
+	}
+}
+
+func TestHandleSendSkipsRetryOnPermanentErrors(t *testing.T) {
+	settings := configuredSettings()
+	svc, _, _ := newTestService(settings)
+
+	// Invalid recipient: permanent payload error.
+	badTo, _ := json.Marshal(interfaces.MailMessage{To: "not-an-address", Template: mailer.TemplateTest})
+	err := svc.HandleSend(context.Background(), asynq.NewTask(types.TypeMailSend, badTo))
+	if !errors.Is(err, asynq.SkipRetry) {
+		t.Fatalf("invalid recipient must skip retry, got %v", err)
+	}
+
+	// Missing required template variables: permanent payload error.
+	missingVars, _ := json.Marshal(interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplatePasswordReset,
+	})
+	err = svc.HandleSend(context.Background(), asynq.NewTask(types.TypeMailSend, missingVars))
+	if !errors.Is(err, asynq.SkipRetry) {
+		t.Fatalf("missing required variables must skip retry, got %v", err)
+	}
+
+	// Transient classification (auth) keeps the retry budget.
+	svc2, sender2, _ := newTestService(configuredSettings())
+	sender2.err = &mailer.SendError{Category: mailer.CategoryAuth, Err: errors.New("535 rejected")}
+	okPayload, _ := json.Marshal(interfaces.MailMessage{To: "u@example.com", Template: mailer.TemplateTest})
+	err = svc2.HandleSend(context.Background(), asynq.NewTask(types.TypeMailSend, okPayload))
+	if err == nil || errors.Is(err, asynq.SkipRetry) {
+		t.Fatalf("auth failures must stay retryable, got %v", err)
+	}
+}
+
+func TestInvalidRecipientDoesNotConsumeQuota(t *testing.T) {
+	settings := configuredSettings()
+	settings.ints["mail.rate_limit_per_domain_hour"] = 1
+	svc, sender, _ := newTestService(settings)
+
+	// Several bad addresses in the same domain must not use up the window.
+	for i := 0; i < 3; i++ {
+		err := svc.SendNow(context.Background(), interfaces.MailMessage{
+			To: "broken@@corp.com", Template: mailer.TemplateTest,
+		})
+		if got := classify(err); got != mailer.CategoryConfig {
+			t.Fatalf("bad address %d: expected config, got %v", i, err)
+		}
+	}
+	if err := svc.SendNow(context.Background(), interfaces.MailMessage{
+		To: "a@corp.com", Template: mailer.TemplateTest,
+	}); err != nil {
+		t.Fatalf("first valid send must fit the quota: %v", err)
+	}
+	if len(sender.sent) != 1 {
+		t.Fatalf("deliveries: %d", len(sender.sent))
+	}
+}
+
+func TestAddressDomainNormalizesDisplayNames(t *testing.T) {
+	cases := map[string]string{
+		"ops@corp.com":              "corp.com",
+		`"Ops Desk" <ops@Corp.com>`: "corp.com",
+		"ops@CORP.COM":              "corp.com",
+		"broken":                    "",
+	}
+	for in, want := range cases {
+		if got := addressDomain(in); got != want {
+			t.Fatalf("addressDomain(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestEnqueueAsyncPassesQueueOptions(t *testing.T) {
+	settings := configuredSettings()
+	svc, _, enqueuer := newTestService(settings)
+
+	err := svc.EnqueueAsync(context.Background(), interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplateTest,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(enqueuer.opts) != 1 {
+		t.Fatalf("enqueue options: %d", len(enqueuer.opts))
+	}
+	got := map[asynq.OptionType]interface{}{}
+	for _, opt := range enqueuer.opts[0] {
+		got[opt.Type()] = opt.Value()
+	}
+	if q := got[asynq.QueueOpt]; q != types.QueueSync {
+		t.Fatalf("queue option: %v", q)
+	}
+	if r := got[asynq.MaxRetryOpt]; r != maxRetry {
+		t.Fatalf("max retry option: %v", r)
+	}
+	if tmo := got[asynq.TimeoutOpt]; tmo != taskTimeout {
+		t.Fatalf("timeout option: %v", tmo)
 	}
 }

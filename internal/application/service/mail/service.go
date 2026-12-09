@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/mail"
 	"strings"
 	"sync"
 	"time"
@@ -27,8 +28,12 @@ const (
 	taskTimeout = 2 * time.Minute
 	// maxRetry matches other best-effort maintenance tasks.
 	maxRetry = 5
-	// rateWindow is the sliding window for the per-domain send cap.
+	// rateWindow is the fixed window for the per-domain send cap: each
+	// domain's window starts at its first send and resets an hour later.
 	rateWindow = time.Hour
+	// domainWindowCap bounds the per-domain limiter map so a flood of
+	// distinct recipient domains cannot grow it without limit.
+	domainWindowCap = 4096
 )
 
 // sender abstracts mailer.Sender for tests.
@@ -163,10 +168,21 @@ func (s *Service) HandleSend(ctx context.Context, task *asynq.Task) error {
 	}
 	subject, body, err := mailer.Render(msg.Template, msg.Locale, msg.Vars)
 	if err != nil {
-		// Unknown template or malformed catalog: retrying cannot help.
+		// Unknown template, malformed catalog or missing required
+		// variables: retrying cannot help.
 		return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
 	}
-	return s.deliver(ctx, msg.To, subject, body, true)
+	err = s.deliver(ctx, msg.To, subject, body, true)
+	if err != nil {
+		// Invalid recipients and unusable SMTP configuration are permanent
+		// payload/deployment errors; burning the retry budget only delays
+		// the dead letter.
+		var sendErr *mailer.SendError
+		if errors.As(err, &sendErr) && sendErr.Category == mailer.CategoryConfig {
+			return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
+		}
+	}
+	return err
 }
 
 // deliver performs the send and records the outcome. enforceLimit controls
@@ -174,6 +190,17 @@ func (s *Service) HandleSend(ctx context.Context, task *asynq.Task) error {
 func (s *Service) deliver(ctx context.Context, to, subject, body string, enforceLimit bool) error {
 	cfg, err := s.config(ctx)
 	if err != nil {
+		// Unresolvable/undecryptable configuration is a config-category
+		// failure so the admin UI surfaces "config" instead of a bare
+		// "error".
+		err = &mailer.SendError{Category: mailer.CategoryConfig, Err: err}
+		s.recordFailure(err)
+		return err
+	}
+	if err := mailer.ValidateRecipient(to); err != nil {
+		// Checked before the limiter so repeated bad addresses cannot burn
+		// a valid domain's hourly quota.
+		err = &mailer.SendError{Category: mailer.CategoryConfig, Err: err}
 		s.recordFailure(err)
 		return err
 	}
@@ -185,10 +212,10 @@ func (s *Service) deliver(ctx context.Context, to, subject, body string, enforce
 	}
 	err = s.sender.Send(ctx, cfg, mailer.Message{To: to, Subject: subject, Body: body})
 	if err != nil {
-		// Defence in depth: no error path may echo the SMTP password.
-		if cfg.Password != "" && strings.Contains(err.Error(), cfg.Password) {
-			err = errors.New(strings.ReplaceAll(err.Error(), cfg.Password, "***"))
-		}
+		// Defence in depth: the password and the raw recipient must not
+		// ride along on the error chain that asynq persists (dead-letter,
+		// failure logs, admin test responses).
+		err = scrubSendError(err, to, cfg.Password)
 		s.recordFailure(err)
 		logger.Errorf(ctx, "[mail] delivery to %s failed: %s", maskAddress(to), classify(err))
 		return err
@@ -196,6 +223,37 @@ func (s *Service) deliver(ctx context.Context, to, subject, body string, enforce
 	s.recordSuccess()
 	logger.Infof(ctx, "[mail] delivered to %s", maskAddress(to))
 	return nil
+}
+
+// scrubSendError masks the SMTP password and the recipient address in a
+// delivery error while preserving the *mailer.SendError category, so
+// callers keep the classified shape and everything downstream (dead
+// letter, Lite failure log, admin response) sees scrubbed text only.
+func scrubSendError(err error, to, password string) error {
+	scrub := func(text string) string {
+		if password != "" && strings.Contains(text, password) {
+			text = strings.ReplaceAll(text, password, "***")
+		}
+		if to != "" && strings.Contains(text, to) {
+			text = strings.ReplaceAll(text, to, maskAddress(to))
+		}
+		return text
+	}
+	var sendErr *mailer.SendError
+	if errors.As(err, &sendErr) {
+		inner := ""
+		if sendErr.Err != nil {
+			inner = sendErr.Err.Error()
+		}
+		if scrubbed := scrub(inner); scrubbed != inner {
+			return &mailer.SendError{Category: sendErr.Category, Err: errors.New(scrubbed)}
+		}
+		return err
+	}
+	if scrubbed := scrub(err.Error()); scrubbed != err.Error() {
+		return errors.New(scrubbed)
+	}
+	return err
 }
 
 // checkRateLimit enforces mail.rate_limit_per_domain_hour.
@@ -211,6 +269,19 @@ func (s *Service) checkRateLimit(ctx context.Context, to string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
+	if len(s.limits) >= domainWindowCap {
+		for d, w := range s.limits {
+			if now.Sub(w.start) >= rateWindow {
+				delete(s.limits, d)
+			}
+		}
+		if _, known := s.limits[domain]; !known && len(s.limits) >= domainWindowCap {
+			return &mailer.SendError{
+				Category: "rate_limited",
+				Err:      errors.New("too many distinct recipient domains in the rate window"),
+			}
+		}
+	}
 	window, ok := s.limits[domain]
 	if !ok || now.Sub(window.start) >= rateWindow {
 		window = &domainWindow{start: now}
@@ -273,7 +344,13 @@ func maskAddress(addr string) string {
 	return addr[:1] + "***" + addr[at:]
 }
 
+// addressDomain extracts the normalized domain used as the rate-limit key.
+// Display-name forms ("Ops" <ops@corp.com>) must collapse onto the bare
+// address, or one real domain could be spelled many ways to bypass the cap.
 func addressDomain(addr string) string {
+	if parsed, err := mail.ParseAddress(addr); err == nil {
+		addr = parsed.Address
+	}
 	at := strings.LastIndex(addr, "@")
 	if at < 0 || at == len(addr)-1 {
 		return ""

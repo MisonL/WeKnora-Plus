@@ -545,7 +545,7 @@ export interface MailStatus {
 export interface SendTestMailResult {
   code: number
   msg?: string
-  /** connect / tls / auth / protocol / timeout / config */
+  /** connect / tls / auth / protocol / timeout / config / rate_limited */
   category?: string
   error?: string
 }
