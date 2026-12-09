@@ -41,7 +41,7 @@ func newAuthRateLimitRouter() *gin.Engine {
 		&config.Config{Auth: &config.AuthConfig{}}, &authRateLimitStub{}, nil, nil, nil)
 	r := gin.New()
 	r.Use(middleware.ErrorHandler())
-	RegisterAuthRoutes(r.Group("/api/v1"), h, &rbacGuards{})
+	RegisterAuthRoutes(r.Group("/api/v1"), h, handler.NewPasswordResetHandler(nil, nil), &rbacGuards{})
 	return r
 }
 

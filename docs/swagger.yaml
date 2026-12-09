@@ -14510,6 +14510,13 @@ definitions:
     required:
     - ids
     type: object
+  internal_handler.forgotPasswordRequest:
+    properties:
+      email:
+        type: string
+    required:
+    - email
+    type: object
   internal_handler.imageListRequestBody:
     properties:
       attr_filters:
@@ -14616,6 +14623,16 @@ definitions:
     - password
     - token
     - username
+    type: object
+  internal_handler.resetPasswordRequest:
+    properties:
+      new_password:
+        type: string
+      token:
+        type: string
+    required:
+    - new_password
+    - token
     type: object
   internal_handler.resolveAncestorsRequest:
     properties:
@@ -16393,6 +16410,31 @@ paths:
       summary: 获取认证配置
       tags:
       - 认证
+  /auth/forgot-password:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        若该邮箱属于已注册账号，发送一封包含一次性重置链接的邮件（30 分钟内有效）。
+        无论邮箱是否存在、邮件通道是否可用，响应完全一致，调用方无法据此判断账号是否存在。
+      parameters:
+      - description: 注册邮箱
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.forgotPasswordRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 已受理（不透露账号是否存在）
+          schema:
+            additionalProperties: true
+            type: object
+      summary: 请求密码重置邮件
+      tags:
+      - 认证
   /auth/invitations/lookup:
     post:
       consumes:
@@ -16714,6 +16756,35 @@ paths:
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       summary: 使用共享链接注册
+      tags:
+      - 认证
+  /auth/reset-password:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        校验一次性 token 后设置新密码，并吊销该账号的全部现有会话。
+        token 仅可使用一次，自邮件发出起 30 分钟内有效；密码需满足当前密码策略。
+      parameters:
+      - description: 重置 token 与新密码
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.resetPasswordRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 重置成功
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: token 无效/过期或密码策略不满足
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      summary: 使用重置链接设置新密码
       tags:
       - 认证
   /auth/switch-tenant:

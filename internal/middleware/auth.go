@@ -41,6 +41,10 @@ var noAuthAPI = map[string][]string{
 	"/api/v1/auth/register":   {"POST"},
 	"/api/v1/auth/login":      {"POST"},
 	"/api/v1/auth/auto-setup": {"POST"},
+	// Self-service password reset: anonymous by design (the caller is a
+	// user who cannot log in); rate-limited at the route layer.
+	"/api/v1/auth/forgot-password": {"POST"},
+	"/api/v1/auth/reset-password":  {"POST"},
 	// Share-link surfaces accept a plaintext invite token from anonymous
 	// callers (an invitee who hasn't registered yet). They are registered
 	// as public routes in RegisterAuthRoutes and rate-limited by IP, so the
