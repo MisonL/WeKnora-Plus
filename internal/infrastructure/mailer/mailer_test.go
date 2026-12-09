@@ -309,6 +309,25 @@ func TestSendNormalizesDisplayNameEnvelope(t *testing.T) {
 	}
 }
 
+func TestSendEncodesUnicodeRecipientDisplayName(t *testing.T) {
+	fake := newFakeSMTP(t, fakeOptions{mode: "plain"})
+	sender := &Sender{}
+	cfg := baseConfig(fake.port(), SecurityPlain)
+
+	if err := sender.Send(context.Background(), cfg, Message{
+		To: `"运维组" <ops@example.com>`, Subject: "s", Body: "b",
+	}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	data := fake.waitMessage(t)
+	if !strings.Contains(data, "To: =?utf-8?") {
+		t.Fatalf("a non-ASCII display name must be RFC 2047 encoded, got:\n%s", data)
+	}
+	if !strings.Contains(data, "<ops@example.com>") {
+		t.Fatalf("the address must survive encoding, got:\n%s", data)
+	}
+}
+
 func TestSendRejectsHeaderInjection(t *testing.T) {
 	sender := &Sender{}
 	cfg := baseConfig(25, SecurityPlain)

@@ -254,3 +254,31 @@ func TestInferScope_Priority(t *testing.T) {
 		})
 	}
 }
+
+// A failed mail:send task must not persist its Vars (reset links,
+// verification codes) into the dead-letter table; the template name is
+// kept for diagnosis.
+func TestBuildDeadLetter_RedactsMailPayload(t *testing.T) {
+	task := asynq.NewTask(types.TypeMailSend, []byte(
+		`{"to":"u@example.com","template":"password_reset","vars":{"ResetURL":"https://x/reset?t=sekret","Code":"123456"}}`))
+	dl := buildDeadLetter(task, errors.New("connect: refused"), 5)
+	if dl == nil {
+		t.Fatal("dead letter must be produced")
+	}
+	var got map[string]any
+	if err := json.Unmarshal(dl.Payload, &got); err != nil {
+		t.Fatalf("payload must stay valid JSON: %v", err)
+	}
+	if got["redacted"] != true {
+		t.Fatalf("mail payload must be redacted, got %v", got)
+	}
+	if got["template"] != "password_reset" {
+		t.Fatalf("template name must be kept for diagnosis, got %v", got)
+	}
+	raw := string(dl.Payload)
+	for _, secret := range []string{"sekret", "123456", "u@example.com"} {
+		if strings.Contains(raw, secret) {
+			t.Fatalf("dead-letter payload must not contain %q: %s", secret, raw)
+		}
+	}
+}

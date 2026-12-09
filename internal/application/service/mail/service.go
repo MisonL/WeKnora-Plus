@@ -166,23 +166,19 @@ func (s *Service) HandleSend(ctx context.Context, task *asynq.Task) error {
 		logger.Infof(ctx, "[mail] disabled; dropping queued %q to %s", msg.Template, maskAddress(msg.To))
 		return nil
 	}
-	subject, body, err := mailer.Render(msg.Template, msg.Locale, msg.Vars)
-	if err != nil {
-		// Unknown template, malformed catalog or missing required
-		// variables: retrying cannot help.
+	// Only bad payloads are permanent: an invalid recipient, an unknown
+	// template or missing required variables can never be fixed by
+	// retrying. Everything else — SMTP misconfiguration, an undecryptable
+	// password after a key rotation — stays retryable so an operator has
+	// the retry window to repair the deployment before the dead letter.
+	if err := mailer.ValidateRecipient(msg.To); err != nil {
 		return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
 	}
-	err = s.deliver(ctx, msg.To, subject, body, true)
+	subject, body, err := mailer.Render(msg.Template, msg.Locale, msg.Vars)
 	if err != nil {
-		// Invalid recipients and unusable SMTP configuration are permanent
-		// payload/deployment errors; burning the retry budget only delays
-		// the dead letter.
-		var sendErr *mailer.SendError
-		if errors.As(err, &sendErr) && sendErr.Category == mailer.CategoryConfig {
-			return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
-		}
+		return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
 	}
-	return err
+	return s.deliver(ctx, msg.To, subject, body, true)
 }
 
 // deliver performs the send and records the outcome. enforceLimit controls

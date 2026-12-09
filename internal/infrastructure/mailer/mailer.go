@@ -288,9 +288,15 @@ func rawAddress(addr string) string {
 // plain newlines.
 func buildMessage(cfg Config, msg Message) []byte {
 	var b strings.Builder
-	from := mail.Address{Name: cfg.FromName, Address: cfg.From}
+	from := mail.Address{Name: cfg.FromName, Address: rawAddress(cfg.From)}
 	b.WriteString("From: " + from.String() + "\n")
-	b.WriteString("To: " + msg.To + "\n")
+	// Encode a non-ASCII display name (RFC 2047) instead of dropping the
+	// original string into the header.
+	to := mail.Address{Address: rawAddress(msg.To)}
+	if parsed, err := mail.ParseAddress(msg.To); err == nil {
+		to = *parsed
+	}
+	b.WriteString("To: " + to.String() + "\n")
 	b.WriteString("Subject: " + mime.QEncoding.Encode("utf-8", msg.Subject) + "\n")
 	b.WriteString("Date: " + time.Now().Format(time.RFC1123Z) + "\n")
 	b.WriteString("MIME-Version: 1.0\n")

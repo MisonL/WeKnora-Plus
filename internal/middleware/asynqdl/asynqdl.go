@@ -151,8 +151,22 @@ func buildDeadLetter(t *asynq.Task, taskErr error, attempts int) *types.TaskDead
 	relatedID := probe.KnowledgeID
 
 	// asynq stores the payload as raw bytes; preserve it verbatim so a
-	// future requeue can reuse it directly.
+	// future requeue can reuse it directly — except for mail tasks, whose
+	// Vars carry bearer secrets (reset links, verification codes) that
+	// must not outlive their TTL inside a dead-letter row. Keep the
+	// template name for diagnosis and withhold everything else.
 	rawPayload := t.Payload()
+	if t.Type() == types.TypeMailSend {
+		var mailProbe struct {
+			Template string `json:"template"`
+		}
+		_ = json.Unmarshal(t.Payload(), &mailProbe)
+		rawPayload, _ = json.Marshal(map[string]any{
+			"redacted": true,
+			"template": mailProbe.Template,
+			"reason":   "mail payload withheld: carries bearer tokens",
+		})
+	}
 	if len(rawPayload) == 0 {
 		rawPayload = []byte("{}")
 	}

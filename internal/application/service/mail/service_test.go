@@ -70,6 +70,11 @@ type fakeSender struct {
 
 func (f *fakeSender) Send(_ context.Context, cfg mailer.Config, msg mailer.Message) error {
 	f.cfgs = append(f.cfgs, cfg)
+	// Keep the fake honest about the real sender's entry check: an
+	// incomplete config must surface as a config-category failure.
+	if err := cfg.Validate(); err != nil {
+		return &mailer.SendError{Category: mailer.CategoryConfig, Err: err}
+	}
 	if f.err != nil {
 		return f.err
 	}
@@ -339,6 +344,19 @@ func TestHandleSendSkipsRetryOnPermanentErrors(t *testing.T) {
 	if err == nil || errors.Is(err, asynq.SkipRetry) {
 		t.Fatalf("auth failures must stay retryable, got %v", err)
 	}
+
+	// SMTP misconfiguration is repairable: the task must keep retrying so
+	// an operator can fix host/from inside the retry window.
+	broken := configuredSettings()
+	broken.strs["mail.smtp.host"] = ""
+	svc3, _, _ := newTestService(broken)
+	err = svc3.HandleSend(context.Background(), asynq.NewTask(types.TypeMailSend, okPayload))
+	if err == nil || errors.Is(err, asynq.SkipRetry) {
+		t.Fatalf("config failures must stay retryable, got %v", err)
+	}
+	if got := classify(err); got != mailer.CategoryConfig {
+		t.Fatalf("config failures must keep the config category, got %v", err)
+	}
 }
 
 func TestInvalidRecipientDoesNotConsumeQuota(t *testing.T) {
@@ -458,10 +476,12 @@ func TestUndecryptablePasswordIsConfigFailure(t *testing.T) {
 		t.Fatal("nothing may be delivered with an undecryptable password")
 	}
 
-	// The async path must skip retries: no retry can fix the key.
+	// The async path must stay retryable: an operator rotating the key back
+	// or storing a fresh ciphertext inside the retry window can still save
+	// the message, so this is not a permanent payload error.
 	payload, _ := json.Marshal(interfaces.MailMessage{To: "u@example.com", Template: mailer.TemplateTest})
 	err = svc.HandleSend(context.Background(), asynq.NewTask(types.TypeMailSend, payload))
-	if !errors.Is(err, asynq.SkipRetry) {
-		t.Fatalf("decrypt failures must skip retry, got %v", err)
+	if err == nil || errors.Is(err, asynq.SkipRetry) {
+		t.Fatalf("decrypt failures must stay retryable, got %v", err)
 	}
 }
