@@ -310,7 +310,9 @@ func scrubSendError(err error, to, password string, vars map[string]string) erro
 		for i := 0; i < len(spans); {
 			cur := spans[i]
 			j := i + 1
-			for j < len(spans) && spans[j].start <= cur.end {
+			// Strictly overlapping, not touching: an address that starts
+			// exactly where a masked name ends keeps its own mask.
+			for j < len(spans) && spans[j].start < cur.end {
 				if spans[j].end > cur.end {
 					cur.end = spans[j].end
 				}

@@ -85,8 +85,12 @@ func MiddlewareWithCallback(repo interfaces.TaskDeadLetterRepository, cb OnDeadL
 			if repo != nil {
 				dl := buildDeadLetter(t, err, attempts)
 				if dl != nil {
-					insertCtx, cancel := context.WithTimeout(
-						context.Background(), deadLetterInsertTimeout)
+					// Derive from the task ctx, not Background: when the
+					// task's own deadline is closer than the insert budget,
+					// the write must die with it — finishing after the
+					// deadline makes asynq see ctx.Err() and retry a
+					// permanent error.
+					insertCtx, cancel := context.WithTimeout(ctx, deadLetterInsertTimeout)
 					defer cancel()
 					if insertErr := repo.Insert(insertCtx, dl); insertErr != nil {
 						logger.Warnf(ctx,

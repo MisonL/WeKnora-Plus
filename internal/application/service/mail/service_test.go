@@ -599,6 +599,19 @@ func (f *ctxEnqueuer) EnqueueContext(ctx context.Context, _ *asynq.Task, _ ...as
 	return nil, ctx.Err()
 }
 
+// Touching spans are not an overlap: an address right after a masked
+// name must keep its own first-char+domain mask instead of collapsing
+// into a bare marker that also swallows the diagnostic domain.
+func TestScrubSendErrorKeepsMaskOfAdjacentAddress(t *testing.T) {
+	err := scrubSendError(&mailer.SendError{
+		Category: mailer.CategoryProtocol,
+		Err:      errors.New("550 Aliceu@example.com rejected"),
+	}, "u@example.com", "", map[string]string{"InviterName": "Alice"})
+	if got := err.Error(); !strings.Contains(got, "@example.com") {
+		t.Fatalf("adjacent masks must not swallow the domain mask: %q", got)
+	}
+}
+
 func TestEnqueueAsyncHonoursCallerDeadline(t *testing.T) {
 	settings := configuredSettings()
 	enqueuer := &ctxEnqueuer{}
@@ -607,7 +620,10 @@ func TestEnqueueAsyncHonoursCallerDeadline(t *testing.T) {
 	defer cancel()
 	err := svc.EnqueueAsync(ctx, interfaces.MailMessage{
 		To: "u@example.com", Template: mailer.TemplateInvitation, Locale: "zh",
-		Vars: map[string]string{"TenantName": "T", "InviterName": "I", "InviteURL": "https://x", "ExpiresAt": "tomorrow"},
+		Vars: map[string]string{
+			"TenantName": "T", "InviterName": "I",
+			"InviteURL": "https://x", "ExpiresAt": "tomorrow",
+		},
 	})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("enqueue must honour the caller deadline, got %v", err)

@@ -400,3 +400,43 @@ func TestMiddleware_SlowDeadLetterInsertIsBounded(t *testing.T) {
 		t.Fatalf("a timed-out insert must record nothing, got %d rows", got)
 	}
 }
+
+// runMiddlewareWithCtx lets a test hand the middleware a task context with
+// its own deadline, as asynq's processor does.
+func runMiddlewareWithCtx(
+	ctx context.Context, repo interfaces.TaskDeadLetterRepository, taskType string, payload []byte, handlerErr error,
+) error {
+	mw := Middleware(repo)
+	wrapped := mw(asynq.HandlerFunc(func(_ context.Context, _ *asynq.Task) error {
+		return handlerErr
+	}))
+	t := asynq.NewTask(taskType, payload)
+	return wrapped.ProcessTask(ctx, t)
+}
+
+func TestMiddleware_InsertBudgetDerivedFromTaskDeadline(t *testing.T) {
+	repo := &slowInsertRepo{settle: 500 * time.Millisecond}
+	stubRetryCounters(t, 1, 5)
+	// Keep the default 3s insert budget: the task's own 40ms deadline must
+	// still cut the write short, or asynq sees an expired ctx and turns the
+	// permanent error into an ordinary retry.
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	gotErr := runMiddlewareWithCtx(
+		ctx, repo, types.TypeMailSend, []byte(`{"template":"test"}`),
+		fmt.Errorf("%w: bad payload", asynq.SkipRetry),
+	)
+	elapsed := time.Since(start)
+
+	if !errors.Is(gotErr, asynq.SkipRetry) {
+		t.Fatalf("the original error must still reach asynq, got %v", gotErr)
+	}
+	if elapsed > 250*time.Millisecond {
+		t.Fatalf("the insert must not outlive the task deadline; took %v", elapsed)
+	}
+	if got := repo.rowCount(); got != 0 {
+		t.Fatalf("an aborted insert must record nothing, got %d rows", got)
+	}
+}

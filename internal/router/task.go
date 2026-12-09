@@ -19,6 +19,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/hibiken/asynq"
+	"github.com/redis/go-redis/v9"
 	"go.uber.org/dig"
 )
 
@@ -71,7 +72,34 @@ func readRedisOpTimeoutMs() int {
 	return defaultRedisOpTimeoutMs
 }
 
-func getAsynqRedisClientOpt() *asynq.RedisClientOpt {
+// contextAwareRedisOpt is an asynq RedisConnOpt whose go-redis client
+// honours per-call context deadlines. asynq's own RedisClientOpt builds
+// redis.Options without ContextTimeoutEnabled, so a cancelled enqueue
+// deadline only stops queueing, while socket reads/writes keep running on
+// their own timeouts; with this flag, EnqueueContext callers' budgets
+// bound the entire round-trip.
+type contextAwareRedisOpt struct {
+	asynq.RedisClientOpt
+}
+
+func (o contextAwareRedisOpt) MakeRedisClient() interface{} {
+	return redis.NewClient(&redis.Options{
+		Network:      o.Network,
+		Addr:         o.Addr,
+		Username:     o.Username,
+		Password:     o.Password,
+		DB:           o.DB,
+		DialTimeout:  o.DialTimeout,
+		ReadTimeout:  o.ReadTimeout,
+		WriteTimeout: o.WriteTimeout,
+		PoolSize:     o.PoolSize,
+		TLSConfig:    o.TLSConfig,
+		// The one deviation from asynq's default construction.
+		ContextTimeoutEnabled: true,
+	})
+}
+
+func getAsynqRedisClientOpt() contextAwareRedisOpt {
 	db := 0
 	if dbStr := os.Getenv("REDIS_DB"); dbStr != "" {
 		if parsed, err := strconv.Atoi(dbStr); err == nil {
@@ -79,7 +107,7 @@ func getAsynqRedisClientOpt() *asynq.RedisClientOpt {
 		}
 	}
 	timeoutMs := readRedisOpTimeoutMs()
-	opt := &asynq.RedisClientOpt{
+	return contextAwareRedisOpt{RedisClientOpt: asynq.RedisClientOpt{
 		Addr:        os.Getenv("REDIS_ADDR"),
 		Username:    os.Getenv("REDIS_USERNAME"),
 		Password:    os.Getenv("REDIS_PASSWORD"),
@@ -90,8 +118,7 @@ func getAsynqRedisClientOpt() *asynq.RedisClientOpt {
 		WriteTimeout: time.Duration(timeoutMs*2) * time.Millisecond,
 		DB:           db,
 		TLSConfig:    common.RedisTLSConfig(),
-	}
-	return opt
+	}}
 }
 
 func NewAsyncqClient() (*asynq.Client, error) {
