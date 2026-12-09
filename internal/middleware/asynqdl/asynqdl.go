@@ -85,19 +85,7 @@ func MiddlewareWithCallback(repo interfaces.TaskDeadLetterRepository, cb OnDeadL
 			if repo != nil {
 				dl := buildDeadLetter(t, err, attempts)
 				if dl != nil {
-					// Derive from the task ctx, not Background: when the
-					// task's own deadline is closer than the insert budget,
-					// the write must die with it — finishing after the
-					// deadline makes asynq see ctx.Err() and retry a
-					// permanent error.
-					insertCtx, cancel := context.WithTimeout(ctx, deadLetterInsertTimeout)
-					defer cancel()
-					if insertErr := repo.Insert(insertCtx, dl); insertErr != nil {
-						logger.Warnf(ctx,
-							"asynq dead-letter: failed to record %s task: %v (original task error: %v)",
-							t.Type(), insertErr, err,
-						)
-					}
+					insertDeadLetter(ctx, repo, t.Type(), dl, err)
 				}
 			}
 			if cb != nil {
@@ -155,6 +143,41 @@ var (
 	// The row is best-effort and is dropped on timeout.
 	deadLetterInsertTimeout = 3 * time.Second
 )
+
+// deadLetterDeadlineMargin is kept free before the task deadline: asynq's
+// processor races the handler's return value against its lease-expiry
+// timer, and a write finishing at the deadline loses that race, turning a
+// permanent SkipRetry error into an ordinary retry.
+const deadLetterDeadlineMargin = 300 * time.Millisecond
+
+// insertDeadLetter records the row within a budget that also leaves the
+// deadline margin untouched; when the remaining budget is already inside
+// the margin the row is skipped (best-effort by design).
+func insertDeadLetter(
+	ctx context.Context,
+	repo interfaces.TaskDeadLetterRepository,
+	taskType string,
+	dl *types.TaskDeadLetter,
+	taskErr error,
+) {
+	budget := deadLetterInsertTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)-deadLetterDeadlineMargin)
+	}
+	if budget <= 0 {
+		logger.Warnf(ctx,
+			"asynq dead-letter: %s task finished inside the deadline margin; skipping record (original task error: %v)",
+			taskType, taskErr)
+		return
+	}
+	insertCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	if insertErr := repo.Insert(insertCtx, dl); insertErr != nil {
+		logger.Warnf(ctx,
+			"asynq dead-letter: failed to record %s task: %v (original task error: %v)",
+			taskType, insertErr, taskErr)
+	}
+}
 
 // buildDeadLetter constructs a TaskDeadLetter from the task and the
 // final error. The payload extraction is deliberately schema-agnostic:

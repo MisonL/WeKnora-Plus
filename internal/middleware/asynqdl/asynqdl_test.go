@@ -366,9 +366,11 @@ func stubInsertTimeout(t *testing.T, d time.Duration) {
 type slowInsertRepo struct {
 	fakeRepo
 	settle time.Duration
+	calls  int
 }
 
 func (f *slowInsertRepo) Insert(ctx context.Context, dl *types.TaskDeadLetter) error {
+	f.calls++
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -414,12 +416,43 @@ func runMiddlewareWithCtx(
 	return wrapped.ProcessTask(ctx, t)
 }
 
-func TestMiddleware_InsertBudgetDerivedFromTaskDeadline(t *testing.T) {
+// The insert must finish clearly BEFORE the task deadline: asynq's
+// processor races the handler's return value against a lease-expiry timer,
+// and a write that finishes after the deadline turns the permanent
+// SkipRetry into an ordinary retry. The middleware therefore keeps a
+// margin of the remaining budget untouched.
+func TestMiddleware_InsertLeavesMarginBeforeTaskDeadline(t *testing.T) {
 	repo := &slowInsertRepo{settle: 500 * time.Millisecond}
 	stubRetryCounters(t, 1, 5)
-	// Keep the default 3s insert budget: the task's own 40ms deadline must
-	// still cut the write short, or asynq sees an expired ctx and turns the
-	// permanent error into an ordinary retry.
+	// Remaining budget 400ms minus the 300ms margin leaves ~100ms for the
+	// write; the settling repo would need 500ms.
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	gotErr := runMiddlewareWithCtx(
+		ctx, repo, types.TypeMailSend, []byte(`{"template":"test"}`),
+		fmt.Errorf("%w: bad payload", asynq.SkipRetry),
+	)
+	elapsed := time.Since(start)
+
+	if !errors.Is(gotErr, asynq.SkipRetry) {
+		t.Fatalf("the original error must still reach asynq, got %v", gotErr)
+	}
+	if elapsed > 300*time.Millisecond {
+		t.Fatalf("the insert must leave a margin before the task deadline; took %v", elapsed)
+	}
+	if got := repo.rowCount(); got != 0 {
+		t.Fatalf("an aborted insert must record nothing, got %d rows", got)
+	}
+}
+
+// When the remaining budget is already inside the margin, no insert is
+// attempted at all: the permanent error must reach asynq before its
+// lease-expiry timer fires, and the row is best-effort anyway.
+func TestMiddleware_InsertSkippedInsideDeadlineMargin(t *testing.T) {
+	repo := &slowInsertRepo{settle: 500 * time.Millisecond}
+	stubRetryCounters(t, 1, 5)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer cancel()
 
@@ -433,10 +466,10 @@ func TestMiddleware_InsertBudgetDerivedFromTaskDeadline(t *testing.T) {
 	if !errors.Is(gotErr, asynq.SkipRetry) {
 		t.Fatalf("the original error must still reach asynq, got %v", gotErr)
 	}
-	if elapsed > 250*time.Millisecond {
-		t.Fatalf("the insert must not outlive the task deadline; took %v", elapsed)
+	if elapsed > 30*time.Millisecond {
+		t.Fatalf("no write should be attempted inside the margin; took %v", elapsed)
 	}
-	if got := repo.rowCount(); got != 0 {
-		t.Fatalf("an aborted insert must record nothing, got %d rows", got)
+	if repo.calls != 0 || repo.rowCount() != 0 {
+		t.Fatalf("insert must be skipped inside the margin: calls=%d rows=%d", repo.calls, repo.rowCount())
 	}
 }

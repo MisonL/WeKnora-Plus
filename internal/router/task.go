@@ -2,9 +2,11 @@ package router
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -83,7 +85,7 @@ type contextAwareRedisOpt struct {
 }
 
 func (o contextAwareRedisOpt) MakeRedisClient() interface{} {
-	return redis.NewClient(&redis.Options{
+	opts := &redis.Options{
 		Network:      o.Network,
 		Addr:         o.Addr,
 		Username:     o.Username,
@@ -93,10 +95,37 @@ func (o contextAwareRedisOpt) MakeRedisClient() interface{} {
 		ReadTimeout:  o.ReadTimeout,
 		WriteTimeout: o.WriteTimeout,
 		PoolSize:     o.PoolSize,
-		TLSConfig:    o.TLSConfig,
-		// The one deviation from asynq's default construction.
+		// The first deviation from asynq's default construction.
 		ContextTimeoutEnabled: true,
-	})
+	}
+	if o.TLSConfig != nil {
+		// Second deviation: go-redis's stock dialer hands the TLS
+		// handshake to tls.DialWithDialer, which ignores the caller's
+		// context and can outlive an enqueue deadline by the whole dial
+		// timeout. Mirror the default dialer, but run socket dial and
+		// handshake under the caller's context.
+		tlsConfig := o.TLSConfig
+		dialTimeout := o.DialTimeout
+		if dialTimeout == 0 {
+			dialTimeout = 5 * time.Second // go-redis default
+		}
+		netDialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 5 * time.Minute}
+		opts.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := netDialer.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			tlsConn := tls.Client(conn, tlsConfig)
+			if err := tlsConn.HandshakeContext(ctx); err != nil {
+				_ = conn.Close()
+				return nil, err
+			}
+			return tlsConn, nil
+		}
+	} else {
+		opts.TLSConfig = o.TLSConfig
+	}
+	return redis.NewClient(opts)
 }
 
 func getAsynqRedisClientOpt() contextAwareRedisOpt {
