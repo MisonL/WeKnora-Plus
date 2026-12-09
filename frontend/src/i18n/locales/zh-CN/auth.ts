@@ -753,6 +753,7 @@ export default {
     forgotMailDisabled: '当前部署未配置邮件服务，无法发送重置邮件，请联系管理员。',
     forgotResend: '换一个邮箱发送',
     passwordPolicyError: '新密码不符合密码策略',
+    tooManyRequests: '尝试过于频繁，请稍候一分钟再试。',
     loginError: '登录错误，请检查邮箱或密码',
     loginErrorRetry: '登录错误，请稍后重试',
     registerError: '注册错误，请稍后重试',

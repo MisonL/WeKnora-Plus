@@ -90,9 +90,11 @@ const handleSubmit = async () => {
       error.value =
         result.details === 'password_policy'
           ? t('auth.passwordPolicyError')
-          : result.status === 400
-            ? t('auth.resetInvalidLink')
-            : result.message || t('auth.resetFailed')
+          : result.status === 429
+            ? t('auth.tooManyRequests')
+            : result.status === 400
+              ? t('auth.resetInvalidLink')
+              : result.message || t('auth.resetFailed')
       return
     }
     MessagePlugin.success(t('auth.resetSuccess'))

@@ -753,6 +753,7 @@ export default {
     forgotMailDisabled: '目前部署未設定郵件服務，無法寄送重設郵件，請聯絡管理員。',
     forgotResend: '改用其他電子郵件傳送',
     passwordPolicyError: '新密碼不符合密碼原則',
+    tooManyRequests: '嘗試過於頻繁，請稍候一分鐘再試。',
     loginError: '登入錯誤，請檢查電子信箱或密碼',
     loginErrorRetry: '登入錯誤，請稍後重試',
     registerError: '註冊錯誤，請稍後重試',

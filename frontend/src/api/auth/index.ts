@@ -585,22 +585,14 @@ export async function registerByInvite(data: RegisterByInviteRequest): Promise<L
 }
 
 /**
- * Request a password-reset email. The backend answers 200 for known and
- * unknown addresses alike, so an HTTP-level failure must also resolve to
- * the same outcome — the UI cannot become a probe for account existence.
- * A transport failure (offline, timeout, no response at all) is different:
- * nothing was delivered and nothing was learned, so it is re-thrown and
- * surfaced to the user.
+ * Request a password-reset email. The backend answers 200 for every
+ * well-formed input whether or not the address exists, so a non-2xx
+ * response is operational (rate limit, gateway failure), never an
+ * account-existence signal; it is surfaced instead of being folded into
+ * the success panel.
  */
 export async function requestPasswordReset(email: string): Promise<void> {
-  try {
-    await post('/api/v1/auth/forgot-password', { email })
-  } catch (error: any) {
-    if (typeof error?.status === 'number') {
-      return
-    }
-    throw error
-  }
+  await post('/api/v1/auth/forgot-password', { email })
 }
 
 /**

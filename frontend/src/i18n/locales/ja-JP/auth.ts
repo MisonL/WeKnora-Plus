@@ -93,6 +93,7 @@ export default {
     forgotMailDisabled: 'この環境ではメール配信が設定されていないため、リセットメールを送信できません。管理者にお問い合わせください。',
     forgotResend: '別のアドレスに送信',
     passwordPolicyError: '新しいパスワードがパスワードポリシーを満たしていません',
+    tooManyRequests: '試行回数が多すぎます。1 分ほど待ってから再度お試しください。',
     loginError: 'ログインに失敗しました。メールアドレスまたはパスワードを確認してください',
     loginErrorRetry: 'ログインに失敗しました。しばらくしてから再試行してください',
     registerError: '登録に失敗しました。しばらくしてから再試行してください',

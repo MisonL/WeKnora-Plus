@@ -16,8 +16,8 @@
     </t-form>
 
     <template v-else>
-      <t-alert theme="success" :message="$t('auth.forgotSent')" class="reset-alert" />
-      <t-alert v-if="!mailEnabled" theme="warning" :message="$t('auth.forgotMailDisabled')" class="reset-alert" />
+      <t-alert v-if="mailEnabled" theme="success" :message="$t('auth.forgotSent')" class="reset-alert" />
+      <t-alert v-else theme="warning" :message="$t('auth.forgotMailDisabled')" class="reset-alert" />
       <p class="reset-hint">{{ $t('auth.forgotSentHint') }}</p>
       <t-button variant="text" class="reset-resend" @click="restart">{{ $t('auth.forgotResend') }}</t-button>
     </template>
@@ -63,12 +63,10 @@ const handleSubmit = async () => {
   loading.value = true
   error.value = ''
   try {
-    // The response is the same whether or not the address exists; only a
-    // transport failure (offline, timeout) surfaces as an error here.
     await requestPasswordReset(form.email.trim())
     submitted.value = true
   } catch (e: any) {
-    error.value = e?.message || t('auth.resetFailed')
+    error.value = e?.status === 429 ? t('auth.tooManyRequests') : e?.message || t('auth.resetFailed')
   } finally {
     loading.value = false
   }
@@ -77,6 +75,7 @@ const handleSubmit = async () => {
 const restart = () => {
   submitted.value = false
   error.value = ''
+  form.email = ''
 }
 </script>
 

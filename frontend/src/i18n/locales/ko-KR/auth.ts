@@ -753,6 +753,7 @@ export default {
     forgotMailDisabled: '이 배포에서는 이메일 발송이 구성되지 않아 재설정 메일을 보낼 수 없습니다. 관리자에게 문의하세요.',
     forgotResend: '다른 주소로 보내기',
     passwordPolicyError: '새 비밀번호가 비밀번호 정책을 충족하지 않습니다',
+    tooManyRequests: '시도가 너무 많습니다. 잠시 후 다시 시도하세요.',
     loginError: '로그인 오류, 이메일 또는 비밀번호를 확인해주세요',
     loginErrorRetry: '로그인 오류, 나중에 다시 시도해주세요',
     registerError: '가입 오류, 나중에 다시 시도해주세요',

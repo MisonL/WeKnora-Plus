@@ -93,6 +93,7 @@ export default {
     forgotMailDisabled: 'This deployment has no email delivery configured, so a reset email cannot be sent. Contact your administrator.',
     forgotResend: 'Send to a different address',
     passwordPolicyError: 'The new password does not meet the password policy.',
+    tooManyRequests: 'Too many attempts. Please wait a minute and try again.',
     loginError: 'Login error, please check email or password',
     loginErrorRetry: 'Login error, please try again later',
     registerError: 'Registration error, please try again later',
