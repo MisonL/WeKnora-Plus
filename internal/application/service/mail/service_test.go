@@ -760,10 +760,29 @@ func TestHandleSendRejectsUnboundSealedShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = svc.HandleSend(context.Background(), asynq.NewTask(types.TypeMailSend, payload))
-	if err == nil || !strings.Contains(err.Error(), "not a recognized envelope") {
+	if err == nil || !errors.Is(err, asynq.SkipRetry) ||
+		!strings.Contains(err.Error(), "not a recognized envelope") {
 		t.Fatalf("an unbound sealed shape must be a permanent error, got %v", err)
 	}
 	if len(sender.sent) != 0 {
 		t.Fatalf("an unbound sealed task must not deliver anything: %+v", sender.sent)
+	}
+
+	// A value without the enc:v1: prefix can never become an envelope
+	// either; it must archive immediately instead of burning the retry
+	// budget on a rotated key that cannot help it.
+	unsealed, err := json.Marshal(interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplatePasswordReset, Locale: "zh",
+		SealedVars: "not-an-envelope",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = svc.HandleSend(context.Background(), asynq.NewTask(types.TypeMailSend, unsealed))
+	if err == nil || !errors.Is(err, asynq.SkipRetry) {
+		t.Fatalf("a payload without the enc:v1: prefix must skip retry, got %v", err)
+	}
+	if len(sender.sent) != 0 {
+		t.Fatalf("a prefixless sealed task must not deliver anything: %+v", sender.sent)
 	}
 }

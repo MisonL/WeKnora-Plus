@@ -9,6 +9,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 
+	apprepo "github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -246,6 +247,24 @@ func TestRefreshTokenGenerationReadFailureStillTearsDown(t *testing.T) {
 	require.Equal(t, []int64{0}, tokenRepo.conditionalCalls,
 		"the teardown must be attempted even when the pre-check read failed")
 	require.Equal(t, []string{"user-1"}, tokenRepo.revokedUserIDs)
+}
+
+// A token for an account that no longer exists is rejected without replay
+// bookkeeping: there is no live session to tear down, and the conditional
+// update would be a guaranteed no-op, so marking and logging on every
+// presentation would only pollute the audit trail.
+func TestRefreshTokenDeletedUserSkipsTeardown(t *testing.T) {
+	ctx := context.Background()
+	svc, tokenRepo, _, refresh := activeRefreshFixture(t)
+	tokenRepo.tokens[refresh].IsRevoked = true
+	svc.userRepo.(*stubUserRepoForAuth).getUserByIDErr = apprepo.ErrUserNotFound
+
+	_, _, err := svc.RefreshToken(ctx, refresh)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "revoked")
+	require.Zero(t, tokenRepo.markCalls)
+	require.Empty(t, tokenRepo.conditionalCalls)
+	require.Empty(t, tokenRepo.revokedUserIDs)
 }
 
 // An access token older than the user's current generation is rejected by

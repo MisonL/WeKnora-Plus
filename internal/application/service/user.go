@@ -1840,7 +1840,8 @@ func (s *userService) RefreshToken(
 		// and its conditional update re-checks the generation atomically, so
 		// a transient read failure cannot keep a replayed token alive.
 		if tokenRecord != nil {
-			if s.refreshTokenPredatesGeneration(ctx, userID, tokenRecord.Generation) {
+			stale, gone := s.refreshTokenPredatesGeneration(ctx, userID, tokenRecord.Generation)
+			if stale || gone {
 				return "", "", errors.New("refresh token is revoked")
 			}
 			s.markRefreshTokenReuse(ctx, refreshTokenString, userID)
@@ -1942,23 +1943,31 @@ func (s *userService) RefreshToken(
 }
 
 // refreshTokenPredatesGeneration reports whether the token was minted
-// before the user's current session generation, i.e. it was swept by a bulk
-// revoke rather than replayed within the live generation. A failed
+// before the user's current session generation, i.e. it was swept by a
+// bulk revoke rather than replayed within the live generation. A failed
 // generation read reports false: the conditional teardown that follows
 // re-checks the generation atomically inside its transaction, so proceeding
 // is safe and a transient read failure cannot be exploited to keep a
-// replayed token in circulation.
+// replayed token in circulation. gone=true reports that the account itself
+// no longer exists: there is no live session to tear down and the
+// conditional update would be a guaranteed no-op, so the caller rejects
+// without the replay bookkeeping (and without error-log noise on every
+// presentation of a deleted account's token).
 func (s *userService) refreshTokenPredatesGeneration(
 	ctx context.Context, userID string, tokenGeneration int64,
-) bool {
+) (stale, gone bool) {
 	user, err := s.userRepo.GetUserByID(ctx, userID)
-	if err != nil || user == nil {
-		if err != nil {
-			logger.Errorf(ctx, "refresh token generation check failed for user %s: %v", userID, err)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			return false, true
 		}
-		return false
+		logger.Errorf(ctx, "refresh token generation check failed for user %s: %v", userID, err)
+		return false, false
 	}
-	return tokenGeneration < user.SessionsGeneration
+	if user == nil {
+		return false, true
+	}
+	return tokenGeneration < user.SessionsGeneration, false
 }
 
 // revokeMintedPair tears down the tokens a racing rotation just minted
