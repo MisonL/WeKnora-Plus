@@ -547,3 +547,16 @@ func TestRenderTemplates(t *testing.T) {
 		t.Fatalf("notice template: %v %q", err, body)
 	}
 }
+
+// A template variable containing a line break would inject headers into
+// the subject; Render must reject it so the queue treats it as a bad
+// payload instead of retrying a send that can never succeed.
+func TestRenderRejectsSubjectHeaderInjection(t *testing.T) {
+	_, _, err := Render(TemplateInvitation, "zh", map[string]string{
+		"TenantName": "A\nBcc: evil@example.com", "InviterName": "I",
+		"InviteURL": "https://x/login", "ExpiresAt": "tomorrow",
+	})
+	if err == nil {
+		t.Fatal("a subject with line breaks must fail the render")
+	}
+}

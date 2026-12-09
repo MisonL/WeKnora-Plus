@@ -165,6 +165,12 @@ func Render(name, locale string, vars map[string]string) (subject, body string, 
 	if err != nil {
 		return "", "", err
 	}
+	// A variable carrying a line break (e.g. a tenant name with "\n")
+	// would inject headers into the subject; reject it here so the bad
+	// payload is permanent instead of failing every retry at send time.
+	if strings.ContainsAny(subject, "\r\n") {
+		return "", "", fmt.Errorf("mail template %q rendered a subject with line breaks", name)
+	}
 	body, err = render("body", content.body)
 	if err != nil {
 		return "", "", err

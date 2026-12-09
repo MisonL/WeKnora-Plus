@@ -121,3 +121,21 @@ func TestAsynqMiddleware_StandaloneTrace(t *testing.T) {
 		t.Error("standalone run should open a worker span")
 	}
 }
+
+// The Langfuse span input for a mail task must never carry the recipient
+// or template variables; only the template name is exposed.
+func TestMailSpanInputRedactsPayload(t *testing.T) {
+	payload := []byte(`{"to":"invitee@example.com","template":"invitation",` +
+		`"vars":{"InviteURL":"https://x/login","TenantName":"秘密空间"}}`)
+	got := mailSpanInput(payload)
+	m := got.(map[string]interface{})
+	if m["redacted"] != true || m["template"] != "invitation" {
+		t.Fatalf("unexpected summary: %#v", m)
+	}
+	blob, _ := json.Marshal(m)
+	for _, secret := range []string{"invitee@example.com", "秘密空间", "https://x/login"} {
+		if strings.Contains(string(blob), secret) {
+			t.Fatalf("span input must not contain %q: %s", secret, blob)
+		}
+	}
+}

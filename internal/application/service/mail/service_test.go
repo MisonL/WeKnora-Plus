@@ -490,3 +490,57 @@ func TestUndecryptablePasswordIsConfigFailure(t *testing.T) {
 		t.Fatalf("decrypt failures must stay retryable, got %v", err)
 	}
 }
+
+func TestDeliveryErrorScrubsTemplateVariables(t *testing.T) {
+	settings := configuredSettings()
+	svc, sender, _ := newTestService(settings)
+	// A relay echoing the body must not leak the tenant/inviter names into
+	// the persisted failure text.
+	sender.err = &mailer.SendError{
+		Category: mailer.CategoryProtocol,
+		Err:      errors.New("554 rejected message from 测试空间 invited by Alice"),
+	}
+
+	err := svc.SendNow(context.Background(), interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplateInvitation, Locale: "zh",
+		Vars: map[string]string{
+			"TenantName": "测试空间", "InviterName": "Alice",
+			"InviteURL": "https://x/login", "ExpiresAt": "2026-12-16 09:00 UTC",
+		},
+	})
+	if err == nil {
+		t.Fatal("expected a delivery error")
+	}
+	for _, leak := range []string{"测试空间", "Alice"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Fatalf("error must not contain template variable %q: %q", leak, err.Error())
+		}
+	}
+	if got := classify(err); got != mailer.CategoryProtocol {
+		t.Fatalf("classification lost: %q", got)
+	}
+}
+
+func TestConfigFailureDoesNotConsumeQuota(t *testing.T) {
+	settings := configuredSettings()
+	settings.ints["mail.rate_limit_per_domain_hour"] = 1
+	settings.strs["mail.smtp.host"] = ""
+	svc, sender, _ := newTestService(settings)
+
+	msg := interfaces.MailMessage{To: "a@corp.com", Template: mailer.TemplateTest}
+	for i := 0; i < 2; i++ {
+		err := svc.SendNow(context.Background(), msg)
+		if got := classify(err); got != mailer.CategoryConfig {
+			t.Fatalf("attempt %d: expected config, got %v", i, err)
+		}
+	}
+	// After the operator repairs the host, the first real send still fits
+	// the hourly quota because failed config attempts never counted.
+	settings.strs["mail.smtp.host"] = "smtp.example.com"
+	if err := svc.SendNow(context.Background(), msg); err != nil {
+		t.Fatalf("repaired config must send within quota: %v", err)
+	}
+	if len(sender.sent) != 1 {
+		t.Fatalf("deliveries: %d", len(sender.sent))
+	}
+}

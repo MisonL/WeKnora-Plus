@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -20,6 +21,11 @@ import (
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 )
+
+// invitationEmailTimeout bounds the detached notification goroutine: the
+// invitee notification is best-effort and must never hold a lookup or an
+// asynq client call indefinitely.
+const invitationEmailTimeout = 30 * time.Second
 
 // TenantInvitationHandler exposes the tenant-scoped CRUD on the
 // `tenant_invitations` table plus the user-self-service inbox endpoints
@@ -426,32 +432,42 @@ func (h *TenantInvitationHandler) enqueueInvitationEmail(
 			"invitation %d: no absolute FRONTEND_BASE_URL; skipping notification email", inv.ID)
 		return
 	}
-	tenantName := ""
-	if h.tenantService != nil {
-		tenant, tenantErr := h.tenantService.GetTenantByID(ctx, inv.TenantID)
-		if tenantErr != nil {
-			logger.Warnf(ctx, "invitation %d: tenant name lookup failed: %v", inv.ID, tenantErr)
-		} else if tenant != nil {
-			tenantName = tenant.Name
+	// Everything left is slow and best-effort: a tenant-name lookup and an
+	// asynq enqueue (a Redis round-trip). Run it on a detached goroutine so
+	// a stalled Redis or tenant row never delays the 201 the creator is
+	// waiting on; the request context dies with the response, hence
+	// WithoutCancel + an explicit budget.
+	notifyCtx, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx), invitationEmailTimeout)
+	go func() {
+		defer cancel()
+		tenantName := ""
+		if h.tenantService != nil {
+			tenant, tenantErr := h.tenantService.GetTenantByID(notifyCtx, inv.TenantID)
+			if tenantErr != nil {
+				logger.Warnf(notifyCtx, "invitation %d: tenant name lookup failed: %v", inv.ID, tenantErr)
+			} else if tenant != nil {
+				tenantName = tenant.Name
+			}
 		}
-	}
-	if tenantName == "" {
-		tenantName = "WeKnora-Plus"
-	}
-	if inviterName == "" {
-		inviterName = "管理员"
-	}
-	vars := map[string]string{
-		"TenantName":  tenantName,
-		"InviterName": inviterName,
-		"InviteURL":   strings.TrimRight(base, "/") + "/login",
-		"ExpiresAt":   inv.ExpiresAt.Format("2006-01-02 15:04 MST"),
-	}
-	if err := h.mailSvc.EnqueueAsync(ctx, interfaces.MailMessage{
-		To: invitee.Email, Template: mailer.TemplateInvitation, Locale: "zh", Vars: vars,
-	}); err != nil {
-		logger.Warnf(ctx, "invitation %d: enqueue notification email failed: %v", inv.ID, err)
-	}
+		if tenantName == "" {
+			tenantName = "WeKnora-Plus"
+		}
+		if inviterName == "" {
+			inviterName = "管理员"
+		}
+		vars := map[string]string{
+			"TenantName":  tenantName,
+			"InviterName": inviterName,
+			"InviteURL":   strings.TrimRight(base, "/") + "/login",
+			"ExpiresAt":   inv.ExpiresAt.Format("2006-01-02 15:04 MST"),
+		}
+		if err := h.mailSvc.EnqueueAsync(notifyCtx, interfaces.MailMessage{
+			To: invitee.Email, Template: mailer.TemplateInvitation, Locale: "zh", Vars: vars,
+		}); err != nil {
+			logger.Warnf(notifyCtx, "invitation %d: enqueue notification email failed: %v", inv.ID, err)
+		}
+	}()
 }
 
 // RevokeInvitation godoc

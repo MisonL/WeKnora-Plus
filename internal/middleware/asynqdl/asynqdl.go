@@ -16,6 +16,7 @@ package asynqdl
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 	"unicode/utf8"
 
@@ -38,10 +39,11 @@ import (
 //
 //   - Tasks that fail (handler returns non-nil) trigger an inspection of
 //     asynq's retry counters. We only record on the FINAL retry —
-//     i.e. when GetRetryCount(ctx) >= GetMaxRetry(ctx). Earlier failures
-//     are still reported up to asynq for backoff/retry but do not
-//     create dead-letter rows; otherwise we'd write one row per
-//     transient hiccup.
+//     i.e. when GetRetryCount(ctx) >= GetMaxRetry(ctx) — or as soon as
+//     the error wraps asynq.SkipRetry, which makes asynq archive the
+//     task on the spot. Earlier retryable failures are still reported
+//     up to asynq for backoff/retry but do not create dead-letter rows;
+//     otherwise we'd write one row per transient hiccup.
 //
 //   - Insert is best-effort: a DB error is logged and swallowed. The
 //     middleware never alters the task error returned to the caller.
@@ -70,7 +72,10 @@ func MiddlewareWithCallback(repo interfaces.TaskDeadLetterRepository, cb OnDeadL
 			if err == nil {
 				return nil
 			}
-			if !isFinalAttempt(ctx) {
+			// A SkipRetry error makes asynq archive the task immediately,
+			// regardless of the remaining retry budget, so the dead letter
+			// has to be recorded now — there is no "final attempt" later.
+			if !isFinalAttempt(ctx) && !errors.Is(err, asynq.SkipRetry) {
 				return err
 			}
 			attempts := 0
@@ -122,13 +127,22 @@ func Middleware(repo interfaces.TaskDeadLetterRepository) asynq.MiddlewareFunc {
 // in that case we conservatively report "final" so test setups that
 // invoke the middleware directly still exercise the insert path.
 func isFinalAttempt(ctx context.Context) bool {
-	retried, retriedOK := asynq.GetRetryCount(ctx)
-	maxRetry, maxOK := asynq.GetMaxRetry(ctx)
+	retried, retriedOK := getRetryCount(ctx)
+	maxRetry, maxOK := getMaxRetry(ctx)
 	if !retriedOK || !maxOK {
 		return true
 	}
 	return retried >= maxRetry
 }
+
+// getRetryCount/getMaxRetry are seams over asynq's context readers:
+// asynq exposes no public way to plant retry counters into a context,
+// and the SkipRetry short-circuit in the middleware only changes
+// behaviour on a NON-final attempt, so tests need to fake the counters.
+var (
+	getRetryCount = asynq.GetRetryCount
+	getMaxRetry   = asynq.GetMaxRetry
+)
 
 // buildDeadLetter constructs a TaskDeadLetter from the task and the
 // final error. The payload extraction is deliberately schema-agnostic:

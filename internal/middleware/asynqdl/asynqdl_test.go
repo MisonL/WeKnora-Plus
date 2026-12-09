@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -281,5 +282,64 @@ func TestBuildDeadLetter_RedactsMailPayload(t *testing.T) {
 		if strings.Contains(raw, secret) {
 			t.Fatalf("dead-letter payload must not contain %q: %s", secret, raw)
 		}
+	}
+}
+
+// stubRetryCounters plants fake retry counters so isFinalAttempt sees a
+// non-final attempt. asynq exposes no public way to inject these into a
+// context, hence the package-level seams in asynqdl.go.
+func stubRetryCounters(t *testing.T, retried, max int) {
+	t.Helper()
+	origRetry, origMax := getRetryCount, getMaxRetry
+	getRetryCount = func(context.Context) (int, bool) { return retried, true }
+	getMaxRetry = func(context.Context) (int, bool) { return max, true }
+	t.Cleanup(func() {
+		getRetryCount, getMaxRetry = origRetry, origMax
+	})
+}
+
+func TestMiddleware_NonFinalPlainFailure_NoInsert(t *testing.T) {
+	repo := &fakeRepo{}
+	stubRetryCounters(t, 1, 5)
+	gotErr := runMiddleware(repo, "wiki:ingest", []byte(`{"tenant_id":1}`), errors.New("boom"))
+	if gotErr == nil {
+		t.Fatal("a retryable failure must propagate so asynq backs off and retries")
+	}
+	if got := repo.rowCount(); got != 0 {
+		t.Fatalf("a retryable failure must not write a dead-letter row, got %d", got)
+	}
+}
+
+// asynq archives a task immediately when the handler error wraps
+// asynq.SkipRetry, regardless of the remaining retry budget. The dead
+// letter must therefore be recorded on the spot — waiting for the final
+// attempt would never come, and the failure (plus its redacted payload)
+// would vanish without a trace.
+func TestMiddleware_NonFinalSkipRetry_RecordsRow(t *testing.T) {
+	repo := &fakeRepo{}
+	stubRetryCounters(t, 1, 5)
+	payload := []byte(`{"template":"password_reset","to":"a@example.com",` +
+		`"vars":{"ResetURL":"https://nora.example.com/reset?t=bearer-secret"}}`)
+	skipErr := fmt.Errorf("%w: bad payload", asynq.SkipRetry)
+	gotErr := runMiddleware(repo, types.TypeMailSend, payload, skipErr)
+	if !errors.Is(gotErr, asynq.SkipRetry) {
+		t.Fatalf("SkipRetry must propagate to asynq, got %v", gotErr)
+	}
+	if got := repo.rowCount(); got != 1 {
+		t.Fatalf("SkipRetry is archived immediately; expected one dead letter, got %d", got)
+	}
+	row := repo.captureRow(0)
+	if row.TaskType != types.TypeMailSend {
+		t.Errorf("task_type: got %q", row.TaskType)
+	}
+	var stored map[string]any
+	if err := json.Unmarshal(row.Payload, &stored); err != nil {
+		t.Fatalf("dead-letter payload must stay valid JSON: %v", err)
+	}
+	if stored["redacted"] != true || stored["template"] != "password_reset" {
+		t.Errorf("mail payload must be redacted with the template kept: %s", row.Payload)
+	}
+	if strings.Contains(string(row.Payload), "bearer-secret") {
+		t.Fatalf("bearer secret leaked into the dead letter: %s", row.Payload)
 	}
 }

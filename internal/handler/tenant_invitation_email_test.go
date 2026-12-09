@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,13 +20,42 @@ import (
 // asserted without a real queue or SMTP server.
 type inviteMailSvc struct {
 	interfaces.MailService
+	mu   sync.Mutex
 	sent []interfaces.MailMessage
 	err  error
 }
 
 func (s *inviteMailSvc) EnqueueAsync(_ context.Context, msg interfaces.MailMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.sent = append(s.sent, msg)
 	return s.err
+}
+
+// messages returns a snapshot; the enqueue now runs on a detached
+// goroutine, so tests must not read the slice directly.
+func (s *inviteMailSvc) messages() []interfaces.MailMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]interfaces.MailMessage(nil), s.sent...)
+}
+
+// waitSent blocks until want messages have been enqueued or two seconds
+// pass. The invitation flow hands mail off to a goroutine, so the
+// response no longer implies the enqueue has happened yet.
+func (s *inviteMailSvc) waitSent(t *testing.T, want int) []interfaces.MailMessage {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		msgs := s.messages()
+		if len(msgs) >= want {
+			return msgs
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %d enqueued messages, got %d", want, len(msgs))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // inviteSettingsSvc controls both mail.enabled (the new pre-check) and
@@ -151,10 +181,11 @@ func TestCreateInvitationSendsEmail(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status: %d body=%s", rec.Code, rec.Body.String())
 	}
-	if len(mail.sent) != 1 {
-		t.Fatalf("enqueued messages: %d", len(mail.sent))
+	msgs := mail.waitSent(t, 1)
+	if len(msgs) != 1 {
+		t.Fatalf("enqueued messages: %d", len(msgs))
 	}
-	msg := mail.sent[0]
+	msg := msgs[0]
 	if msg.To != "invitee@example.com" {
 		t.Fatalf("recipient: %q", msg.To)
 	}
@@ -222,8 +253,8 @@ func TestInvitationEmailSkipsWithoutAbsoluteBaseURL(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status: %d", rec.Code)
 	}
-	if len(mail.sent) != 0 {
-		t.Fatalf("a relative /login must not be emailed: %+v", mail.sent)
+	if got := mail.messages(); len(got) != 0 {
+		t.Fatalf("a relative /login must not be emailed: %+v", got)
 	}
 }
 
@@ -240,8 +271,8 @@ func TestInvitationEmailSkippedWhenMailDisabledOrAutoAccept(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/tenants/42/invitations", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(rec, req)
-	if len(mail.sent) != 0 {
-		t.Fatalf("mail disabled but enqueued: %+v", mail.sent)
+	if got := mail.messages(); len(got) != 0 {
+		t.Fatalf("mail disabled but enqueued: %+v", got)
 	}
 
 	// auto-accept: the early-return branch must never enqueue.
@@ -255,8 +286,8 @@ func TestInvitationEmailSkippedWhenMailDisabledOrAutoAccept(t *testing.T) {
 	req2 := httptest.NewRequest(http.MethodPost, "/tenants/42/invitations", bytes.NewReader(body))
 	req2.Header.Set("Content-Type", "application/json")
 	router2.ServeHTTP(rec2, req2)
-	if len(mail2.sent) != 0 {
-		t.Fatalf("auto-accept path must not enqueue: %+v", mail2.sent)
+	if got := mail2.messages(); len(got) != 0 {
+		t.Fatalf("auto-accept path must not enqueue: %+v", got)
 	}
 }
 
@@ -276,12 +307,13 @@ func TestInvitationEmailFallsBackOnLookupFailures(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(rec, req)
 
-	if len(mail.sent) != 1 {
-		t.Fatalf("enqueued messages: %d", len(mail.sent))
+	msgs := mail.waitSent(t, 1)
+	if len(msgs) != 1 {
+		t.Fatalf("enqueued messages: %d", len(msgs))
 	}
-	if mail.sent[0].Vars["TenantName"] != "WeKnora-Plus" ||
-		mail.sent[0].Vars["InviterName"] != "管理员" {
-		t.Fatalf("neutral fallbacks missing: %+v", mail.sent[0].Vars)
+	if msgs[0].Vars["TenantName"] != "WeKnora-Plus" ||
+		msgs[0].Vars["InviterName"] != "管理员" {
+		t.Fatalf("neutral fallbacks missing: %+v", msgs[0].Vars)
 	}
 }
 
@@ -291,4 +323,59 @@ type failingInviteTenantSvc struct {
 
 func (failingInviteTenantSvc) GetTenantByID(context.Context, uint64) (*types.Tenant, error) {
 	return nil, errors.New("tenant lookup down")
+}
+
+// slowInviteMailSvc models a stalled Redis: the enqueue call itself is
+// slow, not failing. It must not sit on the invitation-create path.
+type slowInviteMailSvc struct {
+	inviteMailSvc
+	delay time.Duration
+}
+
+func (s *slowInviteMailSvc) EnqueueAsync(ctx context.Context, msg interfaces.MailMessage) error {
+	time.Sleep(s.delay)
+	return s.inviteMailSvc.EnqueueAsync(ctx, msg)
+}
+
+// slowInviteTenantSvc models a slow tenant-name lookup, the other piece
+// of the notification flow that used to run before the 201 was written.
+type slowInviteTenantSvc struct {
+	interfaces.TenantService
+	delay time.Duration
+	name  string
+}
+
+func (s *slowInviteTenantSvc) GetTenantByID(_ context.Context, id uint64) (*types.Tenant, error) {
+	time.Sleep(s.delay)
+	return &types.Tenant{ID: id, Name: s.name}, nil
+}
+
+func TestCreateInvitationDoesNotBlockOnMail(t *testing.T) {
+	t.Setenv("FRONTEND_BASE_URL", "https://nora.example.com")
+	mail := &slowInviteMailSvc{delay: 500 * time.Millisecond}
+	h, _ := newInviteEmailHandler(nil)
+	h.mailSvc = mail
+	h.tenantService = &slowInviteTenantSvc{delay: 500 * time.Millisecond, name: "测试空间"}
+	router := newInviteEmailRouter(h)
+
+	body := []byte(`{"email":"invitee@example.com","role":"viewer"}`)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/tenants/42/invitations", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	start := time.Now()
+	router.ServeHTTP(rec, req)
+	elapsed := time.Since(start)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status: %d body=%s", rec.Code, rec.Body.String())
+	}
+	// Both fake delays are 500ms; the response must land well before
+	// either of them could have finished inline.
+	if elapsed > 250*time.Millisecond {
+		t.Fatalf("201 must not wait for the notification flow; took %v", elapsed)
+	}
+	msgs := mail.waitSent(t, 1)
+	if msgs[0].Vars["TenantName"] != "测试空间" {
+		t.Fatalf("async hydration lost the tenant name: %+v", msgs[0].Vars)
+	}
 }

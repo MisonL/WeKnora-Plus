@@ -109,13 +109,14 @@ func (s *Service) config(ctx context.Context) (mailer.Config, error) {
 // SendTest delivers the test template synchronously. It bypasses the
 // enabled switch and the rate limiter by design.
 func (s *Service) SendTest(ctx context.Context, to string) error {
-	subject, body, err := mailer.Render(mailer.TemplateTest, "zh", map[string]string{
+	vars := map[string]string{
 		"SentAt": s.now().Format("2006-01-02 15:04:05 MST"),
-	})
+	}
+	subject, body, err := mailer.Render(mailer.TemplateTest, "zh", vars)
 	if err != nil {
 		return err
 	}
-	return s.deliver(ctx, to, subject, body, false)
+	return s.deliver(ctx, to, subject, body, vars, false)
 }
 
 // SendNow delivers synchronously, honouring the enabled switch and the
@@ -129,7 +130,7 @@ func (s *Service) SendNow(ctx context.Context, msg interfaces.MailMessage) error
 	if err != nil {
 		return err
 	}
-	return s.deliver(ctx, msg.To, subject, body, true)
+	return s.deliver(ctx, msg.To, subject, body, msg.Vars, true)
 }
 
 // EnqueueAsync schedules a delivery. The rendered content is intentionally
@@ -178,17 +179,28 @@ func (s *Service) HandleSend(ctx context.Context, task *asynq.Task) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
 	}
-	return s.deliver(ctx, msg.To, subject, body, true)
+	return s.deliver(ctx, msg.To, subject, body, msg.Vars, true)
 }
 
 // deliver performs the send and records the outcome. enforceLimit controls
-// the per-domain cap (test sends bypass it).
-func (s *Service) deliver(ctx context.Context, to, subject, body string, enforceLimit bool) error {
+// the per-domain cap (test sends bypass it). vars are the template
+// variables whose values must never surface on the error chain.
+func (s *Service) deliver(
+	ctx context.Context, to, subject, body string, vars map[string]string, enforceLimit bool,
+) error {
 	cfg, err := s.config(ctx)
 	if err != nil {
 		// Unresolvable/undecryptable configuration is a config-category
 		// failure so the admin UI surfaces "config" instead of a bare
 		// "error".
+		err = &mailer.SendError{Category: mailer.CategoryConfig, Err: err}
+		s.recordFailure(err)
+		return err
+	}
+	// Validate the full config before the limiter consumes quota: a
+	// missing host/from is repairable, and after the repair the same
+	// domain should not already be rate-limited by failed attempts.
+	if err := cfg.Validate(); err != nil {
 		err = &mailer.SendError{Category: mailer.CategoryConfig, Err: err}
 		s.recordFailure(err)
 		return err
@@ -211,7 +223,7 @@ func (s *Service) deliver(ctx context.Context, to, subject, body string, enforce
 		// Defence in depth: the password and the raw recipient must not
 		// ride along on the error chain that asynq persists (dead-letter,
 		// failure logs, admin test responses).
-		err = scrubSendError(err, to, cfg.Password)
+		err = scrubSendError(err, to, cfg.Password, vars)
 		s.recordFailure(err)
 		logger.Errorf(ctx, "[mail] delivery to %s failed: %s", maskAddress(to), classify(err))
 		return err
@@ -225,7 +237,7 @@ func (s *Service) deliver(ctx context.Context, to, subject, body string, enforce
 // delivery error while preserving the *mailer.SendError category, so
 // callers keep the classified shape and everything downstream (dead
 // letter, Lite failure log, admin response) sees scrubbed text only.
-func scrubSendError(err error, to, password string) error {
+func scrubSendError(err error, to, password string, vars map[string]string) error {
 	// The recipient may be given as a display-name form while a verbose
 	// relay echoes only the bare address (or vice versa); scrub both.
 	maskedTo := maskAddress(to)
@@ -243,6 +255,14 @@ func scrubSendError(err error, to, password string) error {
 		}
 		if bareTo != "" && bareTo != to && strings.Contains(text, bareTo) {
 			text = strings.ReplaceAll(text, bareTo, maskedTo)
+		}
+		// A relay that echoes the message body in its reply must not leak
+		// the template variables (tenant/inviter names now; reset links and
+		// codes once those flows are wired) into logs or dead letters.
+		for _, v := range vars {
+			if len(v) >= 2 && strings.Contains(text, v) {
+				text = strings.ReplaceAll(text, v, "***")
+			}
 		}
 		return text
 	}
