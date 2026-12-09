@@ -829,7 +829,8 @@ func (s *systemSettingService) GetStringList(ctx context.Context, key string, en
 			}
 			return v
 		}
-		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as string_list, falling back", key, rawForLog(key, raw))
+		safeRaw := rawForLog(key, raw)
+		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as string_list, falling back", key, safeRaw)
 	}
 	if envName != "" {
 		if raw := os.Getenv(envName); raw != "" {

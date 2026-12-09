@@ -59,7 +59,10 @@ type inviteCreatingSvc struct {
 	inv *types.TenantInvitation
 }
 
-func (s *inviteCreatingSvc) Create(_ context.Context, tenantID uint64, userID string, role types.TenantRole, _ *string, _ string) (*types.TenantInvitation, error) {
+func (s *inviteCreatingSvc) Create(
+	_ context.Context, tenantID uint64, userID string,
+	role types.TenantRole, _ *string, _ string,
+) (*types.TenantInvitation, error) {
 	inv := *s.inv
 	inv.TenantID = tenantID
 	inv.InviteeUserID = userID

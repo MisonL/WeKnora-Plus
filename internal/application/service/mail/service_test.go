@@ -166,8 +166,10 @@ func TestDeliveryFailureIsClassifiedAndRedacted(t *testing.T) {
 	// A hostile reply that echoes the credentials and the recipient, the
 	// way a verbose relay would. Both must be scrubbed before the error
 	// reaches the handler response or the asynq failure log.
-	sender.err = &mailer.SendError{Category: mailer.CategoryAuth,
-		Err: errors.New("535 rejected password hunter2-secret for u@example.com")}
+	sender.err = &mailer.SendError{
+		Category: mailer.CategoryAuth,
+		Err:      errors.New("535 rejected password hunter2-secret for u@example.com"),
+	}
 
 	err := svc.SendNow(context.Background(), interfaces.MailMessage{
 		To: "u@example.com", Template: mailer.TemplateTest,
