@@ -22705,7 +22705,7 @@
                     "id": "system.get_components",
                     "risk": "read"
                 },
-                "x-agent-hint": "Returns app (release_tag, version, commit_id), database (dialect, migration_version, dirty, migration_failed), docreader (reachable, docreader_version, docreader_commit_id) and runtime (shape, uptime_seconds). Fields are flattened into one row; the docreader identity keys carry the docreader_ prefix to keep them distinct from the app. Compare release_tag with the expected release, not version strings alone. Frontend build identity is served separately at /version.json."
+                "x-agent-hint": "Returns app (release_tag, version, commit_id), database (dialect, migration_version, dirty, migration_failed), docreader (reachable, docreader_version, docreader_commit_id) and runtime (shape, uptime_seconds; the uptime key is omitted when the process does not know its start time). reachable is false when the docreader did not answer; a running docreader without an embedded identity reports true with an empty version. Fields are flattened into one row; the docreader identity keys carry the docreader_ prefix to keep them distinct from the app. Compare release_tag with the expected release, not version strings alone. Frontend build identity is served separately at /version.json."
             }
         },
         "/system/docreader/reconnect": {

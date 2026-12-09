@@ -6,15 +6,21 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	"github.com/Tencent/WeKnora/internal/runtime"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	secutils "github.com/Tencent/WeKnora/internal/utils"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // docReaderWithoutMetadata is a connected docreader whose transport cannot
@@ -37,13 +43,66 @@ func (r *countingDocReader) GetVersionInfo(context.Context) (string, string, err
 	return "0.9.1-r37", "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", nil
 }
 
-// failingDocReader is connected but the identity probe always fails.
-type failingDocReader struct{ *docparser.HTTPDocumentReader }
+// failingDocReader is connected but the identity probe always fails without a
+// gRPC status: the docreader is not answering.
+type failingDocReader struct {
+	*docparser.HTTPDocumentReader
+	probes atomic.Int64
+}
 
-func (failingDocReader) IsConnected() bool { return true }
+func (*failingDocReader) IsConnected() bool { return true }
 
-func (failingDocReader) GetVersionInfo(context.Context) (string, string, error) {
+func (r *failingDocReader) GetVersionInfo(context.Context) (string, string, error) {
+	r.probes.Add(1)
 	return "", "", errors.New("probe timed out")
+}
+
+// oldDocReader answers the identity probe with Unimplemented, like docreader
+// builds that predate GetInfo: alive, but without a build identity.
+type oldDocReader struct {
+	*docparser.HTTPDocumentReader
+	probes atomic.Int64
+}
+
+func (*oldDocReader) IsConnected() bool { return true }
+
+func (r *oldDocReader) GetVersionInfo(context.Context) (string, string, error) {
+	r.probes.Add(1)
+	return "", "", status.Error(codes.Unimplemented, "unknown method GetInfo")
+}
+
+// reconnectableDocReader is a full DocumentReader fake whose identity changes
+// when Reconnect succeeds, so cache invalidation is observable end to end.
+type reconnectableDocReader struct {
+	interfaces.DocumentReader
+	addr       atomic.Value // string
+	probes     atomic.Int64
+	reconnects atomic.Int64
+}
+
+func newReconnectableDocReader(version string) *reconnectableDocReader {
+	r := &reconnectableDocReader{}
+	r.addr.Store(version)
+	return r
+}
+
+func (*reconnectableDocReader) IsConnected() bool { return true }
+
+func (r *reconnectableDocReader) GetVersionInfo(context.Context) (string, string, error) {
+	r.probes.Add(1)
+	version := r.addr.Load().(string)
+	return version, "commit-of-" + version, nil
+}
+
+func (r *reconnectableDocReader) Reconnect(addr string) error {
+	r.reconnects.Add(1)
+	// Simulate switching to a replacement server with a new identity.
+	r.addr.Store("0.9.1-r38")
+	return nil
+}
+
+func (r *reconnectableDocReader) ListEngines(context.Context, map[string]string) ([]types.ParserEngineInfo, error) {
+	return nil, nil
 }
 
 // disconnectedDocReader is not connected; the identity probe must not run.
@@ -149,10 +208,11 @@ func TestDocReaderVersionProbeIsCached(t *testing.T) {
 		"the docreader identity probe must be cached; anonymous checks must not fan out per request")
 }
 
-func TestDocReaderProbeFailureKeepsLastKnownIdentity(t *testing.T) {
-	handler := &SystemHandler{documentReader: failingDocReader{}}
+func TestDocReaderProbeFailureKeepsLastKnownIdentityButReportsUnreachable(t *testing.T) {
+	handler := &SystemHandler{documentReader: &failingDocReader{}}
 	// A previous probe succeeded; the TTL has expired, and the next probe
-	// fails. The known identity must survive the failure.
+	// fails. The known identity must survive the failure, but the row must
+	// stop claiming the docreader is reachable.
 	handler.docReaderVersion = docReaderVersionSnapshot{
 		version: "0.9.1-r37", commitID: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
 		reachable: true, at: time.Now().Add(-time.Minute),
@@ -160,11 +220,21 @@ func TestDocReaderProbeFailureKeepsLastKnownIdentity(t *testing.T) {
 
 	rec := serveComponents(t, handler.GetSystemComponents)
 	require.Equal(t, http.StatusOK, rec.Code)
-	assert.Contains(t, rec.Body.String(), "0.9.1-r37")
+
+	var payload struct {
+		Data SystemComponentsResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+	assert.False(t, payload.Data.DocReader.Reachable,
+		"a docreader that stops answering must not report reachable; deploy gates rely on it")
+	assert.Equal(t, "0.9.1-r37", payload.Data.DocReader.Version,
+		"the last known identity stays visible for diagnostics")
+	assert.Equal(t, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", payload.Data.DocReader.CommitID)
 }
 
-func TestDocReaderProbeFailureCachesEmptyReachableAnswer(t *testing.T) {
-	handler := &SystemHandler{documentReader: failingDocReader{}}
+func TestDocReaderProbeFailureIsCachedAndReportsUnreachable(t *testing.T) {
+	reader := &failingDocReader{}
+	handler := &SystemHandler{documentReader: reader}
 
 	for range 2 {
 		rec := serveComponents(t, handler.GetSystemComponents)
@@ -174,10 +244,31 @@ func TestDocReaderProbeFailureCachesEmptyReachableAnswer(t *testing.T) {
 			Data SystemComponentsResponse `json:"data"`
 		}
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
-		assert.True(t, payload.Data.DocReader.Reachable,
-			"a connected reader stays reachable when the identity probe fails")
+		assert.False(t, payload.Data.DocReader.Reachable,
+			"a probe that gets no answer means unreachable")
 		assert.Empty(t, payload.Data.DocReader.Version)
 	}
+	assert.Equal(t, int64(1), reader.probes.Load(),
+		"a failed probe must be cached; otherwise every request pays the probe timeout")
+}
+
+func TestOldDocReaderWithoutGetInfoStaysReachable(t *testing.T) {
+	reader := &oldDocReader{}
+	handler := &SystemHandler{documentReader: reader}
+
+	for range 2 {
+		rec := serveComponents(t, handler.GetSystemComponents)
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		var payload struct {
+			Data SystemComponentsResponse `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+		// Unimplemented proves the server answered; it just predates GetInfo.
+		assert.True(t, payload.Data.DocReader.Reachable)
+		assert.Empty(t, payload.Data.DocReader.Version)
+	}
+	assert.Equal(t, int64(1), reader.probes.Load(), "the Unimplemented answer is cached too")
 }
 
 func TestDisconnectedDocReaderIsNotProbed(t *testing.T) {
@@ -196,16 +287,52 @@ func TestDisconnectedDocReaderIsNotProbed(t *testing.T) {
 		"an unreachable docreader must not receive identity probes")
 }
 
-func TestReconnectInvalidatesDocReaderVersionCache(t *testing.T) {
-	reader := &countingDocReader{}
+// serveReconnect drives the real ReconnectDocReader handler so the test
+// exercises the wiring between a successful reconnect and the identity cache.
+func serveReconnect(t *testing.T, handler *SystemHandler, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.Use(func(c *gin.Context) {
+		ctx := context.WithValue(c.Request.Context(), types.SystemAdminContextKey, true)
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+	})
+	engine.POST("/system/docreader/reconnect", handler.ReconnectDocReader)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/system/docreader/reconnect", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	engine.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestReconnectDocReaderInvalidatesDocReaderVersionCache(t *testing.T) {
+	// Reconnect validates the address for SSRF; whitelist the test host.
+	secutils.SetSSRFWhitelistFromRaw("docreader.test")
+	t.Cleanup(func() { secutils.SetSSRFWhitelistFromRaw("") })
+
+	reader := newReconnectableDocReader("0.9.1-r37")
 	handler := &SystemHandler{documentReader: reader}
 
-	require.Equal(t, http.StatusOK, serveComponents(t, handler.GetSystemComponents).Code)
-	handler.invalidateDocReaderVersion()
-	require.Equal(t, http.StatusOK, serveComponents(t, handler.GetSystemComponents).Code)
+	// First request caches the current identity.
+	rec := serveComponents(t, handler.GetSystemComponents)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), "0.9.1-r37")
+	require.Equal(t, int64(1), reader.probes.Load())
 
-	assert.Equal(t, int64(2), reader.probes.Load(),
+	// An operator reconnects to a replacement docreader; the handler must
+	// drop the cached identity so the next request probes the new server
+	// instead of serving the old answer for up to the TTL.
+	reconnectRec := serveReconnect(t, handler, `{"addr":"docreader.test:50051"}`)
+	require.Equal(t, http.StatusOK, reconnectRec.Code, reconnectRec.Body.String())
+	assert.Contains(t, reconnectRec.Body.String(), `"code":0`)
+	require.Equal(t, int64(1), reader.reconnects.Load())
+
+	rec = serveComponents(t, handler.GetSystemComponents)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), "0.9.1-r38",
 		"a reconnect must drop the cached identity so the next request re-probes")
+	assert.Equal(t, int64(2), reader.probes.Load())
 }
 
 func TestTypedNilDocReaderDoesNotPanic(t *testing.T) {
@@ -219,6 +346,13 @@ func TestTypedNilDocReaderDoesNotPanic(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
 	assert.False(t, payload.Data.DocReader.Reachable)
+
+	// Reconnect must refuse a typed-nil reader with an error response, not
+	// panic on the nil receiver.
+	secutils.SetSSRFWhitelistFromRaw("docreader.test")
+	t.Cleanup(func() { secutils.SetSSRFWhitelistFromRaw("") })
+	reconnectRec := serveReconnect(t, handler, `{"addr":"docreader.test:50051"}`)
+	assert.Equal(t, http.StatusInternalServerError, reconnectRec.Code, reconnectRec.Body.String())
 }
 
 func TestAnonymousComponentsIsOffByDefault(t *testing.T) {

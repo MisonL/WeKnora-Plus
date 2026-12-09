@@ -6,7 +6,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-if [ -z "${VITE_FRONTEND_COMMIT:-}" ] || [ -z "${VITE_RELEASE_TAG:-}" ]; then
+if [ -z "${VITE_FRONTEND_COMMIT:-}" ] || [ -z "${VITE_FRONTEND_VERSION:-}" ] || [ -z "${VITE_RELEASE_TAG:-}" ]; then
 	# shellcheck source=/dev/null
 	eval "$("$PROJECT_ROOT/scripts/get_version.sh" env)"
 fi

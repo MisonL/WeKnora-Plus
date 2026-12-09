@@ -453,9 +453,11 @@ func (h *SystemHandler) invalidateDocReaderVersion() {
 }
 
 // docReaderVersionInfo probes the running docreader for the build identity
-// embedded in its image. reachable reports whether the reader is connected;
-// transports without identity support (HTTP) stay reachable with an empty
-// version instead of failing the whole row. It is not an error for callers,
+// embedded in its image. reachable reports whether the docreader answered:
+// transports without identity support (HTTP) cannot be probed and stay
+// reachable, and an Unimplemented answer proves an old docreader is alive;
+// a probe that gets no answer at all reports unreachable while the last known
+// identity stays available for diagnostics. It is not an error for callers,
 // which must render the row as unavailable rather than fail.
 func (h *SystemHandler) docReaderVersionInfo(ctx context.Context) (version, commitID string, reachable bool) {
 	reader := h.readerOrNil()
@@ -480,14 +482,20 @@ func (h *SystemHandler) docReaderVersionInfo(ctx context.Context) (version, comm
 	defer cancel()
 	version, commitID, err := versionReader.GetVersionInfo(versionCtx)
 	if err != nil {
-		// A failed probe must not erase an identity that only a reconnect can
-		// change: keep the last known answer and retry after the TTL. The
-		// first failure (nothing known yet) caches an empty identity so a
-		// flapping docreader cannot serialize every request behind the
-		// one-second timeout; the reader is connected either way.
-		h.docReaderVersion.at = time.Now()
-		h.docReaderVersion.reachable = true
-		return h.docReaderVersion.version, h.docReaderVersion.commitID, true
+		// Cache failures for the TTL as well, or a flapping docreader
+		// serializes every request behind the probe timeout.
+		snapshot := docReaderVersionSnapshot{reachable: true, at: time.Now()}
+		if !docparser.IsVersionProbeUnsupported(err) {
+			// The docreader did not answer. Keep the identity that only a
+			// reconnect can change, but report reachability honestly: a
+			// deploy gate that trusts this flag must fail closed once the
+			// service stops responding.
+			snapshot.version = h.docReaderVersion.version
+			snapshot.commitID = h.docReaderVersion.commitID
+			snapshot.reachable = false
+		}
+		h.docReaderVersion = snapshot
+		return snapshot.version, snapshot.commitID, snapshot.reachable
 	}
 	h.docReaderVersion = docReaderVersionSnapshot{
 		version: version, commitID: commitID, reachable: true, at: time.Now(),
@@ -590,7 +598,7 @@ func (h *SystemHandler) buildComponentsResponse(ctx context.Context) SystemCompo
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @x-agent {"id":"system.get_components","risk":"read"}
-// @x-agent-hint "Returns app (release_tag, version, commit_id), database (dialect, migration_version, dirty, migration_failed), docreader (reachable, docreader_version, docreader_commit_id) and runtime (shape, uptime_seconds). Fields are flattened into one row; the docreader identity keys carry the docreader_ prefix to keep them distinct from the app. Compare release_tag with the expected release, not version strings alone. Frontend build identity is served separately at /version.json."
+// @x-agent-hint "Returns app (release_tag, version, commit_id), database (dialect, migration_version, dirty, migration_failed), docreader (reachable, docreader_version, docreader_commit_id) and runtime (shape, uptime_seconds; the uptime key is omitted when the process does not know its start time). reachable is false when the docreader did not answer; a running docreader without an embedded identity reports true with an empty version. Fields are flattened into one row; the docreader identity keys carry the docreader_ prefix to keep them distinct from the app. Compare release_tag with the expected release, not version strings alone. Frontend build identity is served separately at /version.json."
 // @Router       /system/components [get]
 func (h *SystemHandler) GetSystemComponents(c *gin.Context) {
 	ctx := logger.CloneContext(c.Request.Context())
@@ -762,13 +770,14 @@ func (h *SystemHandler) ReconnectDocReader(c *gin.Context) {
 		return
 	}
 
-	if h.documentReader == nil {
+	reader := h.readerOrNil()
+	if reader == nil {
 		c.JSON(500, gin.H{"code": 1, "msg": "document converter not initialized"})
 		return
 	}
 
 	prevAddr, _ := h.getDocReaderConnInfo()
-	if err := h.documentReader.Reconnect(addr); err != nil {
+	if err := reader.Reconnect(addr); err != nil {
 		logger.Errorf(ctx, "Failed to reconnect docreader to %s: %v",
 			docparser.RedactDocReaderAddr(addr), err)
 		c.JSON(200, gin.H{"code": 1, "msg": fmt.Sprintf("连接失败: %v", err)})
@@ -798,7 +807,7 @@ func (h *SystemHandler) ReconnectDocReader(c *gin.Context) {
 			}
 		}
 	}
-	remoteEngines := h.fetchRemoteEngines(ctx, h.documentReader, overrides)
+	remoteEngines := h.fetchRemoteEngines(ctx, reader, overrides)
 	engines := docparser.ListAllEngines(true, overrides, remoteEngines)
 
 	c.JSON(200, gin.H{
