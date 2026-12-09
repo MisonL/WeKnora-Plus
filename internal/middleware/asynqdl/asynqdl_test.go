@@ -259,8 +259,9 @@ func TestInferScope_Priority(t *testing.T) {
 // verification codes) into the dead-letter table; the template name is
 // kept for diagnosis.
 func TestBuildDeadLetter_RedactsMailPayload(t *testing.T) {
-	task := asynq.NewTask(types.TypeMailSend, []byte(
-		`{"to":"u@example.com","template":"password_reset","vars":{"ResetURL":"https://x/reset?t=sekret","Code":"123456"}}`))
+	payload := `{"to":"u@example.com","template":"password_reset",` +
+		`"vars":{"ResetURL":"https://x/reset?t=sekret","Code":"123456"}}`
+	task := asynq.NewTask(types.TypeMailSend, []byte(payload))
 	dl := buildDeadLetter(task, errors.New("connect: refused"), 5)
 	if dl == nil {
 		t.Fatal("dead letter must be produced")

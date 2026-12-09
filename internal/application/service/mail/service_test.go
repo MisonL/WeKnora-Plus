@@ -431,8 +431,10 @@ func TestScrubSendErrorMasksBothAddressForms(t *testing.T) {
 	settings := configuredSettings()
 	settings.strs["mail.smtp.password"] = "hunter2-secret"
 	svc, sender, _ := newTestService(settings)
-	sender.err = &mailer.SendError{Category: mailer.CategoryProtocol,
-		Err: errors.New(`501 bad recipient <"Ops Desk" <ops@example.com>>` + " (bare ops@example.com)")}
+	sender.err = &mailer.SendError{
+		Category: mailer.CategoryProtocol,
+		Err:      errors.New(`501 bad recipient <"Ops Desk" <ops@example.com>>` + " (bare ops@example.com)"),
+	}
 
 	err := svc.SendNow(context.Background(), interfaces.MailMessage{
 		To: `"Ops Desk" <ops@example.com>`, Template: mailer.TemplateTest,
