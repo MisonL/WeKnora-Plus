@@ -27,6 +27,12 @@ const (
 	passwordResetMaxEmailLength = 254
 )
 
+// forgotPasswordWorkSlots bounds the detached resolution goroutines: a
+// flood of requests against a stalled database must not pile up
+// unbounded background work. When every slot is busy the request is
+// dropped — the 200 is unchanged, and the user can simply retry.
+var forgotPasswordWorkSlots = make(chan struct{}, 32)
+
 // PasswordResetHandler serves the public forgot/reset-password flow.
 // Both endpoints are rate-limited by IP at the route layer; the service
 // adds a per-address cap and keeps every response indistinguishable so
@@ -79,23 +85,31 @@ func (h *PasswordResetHandler) ForgotPassword(c *gin.Context) {
 	// and its own recover (the gin Recovery middleware only guards the
 	// request goroutine).
 	if h.resetSvc != nil && len(email) <= passwordResetMaxEmailLength {
-		svc := h.resetSvc
-		base := frontendBaseURLFor(h.configInfo)
-		go func() {
-			workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forgotPasswordResolveTimeout)
-			defer cancel()
-			defer func() {
-				if r := recover(); r != nil {
-					logger.Warnf(workCtx, "[password-reset] request goroutine panicked: %v", r)
+		select {
+		case forgotPasswordWorkSlots <- struct{}{}:
+			svc := h.resetSvc
+			base := frontendBaseURLFor(h.configInfo)
+			go func() {
+				defer func() { <-forgotPasswordWorkSlots }()
+				workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forgotPasswordResolveTimeout)
+				defer cancel()
+				defer func() {
+					if r := recover(); r != nil {
+						logger.Warnf(workCtx, "[password-reset] request goroutine panicked: %v", r)
+					}
+				}()
+				if err := svc.RequestReset(workCtx, email, base); err != nil {
+					// Never surface the difference between "sent" and any
+					// internal failure: that difference is the enumeration
+					// signal.
+					logger.Warnf(workCtx, "[password-reset] request failed: %v", err)
 				}
 			}()
-			if err := svc.RequestReset(workCtx, email, base); err != nil {
-				// Never surface the difference between "sent" and any
-				// internal failure: that difference is the enumeration
-				// signal.
-				logger.Warnf(workCtx, "[password-reset] request failed: %v", err)
-			}
-		}()
+		default:
+			// Saturated: drop the work silently. The response stays
+			// identical and the client can retry; logging here would put
+			// I/O back on the response path.
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

@@ -10,3 +10,6 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user ON password_reset_tokens (user_id);
 CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_expires ON password_reset_tokens (expires_at);
+-- At most one live link per user (see the Postgres migration for why).
+CREATE UNIQUE INDEX IF NOT EXISTS uq_password_reset_tokens_active_user
+    ON password_reset_tokens (user_id) WHERE consumed_at IS NULL;

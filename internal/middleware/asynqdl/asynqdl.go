@@ -154,7 +154,25 @@ var (
 	// busy. The counter exists so the drop notice below can stay off the
 	// handler's return path.
 	deadLetterDropped atomic.Int64
+	// deadLetterAlerting keeps at most one drop-notice goroutine in
+	// flight: a log sink that blocks must not accumulate one waiter per
+	// sampled drop.
+	deadLetterAlerting atomic.Bool
+	// deadLetterWarn is a seam so tests can prove the notice never runs
+	// on the task return path. Atomic: alert goroutines from one test may
+	// still be running when the next test swaps it.
+	deadLetterWarn atomic.Pointer[func(ctx context.Context, format string, args ...interface{})]
 )
+
+// warnDeadLetter emits a drop notice through the seam (falling back to the
+// package logger).
+func warnDeadLetter(ctx context.Context, format string, args ...interface{}) {
+	if f := deadLetterWarn.Load(); f != nil {
+		(*f)(ctx, format, args...)
+		return
+	}
+	logger.Warnf(ctx, format, args...)
+}
 
 // insertDeadLetter records the row in a detached, bounded goroutine. The
 // write must never sit between the handler's return and asynq's archive/
@@ -182,12 +200,16 @@ func insertDeadLetter(
 		// the detached writer exists to avoid. Count instead, and emit at
 		// most one notice per hundred drops from a detached goroutine.
 		if n := deadLetterDropped.Add(1); n == 1 || n%100 == 0 {
-			go func() {
-				defer func() { _ = recover() }()
-				logger.Warnf(ctx,
-					"asynq dead-letter: write slots exhausted; %d record(s) dropped so far (last task %s, original error: %v)",
-					n, taskType, taskErr)
-			}()
+			if deadLetterAlerting.CompareAndSwap(false, true) {
+				go func() {
+					defer deadLetterAlerting.Store(false)
+					defer func() { _ = recover() }()
+					warnDeadLetter(ctx,
+						"asynq dead-letter: write slots exhausted; %d record(s) dropped "+
+							"so far (last task %s, original error: %v)",
+						n, taskType, taskErr)
+				}()
+			}
 		}
 		return
 	}

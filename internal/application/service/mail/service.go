@@ -157,11 +157,11 @@ func (s *Service) EnqueueAsync(ctx context.Context, msg interfaces.MailMessage) 
 		return s.SendNow(ctx, msg)
 	}
 	if msg.SealVars && len(msg.Vars) > 0 {
-		sealed, err := sealMailVars(msg.Vars)
+		sealed, err := sealMailEnvelope(msg)
 		if err != nil {
 			// Fail closed: enqueueing the plaintext would put a live bearer
 			// link into the queue, which is exactly what sealing prevents.
-			return fmt.Errorf("seal mail task vars: %w", err)
+			return fmt.Errorf("seal mail task: %w", err)
 		}
 		msg.SealedVars = sealed
 		msg.Vars = nil
@@ -196,14 +196,19 @@ func (s *Service) HandleSend(ctx context.Context, task *asynq.Task) error {
 		return nil
 	}
 	if msg.SealedVars != "" {
-		vars, err := unsealMailVars(msg.SealedVars)
+		env, err := unsealMailEnvelope(msg.SealedVars)
 		if err != nil {
 			// Retryable on purpose: a rotated or missing key can be
 			// repaired within the retry window, and the row is already
 			// ciphertext so nothing leaks while it waits.
-			return fmt.Errorf("unseal mail task vars: %w", err)
+			return fmt.Errorf("unseal mail task: %w", err)
 		}
-		msg.Vars = vars
+		// The recipient and template are authenticated inside the
+		// envelope; a queue writer who swaps either field is caught here.
+		if env.To != msg.To || env.Template != msg.Template {
+			return fmt.Errorf("%w: sealed envelope does not match task metadata", asynq.SkipRetry)
+		}
+		msg.Vars = env.Vars
 	}
 	// Only bad payloads are permanent: an invalid recipient, an unknown
 	// template or missing required variables can never be fixed by

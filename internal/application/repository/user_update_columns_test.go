@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -154,4 +155,34 @@ func TestUpdateUserOIDCIdentityRefusesToOverwriteAnExistingBinding(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, "https://idp-a", *reloaded.OIDCIssuer)
 	require.Equal(t, "sub-a", *reloaded.OIDCSubject)
+}
+
+// The self-service reset commits the new hash, the session revoke and the
+// generation bump together: the final state must show all three, and the
+// generation bump is what invalidates a rotation that raced the revoke.
+func TestResetPasswordHashAndRevokeCommitsTogether(t *testing.T) {
+	db, repo := newUserRepositoryTestDB(t)
+	require.NoError(t, db.AutoMigrate(&types.AuthToken{}))
+	ctx := context.Background()
+
+	user := &types.User{
+		ID: "u1", Username: "alice", Email: "alice@example.com",
+		PasswordHash: "old-hash", IsActive: true,
+	}
+	seedUser(t, db, user)
+	require.NoError(t, db.Create(&types.AuthToken{
+		ID: "t1", UserID: "u1", Token: "v1", TokenType: "refresh_token",
+		ExpiresAt: time.Now().Add(time.Hour),
+	}).Error)
+
+	require.NoError(t, repo.ResetPasswordHashAndRevoke(ctx, "u1", "new-hash", time.Now()))
+
+	updated, err := repo.GetUserByID(ctx, "u1")
+	require.NoError(t, err)
+	require.Equal(t, "new-hash", updated.PasswordHash)
+	require.Equal(t, int64(1), updated.SessionsGeneration)
+
+	var token types.AuthToken
+	require.NoError(t, db.Where("id = ?", "t1").First(&token).Error)
+	require.True(t, token.IsRevoked)
 }

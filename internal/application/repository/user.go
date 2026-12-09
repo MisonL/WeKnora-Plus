@@ -216,6 +216,30 @@ func (r *userRepository) UpdateUserPasswordHash(
 		}).Error
 }
 
+// ResetPasswordHashAndRevoke replaces the password hash, revokes every
+// outstanding token and bumps the session generation in ONE transaction.
+// Splitting these writes leaves a window where the password is already new
+// (or already revoked sessions) while the other half lags; a single
+// transaction means either both take effect or neither does. The generation
+// bump also invalidates rotations that minted a pair after the revoke
+// statement's snapshot.
+func (r *userRepository) ResetPasswordHashAndRevoke(
+	ctx context.Context, userID, passwordHash string, at time.Time,
+) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&types.User{}).Where("id = ?", userID).
+			Updates(map[string]interface{}{
+				"password_hash":       passwordHash,
+				"updated_at":          at,
+				"sessions_generation": gorm.Expr("sessions_generation + 1"),
+			}).Error; err != nil {
+			return err
+		}
+		return tx.Model(&types.AuthToken{}).Where("user_id = ?", userID).
+			Update("is_revoked", true).Error
+	})
+}
+
 // UpdateUserSystemAdmin writes only is_system_admin. The last-admin and
 // self-revoke guards live in RevokeSystemAdmin; this setter is the promotion
 // counterpart used by the SystemAdmin-gated handler.
@@ -602,18 +626,24 @@ func (r *authTokenRepository) RevokeTokenIfActive(ctx context.Context, tokenValu
 	return res.RowsAffected > 0, nil
 }
 
-// RevokeTokensByUserID revokes all tokens for a user.
+// RevokeTokensByUserID revokes all tokens for a user and bumps the user's
+// session generation in the same transaction.
 //
-// reuse_marked is set alongside is_revoked on purpose: a refresh rotation
-// that passed its CAS before this revoke ran can still be inserting its
-// replacement pair right now. The rotation re-reads this mark on the
-// submitted token AFTER its inserts, so an out-of-band bulk revoke
-// (password reset, disable, logout) makes the racing rotation tear down
-// the pair it minted instead of handing out a session that outlives the
-// revoke.
+// The generation bump is the ordering-independent half of the guarantee: a
+// refresh rotation that passed its CAS before this statement can insert its
+// replacement pair after this UPDATE's snapshot, so row revocation alone
+// cannot cover it. The minted rows carry the pre-bump generation, and both
+// ValidateToken and RefreshToken reject tokens older than the current
+// generation — including those racing pairs.
 func (r *authTokenRepository) RevokeTokensByUserID(ctx context.Context, userID string) error {
-	return r.db.WithContext(ctx).Model(&types.AuthToken{}).Where("user_id = ?", userID).
-		Updates(map[string]interface{}{"is_revoked": true, "reuse_marked": true}).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&types.User{}).Where("id = ?", userID).
+			UpdateColumn("sessions_generation", gorm.Expr("sessions_generation + 1")).Error; err != nil {
+			return err
+		}
+		return tx.Model(&types.AuthToken{}).Where("user_id = ?", userID).
+			Update("is_revoked", true).Error
+	})
 }
 
 // MarkRefreshTokenReuse flags a replayed refresh token. The flag is written

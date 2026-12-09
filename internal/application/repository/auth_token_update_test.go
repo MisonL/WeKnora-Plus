@@ -51,21 +51,26 @@ func TestUpdateTokenKeepsConcurrentReuseMark(t *testing.T) {
 	require.True(t, stored.ReuseMarked, "the concurrent reuse mark survives the revocation")
 }
 
-// A bulk revocation (password reset, disable, logout) must also set the
-// reuse marker. A refresh rotation that passed its CAS before the revoke
-// can still be inserting its replacement pair; the rotation re-reads this
-// marker after the inserts, so without it here the minted session would
-// survive the reset.
-func TestRevokeTokensByUserIDMarksReuseForRacingRotations(t *testing.T) {
+// A bulk revocation must bump the user's session generation atomically
+// with revoking rows. Row revocation alone can miss a refresh rotation that
+// inserts its replacement pair after the revoke statement's snapshot; the
+// minted rows then carry the old generation, and validation rejects them.
+func TestRevokeTokensByUserIDBumpsSessionGeneration(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:auth-token-bulk-revoke?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&types.AuthToken{}))
+	require.NoError(t, db.AutoMigrate(&types.User{}, &types.AuthToken{}))
 
 	future := time.Now().Add(time.Hour)
+	require.NoError(t, db.Create(&types.User{
+		ID: "user-1", Username: "u1", Email: "u1@example.com", PasswordHash: "h", IsActive: true,
+	}).Error)
+	require.NoError(t, db.Create(&types.User{
+		ID: "user-2", Username: "u2", Email: "u2@example.com", PasswordHash: "h", IsActive: true,
+	}).Error)
 	require.NoError(t, db.Create(&types.AuthToken{
 		ID: "tok-1", UserID: "user-1", Token: "v1", TokenType: "refresh_token", ExpiresAt: future,
 	}).Error)
@@ -80,10 +85,15 @@ func TestRevokeTokensByUserIDMarksReuseForRacingRotations(t *testing.T) {
 	revoked, err := repo.GetTokenByValue(ctx, "v1")
 	require.NoError(t, err)
 	require.True(t, revoked.IsRevoked)
-	require.True(t, revoked.ReuseMarked, "bulk revoke must mark reuse so racing rotations clean up")
+	require.Equal(t, int64(0), revoked.Generation, "existing rows keep their generation")
+
+	var user1, user2 types.User
+	require.NoError(t, db.Where("id = ?", "user-1").First(&user1).Error)
+	require.NoError(t, db.Where("id = ?", "user-2").First(&user2).Error)
+	require.Equal(t, int64(1), user1.SessionsGeneration, "bulk revoke bumps the generation")
+	require.Equal(t, int64(0), user2.SessionsGeneration, "another user is untouched")
 
 	other, err := repo.GetTokenByValue(ctx, "v2")
 	require.NoError(t, err)
 	require.False(t, other.IsRevoked, "another user's tokens stay untouched")
-	require.False(t, other.ReuseMarked)
 }

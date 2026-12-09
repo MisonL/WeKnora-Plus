@@ -40,6 +40,9 @@ const (
 	// RFC 5321 caps a forward path at 254 bytes, and unbounded input would
 	// let a caller stuff arbitrary strings into the limiter map.
 	passwordResetMaxEmailLen = 254
+	// passwordResetRetireTimeout bounds the best-effort compensation write
+	// that retires a token whose mail could not be enqueued.
+	passwordResetRetireTimeout = 5 * time.Second
 )
 
 // ErrInvalidResetToken covers unknown, expired, already-consumed and
@@ -163,11 +166,16 @@ func (s *passwordResetService) RequestReset(ctx context.Context, email, frontend
 		logger.Warnf(ctx, "[password-reset] enqueue failed for user %s: %v", user.ID, err)
 		// No mail reached the queue: retire the fresh row so no live
 		// reset capability exists without a matching delivery. The user
-		// simply requests again.
-		if _, cerr := s.repo.ConsumeIfActive(context.WithoutCancel(ctx), row.ID, now); cerr != nil {
+		// simply requests again. The compensation gets a short bound of
+		// its own: WithoutCancel would let an anonymous request's
+		// background work outlive the caller's budget when a lock or
+		// connection is unavailable.
+		retireCtx, cancel := context.WithTimeout(ctx, passwordResetRetireTimeout)
+		if _, cerr := s.repo.ConsumeIfActive(retireCtx, row.ID, now); cerr != nil {
 			logger.Errorf(ctx, "[password-reset] failed to retire undelivered token for user %s: %v",
 				user.ID, cerr)
 		}
+		cancel()
 	}
 	logger.Infof(ctx, "[password-reset] reset link issued for user %s (email hash %s)",
 		user.ID, emailHashPrefix(strings.ToLower(email)))
@@ -200,7 +208,7 @@ func (s *passwordResetService) ResetPassword(ctx context.Context, token, newPass
 	); err != nil {
 		return err
 	}
-	consumed, err := s.repo.ConsumeIfActive(ctx, row.ID, now)
+	consumed, err := s.repo.ConsumeIfActive(ctx, row.ID, s.now())
 	if err != nil {
 		return err
 	}

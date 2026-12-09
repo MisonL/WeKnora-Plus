@@ -547,18 +547,54 @@ func TestMiddleware_DeadLetterWriteSlotsExhausted(t *testing.T) {
 	}
 	// The slot is held; this second failure must be dropped, not queued.
 	_ = runMiddlewareWithRepo(repo, types.TypeMailSend, []byte(`{"template":"b"}`), skipErr)
+	// If the release defer re-read the package-level variable instead of
+	// the channel its acquire captured, the slot lands in `fresh` and the
+	// original channel stays full — making the wait below time out.
+	fresh := make(chan struct{}, 1)
+	deadLetterWriteSlots = fresh
 	// Wait for the first writer to actually release its slot on the
 	// channel the acquire captured; a sleep would race the swap above.
 	deadline = time.Now().Add(2 * time.Second)
 	for len(slots) != 0 {
 		if time.Now().After(deadline) {
-			t.Fatal("the first writer never released its slot")
+			t.Fatal("the first writer never released its captured slot")
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
 	if got := repo.callCount(); got != 1 {
 		t.Fatalf("a second concurrent write must be dropped while the slot is busy, got %d calls", got)
 	}
+}
+
+// The drop notice must never run on the task return path: with the log
+// seam blocked, the middleware must still return promptly.
+func TestMiddleware_DeadLetterDropNoticeStaysOffReturnPath(t *testing.T) {
+	stubRetryCounters(t, 1, 5)
+	stubWriteSlots(t, 1)
+	block := make(chan struct{})
+	origWarn := deadLetterWarn.Load()
+	blocking := func(context.Context, string, ...interface{}) { <-block }
+	deadLetterWarn.Store(&blocking)
+	t.Cleanup(func() { deadLetterWarn.Store(origWarn) })
+
+	repo := &slowInsertRepo{settle: 300 * time.Millisecond}
+	skipErr := fmt.Errorf("%w: bad payload", asynq.SkipRetry)
+	_ = runMiddlewareWithRepo(repo, types.TypeMailSend, []byte(`{"template":"a"}`), skipErr)
+	deadline := time.Now().Add(2 * time.Second)
+	for repo.callCount() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the first writer never started")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	// Second failure drops and schedules a blocked alert notice.
+	start := time.Now()
+	_ = runMiddlewareWithRepo(repo, types.TypeMailSend, []byte(`{"template":"b"}`), skipErr)
+	if elapsed := time.Since(start); elapsed > 150*time.Millisecond {
+		t.Fatalf("the drop path must not log synchronously, took %v", elapsed)
+	}
+	close(block)
 }
 
 // The writer goroutine is outside asynq's own recover; a repository panic

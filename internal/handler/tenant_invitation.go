@@ -472,9 +472,9 @@ func (h *TenantInvitationHandler) enqueueInvitationEmail(
 		}
 		if err := h.mailSvc.EnqueueAsync(notifyCtx, interfaces.MailMessage{
 			To: invitee.Email, Template: mailer.TemplateInvitation, Locale: "zh", Vars: vars,
-			// The invite link authorizes joining the tenant; never let
-			// the plaintext form sit in the queue.
-			SealVars: true,
+			// No SealVars: this template only points at the login page and
+			// carries no bearer secret, and sealing would make invitation
+			// mail depend on an encryption key the deployment may not set.
 		}); err != nil {
 			logger.Warnf(notifyCtx, "invitation %d: enqueue notification email failed: %v", inv.ID, err)
 		}

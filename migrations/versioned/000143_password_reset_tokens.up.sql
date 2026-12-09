@@ -18,3 +18,8 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user ON password_reset_tokens (user_id);
 CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_expires ON password_reset_tokens (expires_at);
+-- At most one live link per user, enforced by the database: two concurrent
+-- first-time requests can both retire zero rows (each statement's snapshot
+-- predates the other's INSERT), and only this index stops both inserts.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_password_reset_tokens_active_user
+    ON password_reset_tokens (user_id) WHERE consumed_at IS NULL;

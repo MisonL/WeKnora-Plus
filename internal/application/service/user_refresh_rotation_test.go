@@ -127,6 +127,60 @@ func TestValidateTokenRejectsNonHS256(t *testing.T) {
 	require.Equal(t, "invalid token", err.Error())
 }
 
+// A token minted before a bulk revocation carries an older generation and
+// must be rejected even though its own row was never revoked (the revoke
+// statement's snapshot can miss rows inserted concurrently).
+func TestRefreshTokenRejectsStaleGeneration(t *testing.T) {
+	ctx := context.Background()
+	svc, tokenRepo, user, refresh := activeRefreshFixture(t)
+	user.SessionsGeneration = 1 // bumped by a reset after the token was minted
+
+	_, _, err := svc.RefreshToken(ctx, refresh)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "revoked")
+	require.False(t, tokenRepo.tokens[refresh].IsRevoked,
+		"a stale token is rejected without being consumed")
+}
+
+// A bulk revoke that commits while this rotation is minting bumps the
+// generation; the winner must tear down the pair it just minted instead of
+// handing out a session that validation will reject anyway.
+func TestRefreshTokenRevokesMintedPairWhenGenerationBumpsMidRotation(t *testing.T) {
+	ctx := context.Background()
+	svc, tokenRepo, user, refresh := activeRefreshFixture(t)
+	tokenRepo.onCreate = func() { user.SessionsGeneration++ }
+
+	access, fresh, err := svc.RefreshToken(ctx, refresh)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "invalidated")
+	require.Empty(t, access)
+	require.Empty(t, fresh)
+	require.Contains(t, tokenRepo.revokedUserIDs, "user-1")
+}
+
+// An access token older than the user's current generation is rejected by
+// ValidateToken even when its row still looks active.
+func TestValidateTokenRejectsStaleGeneration(t *testing.T) {
+	ctx := context.Background()
+	tokenRepo := &stubAuthTokenRepo{tokens: map[string]*types.AuthToken{}}
+	svc := newAuthTestUserService(tokenRepo)
+	svc.userRepo.(*stubUserRepoForAuth).users["user-1"].SessionsGeneration = 1
+
+	access := signTestJWT(jwt.MapClaims{
+		"user_id": "user-1",
+		"type":    "access",
+		"exp":     time.Now().Add(time.Hour).Unix(),
+	})
+	tokenRepo.tokens[access] = &types.AuthToken{
+		ID: "tok-access", UserID: "user-1", Token: access, TokenType: "access_token",
+		ExpiresAt: time.Now().Add(time.Hour),
+	}
+
+	_, _, err := svc.ValidateToken(ctx, access)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "revoked")
+}
+
 func TestRefreshTokenRejectsMissingExpiration(t *testing.T) {
 	ctx := context.Background()
 	tokenRepo := &stubAuthTokenRepo{tokens: map[string]*types.AuthToken{}}

@@ -1048,21 +1048,14 @@ func (s *userService) AdminResetPassword(ctx context.Context, userID, newPasswor
 		return err
 	}
 
-	// Revoke BEFORE the hash write. The dangerous half-state is "password
-	// changed while old sessions are still live": if revocation failed
-	// after the update, a stolen session would survive the reset and the
-	// caller's 500 would hide that. In this order a revocation failure
-	// leaves the password untouched (nothing happened), and a hash write
-	// failure leaves only revoked sessions (the user simply signs in
-	// again). Bulk revokes also set reuse_marked, so a refresh rotation
-	// racing this reset tears down the pair it mints after us.
-	if err := s.tokenRepo.RevokeTokensByUserID(ctx, userID); err != nil {
-		return err
-	}
-
+	// One transaction: new hash + revoke every session + bump the session
+	// generation. Splitting them leaves a half-state — a changed password
+	// with live sessions, or revoked sessions with the old password still
+	// active — and a rotation racing the revoke can only be caught by the
+	// generation bump (row revocation alone can miss a concurrent insert).
 	user.PasswordHash = string(hashedPassword)
 	user.UpdatedAt = time.Now()
-	return s.userRepo.UpdateUserPasswordHash(ctx, userID, user.PasswordHash)
+	return s.userRepo.ResetPasswordHashAndRevoke(ctx, userID, user.PasswordHash, user.UpdatedAt)
 }
 
 // AdminCreateUser provisions a new local user on behalf of a SystemAdmin.
@@ -1450,23 +1443,25 @@ func (s *userService) generateTokensForTenant(
 
 	// Store tokens in database
 	accessTokenRecord := &types.AuthToken{
-		ID:        uuid.New().String(),
-		UserID:    user.ID,
-		Token:     accessToken,
-		TokenType: "access_token",
-		ExpiresAt: time.Now().Add(24 * time.Hour),
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
+		ID:         uuid.New().String(),
+		UserID:     user.ID,
+		Token:      accessToken,
+		TokenType:  "access_token",
+		ExpiresAt:  time.Now().Add(24 * time.Hour),
+		CreatedAt:  time.Now(),
+		UpdatedAt:  time.Now(),
+		Generation: user.SessionsGeneration,
 	}
 
 	refreshTokenRecord := &types.AuthToken{
-		ID:        uuid.New().String(),
-		UserID:    user.ID,
-		Token:     refreshToken,
-		TokenType: "refresh_token",
-		ExpiresAt: time.Now().Add(7 * 24 * time.Hour),
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
+		ID:         uuid.New().String(),
+		UserID:     user.ID,
+		Token:      refreshToken,
+		TokenType:  "refresh_token",
+		ExpiresAt:  time.Now().Add(7 * 24 * time.Hour),
+		CreatedAt:  time.Now(),
+		UpdatedAt:  time.Now(),
+		Generation: user.SessionsGeneration,
 	}
 
 	// Persist before returning the pair: a signed token the database has no row
@@ -1650,6 +1645,13 @@ func (s *userService) ValidateToken(ctx context.Context, tokenString string) (*t
 	if !user.IsActive {
 		return nil, 0, errors.New("account is disabled")
 	}
+	// Credential generation: any token issued before a bulk revocation
+	// (password reset, disable, logout) is invalid even if the revoke
+	// statement's snapshot missed its row — e.g. a rotation that inserted
+	// its pair after the revoke UPDATE ran.
+	if tokenRecord.Generation < user.SessionsGeneration {
+		return nil, 0, errors.New("token is revoked")
+	}
 
 	// Extract active tenant from the JWT. Anything missing or unparseable
 	// falls back to the user's home tenant so old tokens (and tokens issued
@@ -1829,6 +1831,13 @@ func (s *userService) RefreshToken(
 	if user == nil || !user.IsActive {
 		return "", "", errors.New("account is disabled")
 	}
+	// Credential generation: a bulk revoke (password reset, disable,
+	// logout) that ran after this token was minted invalidates it even if
+	// the revoke statement's snapshot missed its row.
+	if tokenRecord.Generation < user.SessionsGeneration {
+		return "", "", errors.New("refresh token is revoked")
+	}
+	issuedGeneration := user.SessionsGeneration
 
 	// Revoke the old refresh token with a conditional update: exactly one
 	// concurrent rotation can flip is_revoked from false to true. If our
@@ -1863,6 +1872,20 @@ func (s *userService) RefreshToken(
 		s.revokeAllSessionsForReuse(ctx, userID)
 		logger.Warnf(ctx, "Refresh token reuse detected for user %s during rotation; minted session revoked", userID)
 		return "", "", errors.New("refresh token reuse detected")
+	}
+	// Close the generation race the same way: a bulk revoke that ran while
+	// this rotation was minting bumps the generation. The pair just minted
+	// carries the pre-bump generation, so validation would reject it; catch
+	// it here so the caller gets an error instead of a dead pair.
+	currentUser, genErr := s.userRepo.GetUserByID(ctx, userID)
+	if genErr != nil {
+		s.revokeAllSessionsForReuse(ctx, userID)
+		return "", "", fmt.Errorf("check session generation: %w", genErr)
+	}
+	if currentUser == nil || currentUser.SessionsGeneration != issuedGeneration {
+		s.revokeAllSessionsForReuse(ctx, userID)
+		logger.Warnf(ctx, "session generation changed for user %s during rotation; minted session revoked", userID)
+		return "", "", errors.New("sessions were invalidated during refresh")
 	}
 	return accessToken, newRefreshToken, nil
 }

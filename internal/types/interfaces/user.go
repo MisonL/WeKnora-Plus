@@ -2,6 +2,7 @@ package interfaces
 
 import (
 	"context"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -154,6 +155,9 @@ type UserRepository interface {
 	UpdateUserTenantID(ctx context.Context, userID string, tenantID uint64) error
 	// UpdateUserPasswordHash writes only password_hash.
 	UpdateUserPasswordHash(ctx context.Context, userID, passwordHash string) error
+	// ResetPasswordHashAndRevoke atomically replaces the password hash,
+	// revokes every outstanding token and bumps the session generation.
+	ResetPasswordHashAndRevoke(ctx context.Context, userID, passwordHash string, at time.Time) error
 	// UpdateUserSystemAdmin writes only is_system_admin.
 	UpdateUserSystemAdmin(ctx context.Context, userID string, isSystemAdmin bool) error
 	// UpdateUserOIDCIdentity writes only oidc_issuer / oidc_subject, and only

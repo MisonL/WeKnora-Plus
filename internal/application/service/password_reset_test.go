@@ -405,7 +405,10 @@ func TestResetPasswordOversizedPasswordDoesNotConsumeToken(t *testing.T) {
 	plain := strings.TrimPrefix(
 		mailSvc.msgs[0].Vars["ResetURL"], "https://nora.example.com/reset-password?token=")
 
-	oversized := strings.Repeat("密", 25) // 25 runes, 75 bytes
+	// "Aa1" satisfies the letter/digit rules; 24 CJK chars push the
+	// password to 75 bytes, past bcrypt's 72-byte limit, while staying
+	// within the 32-rune policy ceiling. Only the byte cap can reject it.
+	oversized := "Aa1" + strings.Repeat("密", 24)
 	err := svc.ResetPassword(context.Background(), plain, oversized)
 	if !IsPasswordPolicyError(err) {
 		t.Fatalf("oversized password must surface the policy error, got %v", err)
