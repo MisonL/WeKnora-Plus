@@ -68,6 +68,21 @@ const router = createRouter({
       meta: { requiresAuth: false, requiresInit: false }
     },
     {
+      // Self-service password reset. The request page is always reachable;
+      // the reset page requires ?token=, which the backend validates and
+      // consumes single-use. Both stay anonymous.
+      path: "/forgot-password",
+      name: "forgotPassword",
+      component: () => import("../views/auth/ForgotPassword.vue"),
+      meta: { requiresAuth: false, requiresInit: false }
+    },
+    {
+      path: "/reset-password",
+      name: "resetPassword",
+      component: () => import("../views/auth/ResetPassword.vue"),
+      meta: { requiresAuth: false, requiresInit: false }
+    },
+    {
       path: "/onboarding/workspace",
       name: "workspaceOnboarding",
       component: () => import("../views/auth/WorkspaceOnboarding.vue"),

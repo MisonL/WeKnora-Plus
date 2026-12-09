@@ -578,3 +578,34 @@ export async function registerByInvite(data: RegisterByInviteRequest): Promise<L
     return { success: false, message: error.message || t('error.auth.registerFailed') }
   }
 }
+
+/**
+ * Request a password-reset email. The backend is deliberately
+ * indistinguishable for known and unknown addresses; a network failure
+ * is folded into the same outcome so the UI cannot become a probe for
+ * account existence either.
+ */
+export async function requestPasswordReset(email: string): Promise<void> {
+  try {
+    await post('/api/v1/auth/forgot-password', { email })
+  } catch {
+    // Swallowed by design; see above.
+  }
+}
+
+/**
+ * Redeem a single-use reset link and set a new password. Server-side
+ * failures (invalid/expired token, password policy) arrive as a 400
+ * envelope whose message is user-safe, so it is surfaced verbatim.
+ */
+export async function resetPassword(
+  token: string,
+  newPassword: string,
+): Promise<{ success: boolean; message: string }> {
+  try {
+    await post('/api/v1/auth/reset-password', { token, new_password: newPassword })
+    return { success: true, message: '' }
+  } catch (error: any) {
+    return { success: false, message: error.message || t('auth.resetFailed') }
+  }
+}

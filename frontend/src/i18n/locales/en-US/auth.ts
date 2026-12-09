@@ -30,6 +30,17 @@ export default {
     usernameRequired: 'Display name is required',
     passwordTooShort: 'Password must be at least 6 characters',
     passwordMismatch: 'Passwords do not match'
+    forgotPasswordLink: 'Forgot password?',
+    forgotTitle: 'Reset your password',
+    forgotHint: 'Enter the email used for registration and we will send a reset link valid for 30 minutes.',
+    sendResetLink: 'Send reset email',
+    forgotSent: 'If the address belongs to an account, a reset email has been sent. Check your inbox and spam folder.',
+    resetTitle: 'Choose a new password',
+    resetHint: 'Submitting will sign out every active session of this account.',
+    resetSubmit: 'Reset password',
+    resetSuccess: 'Password reset. Sign in with your new password.',
+    resetInvalidLink: 'This reset link is invalid or expired. Request a new one.',
+    resetFailed: 'Reset failed. Please try again later.',
   },
   auth: {
     login: 'Login',

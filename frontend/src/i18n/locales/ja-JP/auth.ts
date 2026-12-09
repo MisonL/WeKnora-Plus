@@ -30,6 +30,17 @@ export default {
     usernameRequired: '表示名は必須です',
     passwordTooShort: 'パスワードは6文字以上で入力してください',
     passwordMismatch: 'パスワードが一致しません'
+    forgotPasswordLink: 'パスワードをお忘れですか？',
+    forgotTitle: 'パスワード再設定',
+    forgotHint: '登録済みのメールアドレスを入力してください。30 分間有効な再設定リンクをお送りします。',
+    sendResetLink: '再設定メールを送信',
+    forgotSent: 'このアドレスが登録済みの場合、再設定メールを送信しました。受信トレイと迷惑メールフォルダをご確認ください。',
+    resetTitle: '新しいパスワードの設定',
+    resetHint: '送信すると、このアカウントのすべてのログインセッションが無効になります。',
+    resetSubmit: 'パスワードを再設定',
+    resetSuccess: 'パスワードを再設定しました。新しいパスワードでログインしてください。',
+    resetInvalidLink: '再設定リンクが無効か期限切れです。もう一度申請してください。',
+    resetFailed: '再設定に失敗しました。しばらくしてからお試しください。',
   },
   auth: {
     login: 'ログイン',
