@@ -1,37 +1,50 @@
 <template>
-  <div class="reset-layout">
-    <div class="reset-card">
-      <h2 class="reset-title">{{ $t('auth.forgotTitle') }}</h2>
-      <p class="reset-hint">{{ $t('auth.forgotHint') }}</p>
+  <ResetLayout>
+    <h2 class="reset-title">{{ $t('auth.forgotTitle') }}</h2>
+    <p class="reset-hint">{{ $t('auth.forgotHint') }}</p>
 
-      <t-form v-if="!submitted" :data="form" :rules="rules" label-align="top" layout="vertical"
-        @submit="handleSubmit">
-        <t-form-item :label="$t('auth.email')" name="email">
-          <t-input v-model="form.email" type="text" autocomplete="email" size="large"
-            :placeholder="$t('auth.emailPlaceholder')" :disabled="loading" />
-        </t-form-item>
-        <t-button type="submit" theme="primary" size="large" block :loading="loading" class="reset-submit">
-          {{ $t('auth.sendResetLink') }}
-        </t-button>
-      </t-form>
+    <t-form v-if="!submitted" ref="formRef" :data="form" :rules="rules" label-align="top" layout="vertical"
+      @submit="handleSubmit">
+      <t-form-item :label="$t('auth.email')" name="email">
+        <t-input v-model="form.email" type="email" autocomplete="email" size="large"
+          :placeholder="$t('auth.emailPlaceholder')" :disabled="loading" />
+      </t-form-item>
+      <t-alert v-if="error" theme="error" :message="error" class="reset-alert" />
+      <t-button type="submit" theme="primary" size="large" block :loading="loading" class="reset-submit">
+        {{ $t('auth.sendResetLink') }}
+      </t-button>
+    </t-form>
 
-      <t-alert v-else theme="success" :message="$t('auth.forgotSent')" class="reset-alert" />
-
-      <router-link class="reset-back" to="/login">{{ $t('auth.backToLogin') }}</router-link>
-    </div>
-  </div>
+    <template v-else>
+      <t-alert theme="success" :message="$t('auth.forgotSent')" class="reset-alert" />
+      <t-alert v-if="!mailEnabled" theme="warning" :message="$t('auth.forgotMailDisabled')" class="reset-alert" />
+      <p class="reset-hint">{{ $t('auth.forgotSentHint') }}</p>
+      <t-button variant="text" class="reset-resend" @click="restart">{{ $t('auth.forgotResend') }}</t-button>
+    </template>
+  </ResetLayout>
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { requestPasswordReset } from '@/api/auth'
+import { getAuthConfig, requestPasswordReset } from '@/api/auth'
+import ResetLayout from './ResetLayout.vue'
 
 const { t } = useI18n()
 
+const formRef = ref()
 const form = reactive({ email: '' })
 const loading = ref(false)
 const submitted = ref(false)
+const error = ref('')
+// Optimistic default: an unreadable config must not turn a working
+// deployment into a warning banner.
+const mailEnabled = ref(true)
+
+onMounted(async () => {
+  const config = await getAuthConfig()
+  mailEnabled.value = config.mail_enabled !== false
+})
 
 const rules = computed(() => ({
   email: [
@@ -40,39 +53,34 @@ const rules = computed(() => ({
   ],
 }))
 
-// The response is the same whether or not the address exists; the panel
-// switches to the confirmation state unconditionally.
+// TDesign's form emits @submit after validation but runs the handler even
+// when validation failed (validate() resolves with the error map), so the
+// result must be checked here — same pattern as Login.vue.
 const handleSubmit = async () => {
   if (loading.value) return
+  const valid = await formRef.value?.validate()
+  if (valid !== true) return
   loading.value = true
+  error.value = ''
   try {
+    // The response is the same whether or not the address exists; only a
+    // transport failure (offline, timeout) surfaces as an error here.
     await requestPasswordReset(form.email.trim())
+    submitted.value = true
+  } catch (e: any) {
+    error.value = e?.message || t('auth.resetFailed')
   } finally {
     loading.value = false
-    submitted.value = true
   }
+}
+
+const restart = () => {
+  submitted.value = false
+  error.value = ''
 }
 </script>
 
 <style scoped>
-.reset-layout {
-  display: flex;
-  min-height: 100vh;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: linear-gradient(225deg, #022c22 0%, #064e3b 15%, #065f46 25%, #047857 38%, #059669 50%, #07c05f 65%, #10b981 78%, #34d399 90%, #6ee7b7 100%);
-}
-
-.reset-card {
-  width: 100%;
-  max-width: 420px;
-  padding: 36px 32px 28px;
-  border-radius: var(--app-radius-xl);
-  background: var(--td-bg-color-container);
-  box-shadow: 0 24px 60px rgb(2 44 34 / 35%);
-}
-
 .reset-title {
   margin: 0 0 8px;
   font-size: var(--app-text-4xl);
@@ -95,15 +103,7 @@ const handleSubmit = async () => {
   margin-bottom: 16px;
 }
 
-.reset-back {
-  display: inline-block;
-  margin-top: 20px;
-  font-size: var(--app-text-base);
-  color: var(--td-brand-color);
-  text-decoration: none;
-}
-
-.reset-back:hover {
-  text-decoration: underline;
+.reset-resend {
+  margin-top: 4px;
 }
 </style>

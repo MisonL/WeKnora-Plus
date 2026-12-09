@@ -958,10 +958,20 @@ func (h *AuthHandler) GetAuthConfig(c *gin.Context) {
 		h.configInfo,
 		h.systemSettingSvc,
 	)
+	// mail_enabled lets the forgot-password page warn that no email can be
+	// delivered. It must not gate anything else: the request endpoint stays
+	// indistinguishable for known and unknown addresses.
+	mailEnabled := false
+	if h.systemSettingSvc != nil {
+		mailEnabled = h.systemSettingSvc.GetBool(
+			c.Request.Context(), "mail.enabled", "WEKNORA_MAIL_ENABLED", false,
+		)
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success":                  true,
 		"registration_mode":        mode,
 		"complex_password_enabled": complexPasswordEnabled,
+		"mail_enabled":             mailEnabled,
 	})
 }
 

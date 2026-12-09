@@ -271,6 +271,11 @@ export interface AuthConfigResponse {
   success: boolean
   registration_mode: 'self_serve' | 'invite_register' | 'invite_only' | string
   complex_password_enabled: boolean
+  // mail_enabled reports whether the deployment can deliver email at all.
+  // The forgot-password page uses it only to add a warning to the
+  // already-sent panel; it must not gate the request (the endpoint stays
+  // indistinguishable for known/unknown addresses).
+  mail_enabled?: boolean
 }
 
 export async function getAuthConfig(): Promise<AuthConfigResponse> {
@@ -580,32 +585,44 @@ export async function registerByInvite(data: RegisterByInviteRequest): Promise<L
 }
 
 /**
- * Request a password-reset email. The backend is deliberately
- * indistinguishable for known and unknown addresses; a network failure
- * is folded into the same outcome so the UI cannot become a probe for
- * account existence either.
+ * Request a password-reset email. The backend answers 200 for known and
+ * unknown addresses alike, so an HTTP-level failure must also resolve to
+ * the same outcome — the UI cannot become a probe for account existence.
+ * A transport failure (offline, timeout, no response at all) is different:
+ * nothing was delivered and nothing was learned, so it is re-thrown and
+ * surfaced to the user.
  */
 export async function requestPasswordReset(email: string): Promise<void> {
   try {
     await post('/api/v1/auth/forgot-password', { email })
-  } catch {
-    // Swallowed by design; see above.
+  } catch (error: any) {
+    if (typeof error?.status === 'number') {
+      return
+    }
+    throw error
   }
 }
 
 /**
- * Redeem a single-use reset link and set a new password. Server-side
- * failures (invalid/expired token, password policy) arrive as a 400
- * envelope whose message is user-safe, so it is surfaced verbatim.
+ * Redeem a single-use reset link and set a new password. Failures carry
+ * the HTTP status and the server's error details so the page can map
+ * them to localized messages (policy violation vs. dead link vs. other).
  */
 export async function resetPassword(
   token: string,
   newPassword: string,
-): Promise<{ success: boolean; message: string }> {
+): Promise<{ success: boolean; message: string; details?: string; status?: number }> {
   try {
     await post('/api/v1/auth/reset-password', { token, new_password: newPassword })
     return { success: true, message: '' }
   } catch (error: any) {
-    return { success: false, message: error.message || t('auth.resetFailed') }
+    const details =
+      typeof error?.error?.details === 'string' ? error.error.details : undefined
+    return {
+      success: false,
+      message: error.message || t('auth.resetFailed'),
+      details,
+      status: typeof error?.status === 'number' ? error.status : undefined,
+    }
   }
 }
