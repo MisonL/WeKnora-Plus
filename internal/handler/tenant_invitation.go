@@ -13,6 +13,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/config"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
+	"github.com/Tencent/WeKnora/internal/infrastructure/mailer"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -30,6 +31,7 @@ type TenantInvitationHandler struct {
 	tenantService     interfaces.TenantService
 	memberService     interfaces.TenantMemberService
 	systemSettingSvc  interfaces.SystemSettingService
+	mailSvc           interfaces.MailService
 	configInfo        *config.Config
 }
 
@@ -44,6 +46,7 @@ func NewTenantInvitationHandler(
 	tenantService interfaces.TenantService,
 	memberService interfaces.TenantMemberService,
 	systemSettingSvc interfaces.SystemSettingService,
+	mailSvc interfaces.MailService,
 	configInfo *config.Config,
 ) *TenantInvitationHandler {
 	return &TenantInvitationHandler{
@@ -52,6 +55,7 @@ func NewTenantInvitationHandler(
 		tenantService:     tenantService,
 		memberService:     memberService,
 		systemSettingSvc:  systemSettingSvc,
+		mailSvc:           mailSvc,
 		configInfo:        configInfo,
 	}
 }
@@ -338,6 +342,13 @@ func (h *TenantInvitationHandler) CreateInvitation(c *gin.Context) {
 			usersByID[u.ID] = u
 		}
 	}
+	inviterName := ""
+	if invitedBy != nil {
+		if u := usersByID[*invitedBy]; u != nil {
+			inviterName = u.Username
+		}
+	}
+	h.enqueueInvitationEmail(ctx, inv, user, inviterName)
 	resp := projectInvitation(inv, usersByID, nil)
 	c.JSON(http.StatusCreated, gin.H{
 		"success": true,
@@ -381,6 +392,45 @@ func (h *TenantInvitationHandler) autoAcceptInvitationAndRespond(
 		}
 	}
 	writeAddMemberSuccess(c, user, member)
+}
+
+// enqueueInvitationEmail notifies the invitee that a pending invitation
+// exists. Best-effort by design: the invitation row is the source of
+// truth, and a mail outage must never fail the API call that created it.
+// The message carries only the login entry point — per-user invitation
+// rows have no share token, so acceptance happens in the in-app inbox.
+func (h *TenantInvitationHandler) enqueueInvitationEmail(
+	ctx context.Context,
+	inv *types.TenantInvitation,
+	invitee *types.User,
+	inviterName string,
+) {
+	if h.mailSvc == nil || inv == nil || invitee == nil || invitee.Email == "" {
+		return
+	}
+	tenantName := ""
+	if h.tenantService != nil {
+		if tenant, err := h.tenantService.GetTenantByID(ctx, inv.TenantID); err == nil && tenant != nil {
+			tenantName = tenant.Name
+		}
+	}
+	if tenantName == "" {
+		tenantName = "WeKnora-Plus"
+	}
+	if inviterName == "" {
+		inviterName = "管理员"
+	}
+	vars := map[string]string{
+		"TenantName":  tenantName,
+		"InviterName": inviterName,
+		"InviteURL":   frontendBaseURLFor(h.configInfo) + "/login",
+		"ExpiresAt":   inv.ExpiresAt.Format("2006-01-02 15:04 MST"),
+	}
+	if err := h.mailSvc.EnqueueAsync(ctx, interfaces.MailMessage{
+		To: invitee.Email, Template: mailer.TemplateInvitation, Locale: "zh", Vars: vars,
+	}); err != nil {
+		logger.Warnf(ctx, "invitation %d: enqueue notification email failed: %v", inv.ID, err)
+	}
 }
 
 // RevokeInvitation godoc

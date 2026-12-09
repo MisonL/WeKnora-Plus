@@ -44,22 +44,22 @@ Sent at: {{.SentAt}}`,
 	},
 	TemplateInvitation: {
 		"zh": {
-			subject: "邀请你加入 {{.TenantName}}",
+			subject: "{{.InviterName}} 邀请你加入 {{.TenantName}}",
 			body: `{{.InviterName}} 邀请你加入空间「{{.TenantName}}」。
 
-点击以下链接完成注册并加入：
+登录后打开右上角的通知入口，在「我的邀请」中接受：
 {{.InviteURL}}
 
-链接有效期至 {{.ExpiresAt}}。若非你本人预期，请忽略本邮件。`,
+邀请有效期至 {{.ExpiresAt}}。若非你本人预期，请忽略本邮件。`,
 		},
 		"en": {
-			subject: "You are invited to join {{.TenantName}}",
+			subject: "{{.InviterName}} invited you to join {{.TenantName}}",
 			body: `{{.InviterName}} invited you to join the workspace "{{.TenantName}}".
 
-Open the link below to register and join:
+After signing in, open the notification menu and accept the invitation under "My invitations":
 {{.InviteURL}}
 
-The link expires at {{.ExpiresAt}}. If you did not expect this, ignore this email.`,
+The invitation is valid until {{.ExpiresAt}}. If you did not expect this, ignore this email.`,
 		},
 	},
 	TemplatePasswordReset: {
