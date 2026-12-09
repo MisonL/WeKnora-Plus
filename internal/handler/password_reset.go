@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -12,6 +14,17 @@ import (
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+)
+
+const (
+	// forgotPasswordResolveTimeout bounds the detached per-request work
+	// (account lookup, token row, enqueue) once the response has been
+	// sent. The bound also caps how long a goroutine may outlive a
+	// shutdown.
+	forgotPasswordResolveTimeout = 30 * time.Second
+	// passwordResetMaxEmailLength mirrors the service-side cap; checking
+	// it here keeps absurdly long input out of the goroutine entirely.
+	passwordResetMaxEmailLength = 254
 )
 
 // PasswordResetHandler serves the public forgot/reset-password flow.
@@ -59,12 +72,30 @@ func (h *PasswordResetHandler) ForgotPassword(c *gin.Context) {
 		_ = c.Error(apperrors.NewValidationError("Email is required"))
 		return
 	}
-	if h.resetSvc != nil {
-		if err := h.resetSvc.RequestReset(ctx, email, frontendBaseURLFor(h.configInfo)); err != nil {
-			// Never surface the difference between "sent" and any internal
-			// failure: that difference is the enumeration signal.
-			logger.Warnf(ctx, "[password-reset] request failed: %v", err)
-		}
+	// Resolve the request OFF the response path. The account lookup, token
+	// row writes and Redis enqueue all take time that depends on whether
+	// the address exists; responding first keeps the 200 indistinguishable
+	// in wall-clock terms. The detached goroutine needs its own budget
+	// and its own recover (the gin Recovery middleware only guards the
+	// request goroutine).
+	if h.resetSvc != nil && len(email) <= passwordResetMaxEmailLength {
+		svc := h.resetSvc
+		base := frontendBaseURLFor(h.configInfo)
+		go func() {
+			workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forgotPasswordResolveTimeout)
+			defer cancel()
+			defer func() {
+				if r := recover(); r != nil {
+					logger.Warnf(workCtx, "[password-reset] request goroutine panicked: %v", r)
+				}
+			}()
+			if err := svc.RequestReset(workCtx, email, base); err != nil {
+				// Never surface the difference between "sent" and any
+				// internal failure: that difference is the enumeration
+				// signal.
+				logger.Warnf(workCtx, "[password-reset] request failed: %v", err)
+			}
+		}()
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

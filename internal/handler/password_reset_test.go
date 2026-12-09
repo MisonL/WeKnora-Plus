@@ -7,7 +7,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -16,9 +19,12 @@ import (
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
-// fakeResetSvc records calls and returns configured errors.
+// fakeResetSvc records calls and returns configured errors. Forgot-password
+// resolution runs in a detached goroutine, so every access is locked and
+// tests wait for the call instead of reading straight after the response.
 type fakeResetSvc struct {
 	interfaces.PasswordResetService
+	mu         sync.Mutex
 	reqEmail   string
 	reqBase    string
 	requestErr error
@@ -27,14 +33,36 @@ type fakeResetSvc struct {
 }
 
 func (f *fakeResetSvc) RequestReset(_ context.Context, email, base string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.reqEmail = email
 	f.reqBase = base
 	return f.requestErr
 }
 
 func (f *fakeResetSvc) ResetPassword(_ context.Context, _, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.resets++
 	return f.resetErr
+}
+
+// waitRequest blocks until RequestReset has run and returns its inputs.
+func (f *fakeResetSvc) waitRequest(t *testing.T) (email, base string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		f.mu.Lock()
+		email, base = f.reqEmail, f.reqBase
+		f.mu.Unlock()
+		if email != "" {
+			return email, base
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("RequestReset was never invoked")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 }
 
 func newResetPwRouter(svc interfaces.PasswordResetService) *gin.Engine {
@@ -67,8 +95,9 @@ func TestForgotPasswordResponseIsIndistinguishable(t *testing.T) {
 	if okRec.Code != http.StatusOK {
 		t.Fatalf("known-address status: %d body=%s", okRec.Code, okRec.Body.String())
 	}
-	if okSvc.reqEmail != "someone@example.com" || okSvc.reqBase != "https://nora.example.com" {
-		t.Fatalf("service not called with the request data: %+v", okSvc)
+	email, base := okSvc.waitRequest(t)
+	if email != "someone@example.com" || base != "https://nora.example.com" {
+		t.Fatalf("service not called with the request data: %q %q", email, base)
 	}
 
 	failSvc := &fakeResetSvc{requestErr: errors.New("redis exploded")}
@@ -77,6 +106,7 @@ func TestForgotPasswordResponseIsIndistinguishable(t *testing.T) {
 		t.Fatalf("an internal failure must look identical: %d %q vs %d %q",
 			failRec.Code, failRec.Body.String(), okRec.Code, okRec.Body.String())
 	}
+	failSvc.waitRequest(t) // the failure ran and was swallowed, not surfaced
 }
 
 func TestForgotPasswordRejectsMissingEmail(t *testing.T) {
@@ -84,6 +114,67 @@ func TestForgotPasswordRejectsMissingEmail(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status: %d body=%s", rec.Code, rec.Body.String())
 	}
+}
+
+// An over-long address is answered by the same 200 but never reaches the
+// service: the cap bounds both the limiter map and per-request work.
+func TestForgotPasswordOversizedEmailSkipsService(t *testing.T) {
+	t.Setenv("FRONTEND_BASE_URL", "https://nora.example.com")
+	svc := &fakeResetSvc{}
+	body := `{"email":"` + strings.Repeat("a", 300) + `@example.com"}`
+	rec := postResetJSON(newResetPwRouter(svc), "/auth/forgot-password", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status: %d body=%s", rec.Code, rec.Body.String())
+	}
+	// The length check runs synchronously: no goroutine was started, so an
+	// immediate read is conclusive.
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	if svc.reqEmail != "" {
+		t.Fatalf("an oversized address must not reach the service: %q", svc.reqEmail)
+	}
+}
+
+// blockingResetSvc parks inside RequestReset until the test releases it.
+type blockingResetSvc struct {
+	interfaces.PasswordResetService
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingResetSvc) RequestReset(context.Context, string, string) error {
+	close(b.entered)
+	<-b.release
+	return nil
+}
+
+// The 200 must not wait for account resolution: the lookup and enqueue
+// take longer for a real account than for an unknown one, and that gap is
+// the enumeration signal.
+func TestForgotPasswordRespondsBeforeServiceFinishes(t *testing.T) {
+	t.Setenv("FRONTEND_BASE_URL", "https://nora.example.com")
+	svc := &blockingResetSvc{entered: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- postResetJSON(newResetPwRouter(svc), "/auth/forgot-password", `{"email":"u@example.com"}`)
+	}()
+	select {
+	case rec := <-done:
+		if rec.Code != http.StatusOK {
+			close(svc.release)
+			t.Fatalf("status: %d body=%s", rec.Code, rec.Body.String())
+		}
+	case <-time.After(250 * time.Millisecond):
+		close(svc.release)
+		t.Fatal("the response must not wait for the detached service call")
+	}
+	select {
+	case <-svc.entered:
+	case <-time.After(2 * time.Second):
+		close(svc.release)
+		t.Fatal("RequestReset was never invoked")
+	}
+	close(svc.release)
 }
 
 func TestResetPasswordSuccess(t *testing.T) {

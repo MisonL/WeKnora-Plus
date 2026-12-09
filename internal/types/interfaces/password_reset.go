@@ -9,17 +9,19 @@ import (
 
 // PasswordResetRepository persists single-use password-reset tokens.
 type PasswordResetRepository interface {
-	// Create stores a new reset-token row.
-	Create(ctx context.Context, token *types.PasswordResetToken) error
+	// ReplaceForUser atomically retires every outstanding row of the user
+	// and inserts the new one, so concurrent requests can never leave two
+	// usable links behind.
+	ReplaceForUser(ctx context.Context, token *types.PasswordResetToken) error
 	// GetByHash returns the row for a token hash; a miss returns
 	// repository.ErrPasswordResetTokenNotFound.
 	GetByHash(ctx context.Context, tokenHash string) (*types.PasswordResetToken, error)
 	// ConsumeIfActive atomically marks the row consumed when it is still
-	// unconsumed and reports whether this caller won the single-use race.
+	// unconsumed AND unexpired, and reports whether this caller won the
+	// single-use race. The expiry predicate is evaluated inside the
+	// UPDATE so a token that expires between the read and the consume
+	// cannot slip through.
 	ConsumeIfActive(ctx context.Context, id string, at time.Time) (bool, error)
-	// InvalidateForUser consumes every outstanding row of a user so a
-	// re-request retires older links.
-	InvalidateForUser(ctx context.Context, userID string, at time.Time) error
 	// DeleteExpired prunes rows past their expiry to keep the table small.
 	DeleteExpired(ctx context.Context, before time.Time) error
 }

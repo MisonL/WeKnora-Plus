@@ -289,6 +289,69 @@ func TestEnqueueAsyncSchedulesTypedTask(t *testing.T) {
 	}
 }
 
+// Bearer-bearing vars must not reach the queue in plaintext; the worker
+// unseals them before rendering.
+func TestEnqueueAsyncSealsBearerVars(t *testing.T) {
+	t.Setenv("SYSTEM_AES_KEY", "")
+	t.Setenv("JWT_SECRET", "unit-test-seal-secret-0123456789")
+	settings := configuredSettings()
+	svc, sender, enqueuer := newTestService(settings)
+
+	msg := interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplatePasswordReset, Locale: "zh",
+		Vars: map[string]string{
+			"ResetURL":       "https://nora.example.com/reset-password?token=topsecret-token",
+			"ExpiresMinutes": "30",
+		},
+		SealVars: true,
+	}
+	if err := svc.EnqueueAsync(context.Background(), msg); err != nil {
+		t.Fatal(err)
+	}
+	if len(enqueuer.tasks) != 1 {
+		t.Fatalf("tasks: %d", len(enqueuer.tasks))
+	}
+	payload := string(enqueuer.tasks[0].Payload())
+	if strings.Contains(payload, "topsecret-token") {
+		t.Fatalf("plaintext bearer token reached the task payload: %s", payload)
+	}
+	var decoded interfaces.MailMessage
+	if err := json.Unmarshal(enqueuer.tasks[0].Payload(), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Vars) != 0 || !strings.HasPrefix(decoded.SealedVars, "enc:v1:") {
+		t.Fatalf("payload must carry only the sealed envelope: %+v", decoded)
+	}
+	// The worker side must decrypt and deliver the real link.
+	if err := svc.HandleSend(context.Background(), enqueuer.tasks[0]); err != nil {
+		t.Fatalf("sealed task must still deliver: %v", err)
+	}
+	if len(sender.sent) != 1 || !strings.Contains(sender.sent[0].body, "topsecret-token") {
+		t.Fatalf("worker did not unseal the vars: %+v", sender.sent)
+	}
+}
+
+// Without either secret the enqueue fails closed instead of falling back
+// to a plaintext payload.
+func TestEnqueueAsyncSealWithoutKeyFailsClosed(t *testing.T) {
+	t.Setenv("SYSTEM_AES_KEY", "")
+	t.Setenv("JWT_SECRET", "")
+	settings := configuredSettings()
+	svc, _, enqueuer := newTestService(settings)
+
+	err := svc.EnqueueAsync(context.Background(), interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplatePasswordReset,
+		Vars:     map[string]string{"ResetURL": "https://x/?token=t", "ExpiresMinutes": "30"},
+		SealVars: true,
+	})
+	if err == nil {
+		t.Fatal("sealing without a key must fail")
+	}
+	if len(enqueuer.tasks) != 0 {
+		t.Fatalf("a failed seal must not enqueue anything: %d", len(enqueuer.tasks))
+	}
+}
+
 func TestHandleSendBehaviour(t *testing.T) {
 	// Enabled: delivers.
 	settings := configuredSettings()

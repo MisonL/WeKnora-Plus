@@ -394,12 +394,16 @@ func stubInsertTimeout(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { deadLetterInsertTimeout = orig })
 }
 
-// stubWriteSlots shrinks the concurrent-writer budget.
-func stubWriteSlots(t *testing.T, n int) {
+// stubWriteSlots shrinks the concurrent-writer budget and returns the
+// channel it installed so tests can observe slot release on the right
+// channel instead of sleeping.
+func stubWriteSlots(t *testing.T, n int) chan struct{} {
 	t.Helper()
 	orig := deadLetterWriteSlots
-	deadLetterWriteSlots = make(chan struct{}, n)
+	ch := make(chan struct{}, n)
+	deadLetterWriteSlots = ch
 	t.Cleanup(func() { deadLetterWriteSlots = orig })
+	return ch
 }
 
 // panicInsertRepo explodes inside Insert.
@@ -529,7 +533,7 @@ func TestMiddleware_NonFinalSkipRetryNonMailType(t *testing.T) {
 // up unbounded writers: with every slot busy, further rows are dropped.
 func TestMiddleware_DeadLetterWriteSlotsExhausted(t *testing.T) {
 	stubRetryCounters(t, 1, 5)
-	stubWriteSlots(t, 1)
+	slots := stubWriteSlots(t, 1)
 	repo := &slowInsertRepo{settle: 300 * time.Millisecond}
 
 	skipErr := fmt.Errorf("%w: bad payload", asynq.SkipRetry)
@@ -543,7 +547,15 @@ func TestMiddleware_DeadLetterWriteSlotsExhausted(t *testing.T) {
 	}
 	// The slot is held; this second failure must be dropped, not queued.
 	_ = runMiddlewareWithRepo(repo, types.TypeMailSend, []byte(`{"template":"b"}`), skipErr)
-	time.Sleep(500 * time.Millisecond) // let the first writer finish and free the slot
+	// Wait for the first writer to actually release its slot on the
+	// channel the acquire captured; a sleep would race the swap above.
+	deadline = time.Now().Add(2 * time.Second)
+	for len(slots) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the first writer never released its slot")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 	if got := repo.callCount(); got != 1 {
 		t.Fatalf("a second concurrent write must be dropped while the slot is busy, got %d calls", got)
 	}

@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -146,9 +147,13 @@ var (
 	// deadLetterWriteSlots bounds concurrent detached dead-letter writes:
 	// a burst of permanent failures against a stalled database must not
 	// pile up goroutines and connections on the shared main pool. When
-	// every slot is busy the row is dropped with a warning — the write is
-	// best-effort by contract.
+	// every slot is busy the row is dropped — the write is best-effort by
+	// contract.
 	deadLetterWriteSlots = make(chan struct{}, 4)
+	// deadLetterDropped counts rows dropped because every write slot was
+	// busy. The counter exists so the drop notice below can stay off the
+	// handler's return path.
+	deadLetterDropped atomic.Int64
 )
 
 // insertDeadLetter records the row in a detached, bounded goroutine. The
@@ -165,18 +170,31 @@ func insertDeadLetter(
 	dl *types.TaskDeadLetter,
 	taskErr error,
 ) {
+	// Captured once: the release defer must return the slot to the very
+	// channel the acquire took it from, even if tests (or a future
+	// reconfiguration) swap the package-level variable mid-flight.
+	slots := deadLetterWriteSlots
 	select {
-	case deadLetterWriteSlots <- struct{}{}:
+	case slots <- struct{}{}:
 	default:
-		logger.Warnf(ctx,
-			"asynq dead-letter: write slots exhausted; dropping record for %s task (original task error: %v)",
-			taskType, taskErr)
+		// Logging is I/O and can block for as long as a stalled disk;
+		// doing it here would reintroduce exactly the return-path stall
+		// the detached writer exists to avoid. Count instead, and emit at
+		// most one notice per hundred drops from a detached goroutine.
+		if n := deadLetterDropped.Add(1); n == 1 || n%100 == 0 {
+			go func() {
+				defer func() { _ = recover() }()
+				logger.Warnf(ctx,
+					"asynq dead-letter: write slots exhausted; %d record(s) dropped so far (last task %s, original error: %v)",
+					n, taskType, taskErr)
+			}()
+		}
 		return
 	}
 	insertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deadLetterInsertTimeout)
 	go func() {
 		defer cancel()
-		defer func() { <-deadLetterWriteSlots }()
+		defer func() { <-slots }()
 		// The goroutine left asynq's own recover behind; an unrecovered
 		// panic in the repository or driver would kill the process.
 		defer func() {

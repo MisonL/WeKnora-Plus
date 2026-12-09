@@ -25,9 +25,21 @@ func NewPasswordResetRepository(db *gorm.DB) interfaces.PasswordResetRepository 
 	return &passwordResetRepository{db: db}
 }
 
-// Create stores a new reset-token row.
-func (r *passwordResetRepository) Create(ctx context.Context, token *types.PasswordResetToken) error {
-	return r.db.WithContext(ctx).Create(token).Error
+// ReplaceForUser retires the user's outstanding links and inserts the new
+// row in one transaction. Two concurrent requests serialize here instead
+// of each retiring the other's predecessor and both inserting, which would
+// leave two live links.
+func (r *passwordResetRepository) ReplaceForUser(
+	ctx context.Context, token *types.PasswordResetToken,
+) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&types.PasswordResetToken{}).
+			Where("user_id = ? AND consumed_at IS NULL", token.UserID).
+			Update("consumed_at", token.CreatedAt).Error; err != nil {
+			return err
+		}
+		return tx.Create(token).Error
+	})
 }
 
 // GetByHash returns the row for a token hash.
@@ -44,28 +56,21 @@ func (r *passwordResetRepository) GetByHash(
 	return &token, nil
 }
 
-// ConsumeIfActive flips consumed_at only when the row is still active; the
-// conditional UPDATE is the compare-and-swap behind single-use semantics,
-// so two concurrent submits redeem exactly one.
+// ConsumeIfActive flips consumed_at only when the row is still active and
+// unexpired; the conditional UPDATE is the compare-and-swap behind
+// single-use semantics, so two concurrent submits redeem exactly one. The
+// expiry predicate lives in the same statement so a link that lapses
+// between the service's read and this write is still rejected.
 func (r *passwordResetRepository) ConsumeIfActive(
 	ctx context.Context, id string, at time.Time,
 ) (bool, error) {
 	res := r.db.WithContext(ctx).Model(&types.PasswordResetToken{}).
-		Where("id = ? AND consumed_at IS NULL", id).
+		Where("id = ? AND consumed_at IS NULL AND expires_at > ?", id, at).
 		Update("consumed_at", at)
 	if res.Error != nil {
 		return false, res.Error
 	}
 	return res.RowsAffected > 0, nil
-}
-
-// InvalidateForUser consumes every outstanding row of a user.
-func (r *passwordResetRepository) InvalidateForUser(
-	ctx context.Context, userID string, at time.Time,
-) error {
-	return r.db.WithContext(ctx).Model(&types.PasswordResetToken{}).
-		Where("user_id = ? AND consumed_at IS NULL", userID).
-		Update("consumed_at", at).Error
 }
 
 // DeleteExpired prunes rows past their expiry.

@@ -50,3 +50,40 @@ func TestUpdateTokenKeepsConcurrentReuseMark(t *testing.T) {
 	require.True(t, stored.IsRevoked, "the revocation is written")
 	require.True(t, stored.ReuseMarked, "the concurrent reuse mark survives the revocation")
 }
+
+// A bulk revocation (password reset, disable, logout) must also set the
+// reuse marker. A refresh rotation that passed its CAS before the revoke
+// can still be inserting its replacement pair; the rotation re-reads this
+// marker after the inserts, so without it here the minted session would
+// survive the reset.
+func TestRevokeTokensByUserIDMarksReuseForRacingRotations(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:auth-token-bulk-revoke?mode=memory&cache=shared"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&types.AuthToken{}))
+
+	future := time.Now().Add(time.Hour)
+	require.NoError(t, db.Create(&types.AuthToken{
+		ID: "tok-1", UserID: "user-1", Token: "v1", TokenType: "refresh_token", ExpiresAt: future,
+	}).Error)
+	require.NoError(t, db.Create(&types.AuthToken{
+		ID: "tok-2", UserID: "user-2", Token: "v2", TokenType: "refresh_token", ExpiresAt: future,
+	}).Error)
+
+	repo := NewAuthTokenRepository(db)
+	ctx := context.Background()
+	require.NoError(t, repo.RevokeTokensByUserID(ctx, "user-1"))
+
+	revoked, err := repo.GetTokenByValue(ctx, "v1")
+	require.NoError(t, err)
+	require.True(t, revoked.IsRevoked)
+	require.True(t, revoked.ReuseMarked, "bulk revoke must mark reuse so racing rotations clean up")
+
+	other, err := repo.GetTokenByValue(ctx, "v2")
+	require.NoError(t, err)
+	require.False(t, other.IsRevoked, "another user's tokens stay untouched")
+	require.False(t, other.ReuseMarked)
+}

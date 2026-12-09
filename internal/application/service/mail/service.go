@@ -150,13 +150,26 @@ func (s *Service) EnqueueAsync(ctx context.Context, msg interfaces.MailMessage) 
 		logger.Infof(ctx, "[mail] disabled; not enqueueing %q to %s", msg.Template, maskAddress(msg.To))
 		return nil
 	}
+	if s.enqueuer == nil {
+		// No queue wired (tests, degenerate deployments): send inline.
+		// No payload reaches shared storage, so sealing is unnecessary —
+		// and must not require a key the deployment may not have.
+		return s.SendNow(ctx, msg)
+	}
+	if msg.SealVars && len(msg.Vars) > 0 {
+		sealed, err := sealMailVars(msg.Vars)
+		if err != nil {
+			// Fail closed: enqueueing the plaintext would put a live bearer
+			// link into the queue, which is exactly what sealing prevents.
+			return fmt.Errorf("seal mail task vars: %w", err)
+		}
+		msg.SealedVars = sealed
+		msg.Vars = nil
+	}
+	msg.SealVars = false
 	payload, err := json.Marshal(msg)
 	if err != nil {
 		return fmt.Errorf("encode mail task: %w", err)
-	}
-	if s.enqueuer == nil {
-		// No queue wired (tests, degenerate deployments): send inline.
-		return s.SendNow(ctx, msg)
 	}
 	task := asynq.NewTask(types.TypeMailSend, payload)
 	opts := []asynq.Option{asynq.Queue(types.QueueSync), asynq.MaxRetry(maxRetry), asynq.Timeout(taskTimeout)}
@@ -181,6 +194,16 @@ func (s *Service) HandleSend(ctx context.Context, task *asynq.Task) error {
 	if !s.enabled(ctx) {
 		logger.Infof(ctx, "[mail] disabled; dropping queued %q to %s", msg.Template, maskAddress(msg.To))
 		return nil
+	}
+	if msg.SealedVars != "" {
+		vars, err := unsealMailVars(msg.SealedVars)
+		if err != nil {
+			// Retryable on purpose: a rotated or missing key can be
+			// repaired within the retry window, and the row is already
+			// ciphertext so nothing leaks while it waits.
+			return fmt.Errorf("unseal mail task vars: %w", err)
+		}
+		msg.Vars = vars
 	}
 	// Only bad payloads are permanent: an invalid recipient, an unknown
 	// template or missing required variables can never be fixed by

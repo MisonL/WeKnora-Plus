@@ -1048,13 +1048,21 @@ func (s *userService) AdminResetPassword(ctx context.Context, userID, newPasswor
 		return err
 	}
 
-	user.PasswordHash = string(hashedPassword)
-	user.UpdatedAt = time.Now()
-	if err := s.userRepo.UpdateUserPasswordHash(ctx, userID, user.PasswordHash); err != nil {
+	// Revoke BEFORE the hash write. The dangerous half-state is "password
+	// changed while old sessions are still live": if revocation failed
+	// after the update, a stolen session would survive the reset and the
+	// caller's 500 would hide that. In this order a revocation failure
+	// leaves the password untouched (nothing happened), and a hash write
+	// failure leaves only revoked sessions (the user simply signs in
+	// again). Bulk revokes also set reuse_marked, so a refresh rotation
+	// racing this reset tears down the pair it mints after us.
+	if err := s.tokenRepo.RevokeTokensByUserID(ctx, userID); err != nil {
 		return err
 	}
 
-	return s.tokenRepo.RevokeTokensByUserID(ctx, userID)
+	user.PasswordHash = string(hashedPassword)
+	user.UpdatedAt = time.Now()
+	return s.userRepo.UpdateUserPasswordHash(ctx, userID, user.PasswordHash)
 }
 
 // AdminCreateUser provisions a new local user on behalf of a SystemAdmin.

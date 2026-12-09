@@ -9,11 +9,21 @@ import (
 // MailMessage is one outbound email request. Vars feed the localized
 // template (see internal/infrastructure/mailer.Render); the payload never
 // carries credentials or full message bodies.
+//
+// Templates whose Vars hold bearer values (reset links, invitation links)
+// set SealVars on the way in: the mail service encrypts Vars into
+// SealedVars before the payload reaches Redis and the worker decrypts it
+// before rendering, so the queue and its snapshots never hold a live
+// link. SealedVars is an opaque enc:v1: envelope; leave it empty.
 type MailMessage struct {
-	To       string            `json:"to"`
-	Template string            `json:"template"`
-	Locale   string            `json:"locale,omitempty"`
-	Vars     map[string]string `json:"vars,omitempty"`
+	To         string            `json:"to"`
+	Template   string            `json:"template"`
+	Locale     string            `json:"locale,omitempty"`
+	Vars       map[string]string `json:"vars,omitempty"`
+	SealedVars string            `json:"sealed_vars,omitempty"`
+	// SealVars requests encryption of Vars at enqueue time. It is never
+	// serialized: the wire form carries only the envelope.
+	SealVars bool `json:"-"`
 }
 
 // MailStatus reports the delivery state of this replica. It is in-memory:

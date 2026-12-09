@@ -36,6 +36,10 @@ const (
 	passwordResetWindowCap = 4096
 	// passwordResetTokenBytes is the entropy of the emailed token.
 	passwordResetTokenBytes = 32
+	// passwordResetMaxEmailLen caps the address before any work happens:
+	// RFC 5321 caps a forward path at 254 bytes, and unbounded input would
+	// let a caller stuff arbitrary strings into the limiter map.
+	passwordResetMaxEmailLen = 254
 )
 
 // ErrInvalidResetToken covers unknown, expired, already-consumed and
@@ -86,8 +90,8 @@ func NewPasswordResetService(
 // unusable base URL, and enqueue failures all produce the same nil result,
 // which is what makes the endpoint safe against account enumeration.
 func (s *passwordResetService) RequestReset(ctx context.Context, email, frontendBaseURL string) error {
-	normalized := strings.ToLower(strings.TrimSpace(email))
-	if normalized == "" {
+	email = strings.TrimSpace(email)
+	if email == "" || len(email) > passwordResetMaxEmailLen {
 		return nil
 	}
 	// A disabled mail channel makes the whole flow a no-op; check before
@@ -104,27 +108,28 @@ func (s *passwordResetService) RequestReset(ctx context.Context, email, frontend
 		logger.Warnf(ctx, "[password-reset] FRONTEND_BASE_URL is not absolute; cannot email reset links")
 		return nil
 	}
-	// The per-address budget runs before the account lookup so known and
-	// unknown addresses consume it identically.
-	if !s.allowEmailRequest(normalized) {
-		logger.Warnf(ctx, "[password-reset] request capped for email hash %s", emailHashPrefix(normalized))
-		return nil
-	}
-	user, err := s.users.GetUserByEmail(ctx, normalized)
+	// Look the account up with the SAME identity rule login uses: the
+	// stored address matched exactly as typed (registration preserves
+	// case). Lowercasing first would report "unknown address" for a
+	// perfectly loginable mixed-case account.
+	user, err := s.users.GetUserByEmail(ctx, email)
 	if err != nil || user == nil {
 		// Unknown address: identical, silent no-op.
-		logger.Infof(ctx, "[password-reset] request for unknown email hash %s", emailHashPrefix(normalized))
+		logger.Infof(ctx, "[password-reset] request for unknown email hash %s",
+			emailHashPrefix(strings.ToLower(email)))
+		return nil
+	}
+	// The per-address budget applies to REGISTERED addresses only. Running
+	// it before the lookup let a flood of random strings occupy every map
+	// slot and silently cut off real users; the anonymous volume is
+	// already bounded by the shared per-IP bucket on the route.
+	if !s.allowEmailRequest(strings.ToLower(email)) {
+		logger.Warnf(ctx, "[password-reset] request capped for email hash %s",
+			emailHashPrefix(strings.ToLower(email)))
 		return nil
 	}
 
 	now := s.now()
-	// Retire older links first: a user tapping yesterday's mail must not
-	// leave two live reset capabilities pointing at the same account.
-	if err := s.repo.InvalidateForUser(ctx, user.ID, now); err != nil {
-		logger.Warnf(ctx, "[password-reset] failed to retire old tokens for user %s: %v", user.ID, err)
-	}
-	_ = s.repo.DeleteExpired(ctx, now) // opportunistic prune, best-effort
-
 	plain, tokenHash, err := newResetToken()
 	if err != nil {
 		logger.Errorf(ctx, "[password-reset] token generation failed: %v", err)
@@ -137,21 +142,35 @@ func (s *passwordResetService) RequestReset(ctx context.Context, email, frontend
 		ExpiresAt: now.Add(passwordResetTTL),
 		CreatedAt: now,
 	}
-	if err := s.repo.Create(ctx, row); err != nil {
+	// Retire older links and insert the new one atomically: two concurrent
+	// requests must not each retire the predecessor and both insert.
+	if err := s.repo.ReplaceForUser(ctx, row); err != nil {
 		logger.Errorf(ctx, "[password-reset] failed to persist token for user %s: %v", user.ID, err)
 		return nil
 	}
+	_ = s.repo.DeleteExpired(ctx, now) // opportunistic prune, best-effort
+
 	vars := map[string]string{
 		"ResetURL":       base + "/reset-password?token=" + plain,
 		"ExpiresMinutes": strconv.Itoa(int(passwordResetTTL / time.Minute)),
 	}
 	if err := s.mailSvc.EnqueueAsync(ctx, interfaces.MailMessage{
 		To: user.Email, Template: mailer.TemplatePasswordReset, Locale: "zh", Vars: vars,
+		// The link is a bearer credential; keep it encrypted while the
+		// task sits in Redis.
+		SealVars: true,
 	}); err != nil {
 		logger.Warnf(ctx, "[password-reset] enqueue failed for user %s: %v", user.ID, err)
+		// No mail reached the queue: retire the fresh row so no live
+		// reset capability exists without a matching delivery. The user
+		// simply requests again.
+		if _, cerr := s.repo.ConsumeIfActive(context.WithoutCancel(ctx), row.ID, now); cerr != nil {
+			logger.Errorf(ctx, "[password-reset] failed to retire undelivered token for user %s: %v",
+				user.ID, cerr)
+		}
 	}
 	logger.Infof(ctx, "[password-reset] reset link issued for user %s (email hash %s)",
-		user.ID, emailHashPrefix(normalized))
+		user.ID, emailHashPrefix(strings.ToLower(email)))
 	return nil
 }
 

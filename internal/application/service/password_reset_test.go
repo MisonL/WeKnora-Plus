@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -23,9 +24,17 @@ func newFakeResetRepo() *fakeResetRepo {
 	return &fakeResetRepo{rows: make(map[string]*types.PasswordResetToken)}
 }
 
-func (r *fakeResetRepo) Create(_ context.Context, token *types.PasswordResetToken) error {
+// ReplaceForUser mirrors the transactional replace: retire then insert
+// under one lock.
+func (r *fakeResetRepo) ReplaceForUser(_ context.Context, token *types.PasswordResetToken) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for _, row := range r.rows {
+		if row.UserID == token.UserID && row.ConsumedAt == nil {
+			consumed := token.CreatedAt
+			row.ConsumedAt = &consumed
+		}
+	}
 	cp := *token
 	r.rows[token.ID] = &cp
 	return nil
@@ -47,24 +56,12 @@ func (r *fakeResetRepo) ConsumeIfActive(_ context.Context, id string, at time.Ti
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	row, ok := r.rows[id]
-	if !ok || row.ConsumedAt != nil {
+	if !ok || row.ConsumedAt != nil || !at.Before(row.ExpiresAt) {
 		return false, nil
 	}
 	consumed := at
 	row.ConsumedAt = &consumed
 	return true, nil
-}
-
-func (r *fakeResetRepo) InvalidateForUser(_ context.Context, userID string, at time.Time) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, row := range r.rows {
-		if row.UserID == userID && row.ConsumedAt == nil {
-			consumed := at
-			row.ConsumedAt = &consumed
-		}
-	}
-	return nil
 }
 
 func (r *fakeResetRepo) DeleteExpired(_ context.Context, before time.Time) error {
@@ -104,7 +101,9 @@ type fakeResetUserSvc struct {
 }
 
 func (s *fakeResetUserSvc) GetUserByEmail(_ context.Context, email string) (*types.User, error) {
-	if !s.lookupOk || s.user == nil || !strings.EqualFold(s.user.Email, email) {
+	// Exact match, like the repository: registration preserves case and
+	// login matches as typed.
+	if !s.lookupOk || s.user == nil || s.user.Email != email {
 		return nil, repository.ErrUserNotFound
 	}
 	return s.user, nil
@@ -118,10 +117,14 @@ func (s *fakeResetUserSvc) AdminResetPassword(_ context.Context, userID, _ strin
 // fakeResetMailSvc records enqueued messages.
 type fakeResetMailSvc struct {
 	interfaces.MailService
-	msgs []interfaces.MailMessage
+	msgs       []interfaces.MailMessage
+	enqueueErr error
 }
 
 func (s *fakeResetMailSvc) EnqueueAsync(_ context.Context, msg interfaces.MailMessage) error {
+	if s.enqueueErr != nil {
+		return s.enqueueErr
+	}
 	s.msgs = append(s.msgs, msg)
 	return nil
 }
@@ -290,7 +293,8 @@ func TestResetPasswordRejectsExpiredAndUnknownTokens(t *testing.T) {
 	plain := strings.TrimPrefix(
 		mailSvc.msgs[0].Vars["ResetURL"], "https://nora.example.com/reset-password?token=")
 
-	if err := svc.ResetPassword(context.Background(), "not-a-real-token", "NewSecure9"); !errors.Is(err, ErrInvalidResetToken) {
+	err := svc.ResetPassword(context.Background(), "not-a-real-token", "NewSecure9")
+	if !errors.Is(err, ErrInvalidResetToken) {
 		t.Fatalf("unknown token: %v", err)
 	}
 	// Expire the stored row.
@@ -321,6 +325,97 @@ func TestResetPasswordWeakPasswordDoesNotConsumeToken(t *testing.T) {
 	// The still-valid link works with a compliant password.
 	if err := svc.ResetPassword(context.Background(), plain, "NewSecure9"); err != nil {
 		t.Fatalf("token was burned by the policy failure: %v", err)
+	}
+	if len(users.resets) != 1 {
+		t.Fatalf("expected one completed reset, got %v", users.resets)
+	}
+}
+
+// A flood of unregistered addresses must not occupy the per-address
+// limiter: the cap exists for real accounts, and the anonymous volume is
+// already bounded by the shared per-IP bucket on the route.
+func TestRequestResetUnknownAddressesDoNotFillLimiter(t *testing.T) {
+	svc, _, _, mailSvc, _ := newResetTestService(t)
+
+	for i := 0; i < passwordResetWindowCap+50; i++ {
+		email := fmt.Sprintf("nobody-%d@example.com", i)
+		if err := svc.RequestReset(context.Background(), email, "https://nora.example.com"); err != nil {
+			t.Fatalf("unknown address %d: %v", i, err)
+		}
+	}
+	svc.mu.Lock()
+	windows := len(svc.windows)
+	svc.mu.Unlock()
+	if windows != 0 {
+		t.Fatalf("unknown addresses must not consume limiter slots, map holds %d", windows)
+	}
+	if err := svc.RequestReset(context.Background(), "user@example.com", "https://nora.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if len(mailSvc.msgs) != 1 {
+		t.Fatalf("a registered address must still be served after the flood, got %d mails", len(mailSvc.msgs))
+	}
+}
+
+// The account lookup uses the same identity rule as login: the stored
+// address as typed. A case variant is a different login identity, so it
+// must be treated as unknown here too.
+func TestRequestResetMatchesEmailLikeLogin(t *testing.T) {
+	svc, _, users, mailSvc, _ := newResetTestService(t)
+	users.user.Email = "User@Example.com"
+
+	if err := svc.RequestReset(context.Background(), "User@Example.com", "https://nora.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if len(mailSvc.msgs) != 1 {
+		t.Fatalf("the stored address must resolve: %d mails", len(mailSvc.msgs))
+	}
+	if err := svc.RequestReset(context.Background(), "user@example.com", "https://nora.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if len(mailSvc.msgs) != 1 {
+		t.Fatal("a case variant must not match a mixed-case account")
+	}
+}
+
+// A link whose mail never reached the queue must not stay usable.
+func TestRequestResetEnqueueFailureRetiresToken(t *testing.T) {
+	svc, repo, _, mailSvc, _ := newResetTestService(t)
+	mailSvc.enqueueErr = errors.New("redis down")
+
+	if err := svc.RequestReset(context.Background(), "user@example.com", "https://nora.example.com"); err != nil {
+		t.Fatalf("enqueue failure stays silent: %v", err)
+	}
+	row := repo.only()
+	if row == nil {
+		t.Fatal("the token row should exist (retired, not deleted)")
+	}
+	if row.ConsumedAt == nil {
+		t.Fatal("an undeliverable reset link must be retired")
+	}
+}
+
+// A rune-length-compliant but bcrypt-oversized password (>72 bytes) must
+// be rejected by the shared policy BEFORE the token is consumed.
+func TestResetPasswordOversizedPasswordDoesNotConsumeToken(t *testing.T) {
+	svc, _, users, mailSvc, _ := newResetTestService(t)
+	if err := svc.RequestReset(context.Background(), "user@example.com", "https://nora.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	plain := strings.TrimPrefix(
+		mailSvc.msgs[0].Vars["ResetURL"], "https://nora.example.com/reset-password?token=")
+
+	oversized := strings.Repeat("密", 25) // 25 runes, 75 bytes
+	err := svc.ResetPassword(context.Background(), plain, oversized)
+	if !IsPasswordPolicyError(err) {
+		t.Fatalf("oversized password must surface the policy error, got %v", err)
+	}
+	if len(users.resets) != 0 {
+		t.Fatal("oversized password must not reset the account")
+	}
+	// The link survives the rejected attempt.
+	if err := svc.ResetPassword(context.Background(), plain, "NewSecure9"); err != nil {
+		t.Fatalf("token was burned by the oversized-password rejection: %v", err)
 	}
 	if len(users.resets) != 1 {
 		t.Fatalf("expected one completed reset, got %v", users.resets)

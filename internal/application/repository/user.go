@@ -602,9 +602,18 @@ func (r *authTokenRepository) RevokeTokenIfActive(ctx context.Context, tokenValu
 	return res.RowsAffected > 0, nil
 }
 
-// RevokeTokensByUserID revokes all tokens for a user
+// RevokeTokensByUserID revokes all tokens for a user.
+//
+// reuse_marked is set alongside is_revoked on purpose: a refresh rotation
+// that passed its CAS before this revoke ran can still be inserting its
+// replacement pair right now. The rotation re-reads this mark on the
+// submitted token AFTER its inserts, so an out-of-band bulk revoke
+// (password reset, disable, logout) makes the racing rotation tear down
+// the pair it minted instead of handing out a session that outlives the
+// revoke.
 func (r *authTokenRepository) RevokeTokensByUserID(ctx context.Context, userID string) error {
-	return r.db.WithContext(ctx).Model(&types.AuthToken{}).Where("user_id = ?", userID).Update("is_revoked", true).Error
+	return r.db.WithContext(ctx).Model(&types.AuthToken{}).Where("user_id = ?", userID).
+		Updates(map[string]interface{}{"is_revoked": true, "reuse_marked": true}).Error
 }
 
 // MarkRefreshTokenReuse flags a replayed refresh token. The flag is written
