@@ -121,6 +121,19 @@ export default {
       saveAnnouncement: '{label} saved',
       badgeRequiresRestart: 'Restart required',
       badgeSecret: 'Secret',
+      secretPlaceholder: 'Stored. Leave blank to keep unchanged',
+      mailTest: {
+        title: 'Send test email',
+        description: 'Sends a test message with the current SMTP settings. Works even while outbound mail is off, so the configuration can be verified first.',
+        placeholder: 'Recipient address',
+        send: 'Send test',
+        success: 'Test email sent',
+        failure: 'Send failed (category: {category})',
+        enabledOn: 'Outbound mail: on',
+        enabledOff: 'Outbound mail: off',
+        lastSuccess: 'last success {value}',
+        lastFailure: 'last failure {value} ({category})'
+      },
       badgeHighRisk: 'High risk',
       badgeOverride: 'Overridden',
       badgeOverrideTooltip: 'This value has been saved to the database by an administrator, overriding the environment variable and built-in default.',
@@ -133,6 +146,10 @@ export default {
         tier3: 'To put an item back under environment-variable control, click the "Reset" button on its row.'
       },
       sections: {
+        mail: {
+          title: 'Outbound mail',
+          description: 'Configure the SMTP endpoint used for invitations, verification codes, and password-reset emails. The password is encrypted at rest and never shown again after saving.'
+        },
         access: {
           title: 'Registration & access',
           description: 'Manage registration, password requirements, and workspace-creation rules.'
@@ -363,6 +380,20 @@ export default {
         }
       },
       keyLabels: {
+        mail: {
+          enabled: 'Enable outbound mail',
+          rate_limit_per_domain_hour: 'Hourly send limit per recipient domain',
+          smtp: {
+            host: 'SMTP host',
+            port: 'SMTP port',
+            security: 'Security mode',
+            username: 'SMTP username',
+            password: 'SMTP password',
+            from: 'Sender address',
+            from_name: 'Sender name',
+            timeout_seconds: 'Send timeout (seconds)'
+          }
+        },
         auth: {
           registration_mode: 'Registration mode',
           default_tenant_mode: 'Default workspace provisioning',
@@ -395,6 +426,20 @@ export default {
         }
       },
       keyDescriptions: {
+        mail: {
+          enabled: 'Whether outbound mail (invitations, verification codes, password resets) is enabled. When off, business flows skip sending and log the reason; the admin test send is not affected. Takes effect immediately.',
+          rate_limit_per_domain_hour: 'Maximum sends per recipient domain per hour, so a misbehaving caller cannot turn the deployment into a spam relay. In-memory counter, per replica.',
+          smtp: {
+            host: 'SMTP server hostname or IP. Empty means not configured.',
+            port: 'STARTTLS usually uses 587, implicit TLS (SSL) 465, plaintext 25.',
+            security: 'starttls upgrades a plaintext connection to TLS (recommended); ssl wraps the connection in TLS from the start; plain sends unencrypted and is only for trusted internal relays.',
+            username: 'SMTP authentication username. Leave empty for relays that allow anonymous delivery.',
+            password: 'SMTP authentication password. Encrypted with SYSTEM_AES_KEY before saving; the API, audit trail, and logs never echo it.',
+            from: 'Sender address, also used as the SMTP envelope MAIL FROM. Most providers require the same domain as the authenticated account.',
+            from_name: 'Sender display name; optional.',
+            timeout_seconds: 'Total timeout for one SMTP connection and send, in seconds (1-120).'
+          }
+        },
         auth: {
           registration_mode: 'Registration mode. Open registration allows anyone to create an account; invitation registration requires a valid invitation link; disabled registration prevents account creation while existing accounts can still accept invitations. Changes take effect immediately.',
           default_tenant_mode: 'Workspace provisioning after public registration. create_personal creates an Owner workspace; tenantless creates only the account until the user accepts an invitation or creates a workspace. Applies to new users only.',
@@ -427,6 +472,15 @@ export default {
         }
       },
       enumLabels: {
+        mail: {
+          smtp: {
+            security: {
+              starttls: 'STARTTLS (recommended)',
+              ssl: 'Implicit TLS (SSL)',
+              plain: 'Plaintext (trusted relay only)'
+            }
+          }
+        },
         auth: {
           registration_mode: {
             self_serve: 'Self-service (anyone can register)',

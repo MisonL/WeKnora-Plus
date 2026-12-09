@@ -369,6 +369,15 @@ func RegisterSystemAdminRoutes(
 		g.apiKeyRoute(adminRoutes, http.MethodDelete, "/settings/:key",
 			apiKeyPlatform(types.APIKeyCapabilitySystemSettingsManage), handler.ResetSystemSetting)
 
+		// Outbound mail (issue #14): the test send runs synchronously so the
+		// operator gets the classified SMTP failure immediately; the status
+		// row feeds the settings page's "last result" line.
+		g.apiKeyRoute(adminRoutes, http.MethodPost, "/mail/test",
+			apiKeyPlatform(types.APIKeyCapabilitySystemSettingsManage), handler.SendTestMail)
+		g.apiKeyRoute(adminRoutes, http.MethodGet, "/mail/status",
+			apiKeyPlatform(types.APIKeyCapabilitySystemSettingsRead, types.APIKeyCapabilitySystemSettingsManage),
+			handler.GetMailStatus)
+
 		// Runtime operations: live asynq queue depths, safe task projections,
 		// and state-checked task actions for the SystemAdmin dashboard. Lite
 		// mode returns available=false.

@@ -117,6 +117,19 @@ export default {
       saveAnnouncement: '{label} 已儲存',
       badgeRequiresRestart: '需重啟',
       badgeSecret: '敏感',
+      secretPlaceholder: '已設定，留空保持不變',
+      mailTest: {
+        title: '寄送測試郵件',
+        description: '使用目前 SMTP 設定寄送一封測試郵件。出站郵件開關關閉時也可用，便於先驗證設定。',
+        placeholder: '收件者信箱',
+        send: '寄送測試',
+        success: '測試郵件已寄出',
+        failure: '寄送失敗（分類：{category}）',
+        enabledOn: '出站郵件：已開啟',
+        enabledOff: '出站郵件：已關閉',
+        lastSuccess: '最近成功 {value}',
+        lastFailure: '最近失敗 {value}（{category}）'
+      },
       badgeHighRisk: '高風險',
       badgeOverride: '已覆蓋',
       badgeOverrideTooltip: '該值已由管理員儲存到資料庫，覆蓋了環境變數與預設值',
@@ -316,6 +329,15 @@ export default {
         bodySandboxDockerEnabled: '打開後，空間管理員可以把沙箱指到本機 Docker。本機 docker.sock 等同宿主機 root，只適合已掛載 daemon 或配了 TLS 遠程 tcp:// 的私有化單機。'
       },
       enumLabels: {
+        mail: {
+          smtp: {
+            security: {
+              starttls: 'STARTTLS（建議）',
+              ssl: '隱式 TLS（SSL）',
+              plain: '明文（僅限可信中繼）'
+            }
+          }
+        },
         auth: {
           default_tenant_mode: {
             create_personal: '自動建立個人空間',
@@ -329,6 +351,20 @@ export default {
         }
       },
       keyDescriptions: {
+        mail: {
+          enabled: '是否啟用邀請、驗證碼、密碼重設等非同步郵件。關閉時業務端略過寄送並記錄原因；管理員測試寄送不受此開關限制。修改後立即生效。',
+          rate_limit_per_domain_hour: '同一收件網域每小時最大寄送量，避免部署被當作垃圾郵件中繼。記憶體計數，多副本各自統計。',
+          smtp: {
+            host: 'SMTP 伺服器主機名稱或 IP。留空表示未設定。',
+            port: 'STARTTLS 常用 587，隱式 TLS(SSL) 常用 465，明文常用 25。',
+            security: 'starttls = 明文連線後升級 TLS（建議）；ssl = 連線即 TLS；plain = 不加密，僅限可信內網中繼。',
+            username: 'SMTP 認證使用者名稱。留空表示不認證（僅適用於允許匿名投遞的內網中繼）。',
+            password: 'SMTP 認證密碼。儲存時以 SYSTEM_AES_KEY 加密；介面、稽核與日誌均不回顯。',
+            from: '寄件者信箱，同時用作 SMTP 信封 MAIL FROM。多數服務商要求與認證帳號同網域。',
+            from_name: '寄件者顯示名稱，可留空。',
+            timeout_seconds: '單次 SMTP 連線與寄送的總逾時（秒），範圍 1-120。'
+          }
+        },
         model: {
           max_concurrency: '後台任務（文件入庫/富化）對單個模型的預設併發上限，按模型 ID 全副本共享。每次呼叫實時讀取，修改後立即生效、無需重啟。0 或負數表示關閉預設限制（各模型仍會尊重自身在模型管理裡設定的上限）。僅影響後台任務，不影響交互式對話。'
         },
@@ -361,6 +397,20 @@ export default {
         }
       },
       keyLabels: {
+        mail: {
+          enabled: '啟用出站郵件',
+          rate_limit_per_domain_hour: '單一收件網域每小時限額',
+          smtp: {
+            host: 'SMTP 伺服器',
+            port: 'SMTP 埠',
+            security: '連線安全模式',
+            username: 'SMTP 使用者名稱',
+            password: 'SMTP 密碼',
+            from: '寄件者地址',
+            from_name: '寄件者名稱',
+            timeout_seconds: '寄送逾時（秒）'
+          }
+        },
         model: {
           max_concurrency: '模型預設併發上限'
         },
@@ -600,6 +650,10 @@ export default {
         }
       },
       sections: {
+        mail: {
+          title: '出站郵件',
+          description: '設定邀請、驗證碼與密碼重設郵件使用的 SMTP 服務。密碼加密儲存，儲存後不再顯示。'
+        },
         other: {
           title: '其他設定',
           description: '當前部署中未歸入標準分組的設定項。'

@@ -168,6 +168,10 @@
                       @update:model-value="onSsrfWhitelistModelUpdate" />
                   </div>
                 </t-popconfirm>
+                <t-input v-else-if="item.is_secret" v-model="editValues[item.key]" type="password"
+                  :placeholder="t('system.globalSettings.secretPlaceholder')"
+                  :aria-label="keyLabel(item.key)" :disabled="savingKey === item.key" class="setting-input" clearable
+                  @blur="onChange(item)" />
                 <t-input v-else v-model="editValues[item.key]" :placeholder="placeholderFor(item)"
                   :aria-label="keyLabel(item.key)" :disabled="savingKey === item.key" class="setting-input" clearable
                   @blur="onChange(item)" />
@@ -232,6 +236,31 @@
             </div>
           </div>
         </div>
+
+        <div v-if="activeSettingsSection === 'mail'" class="settings-group mail-test-group">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label">{{ t('system.globalSettings.mailTest.title') }}</div>
+              <p class="desc">{{ t('system.globalSettings.mailTest.description') }}</p>
+              <p v-if="mailStatusLine" class="setting-meta">{{ mailStatusLine }}</p>
+            </div>
+            <div class="setting-control">
+              <div class="setting-control-row">
+                <t-input v-model="mailTestTo" :placeholder="t('system.globalSettings.mailTest.placeholder')"
+                  :aria-label="t('system.globalSettings.mailTest.placeholder')"
+                  :disabled="mailTestSending" class="setting-input" clearable />
+                <t-button theme="primary" variant="outline" :loading="mailTestSending"
+                  :disabled="mailTestSending || !mailTestTo.trim()" @click="runMailTest">
+                  {{ t('system.globalSettings.mailTest.send') }}
+                </t-button>
+              </div>
+              <p v-if="mailTestResult" class="setting-meta mail-test-result"
+                :class="{ 'mail-test-result--error': mailTestFailed }" role="status">
+                {{ mailTestResult }}
+              </p>
+            </div>
+          </div>
+        </div>
       </section>
       <div class="sr-only" role="status" aria-live="polite">{{ saveAnnouncement }}</div>
     </template>
@@ -248,7 +277,10 @@ import {
   updateSystemSetting,
   resetSystemSetting,
   applyDefaultStorageQuotaToAllTenants,
+  sendTestMail,
+  getMailStatus,
   type SystemSettingItem,
+  type MailStatus,
 } from '@/api/system'
 import UserManagement from './UserManagement.vue'
 import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities'
@@ -377,7 +409,7 @@ const savedKey = ref<string | null>(null)
 const saveAnnouncement = ref('')
 let savedKeyTimer: ReturnType<typeof setTimeout> | null = null
 
-type SettingsSection = 'users' | 'access' | 'tenant' | 'runtime' | 'security' | 'other'
+type SettingsSection = 'users' | 'access' | 'tenant' | 'runtime' | 'security' | 'mail' | 'other'
 
 // Product-oriented order, rather than the registry's alphabetical key order.
 // Unknown/out-of-band rows remain visible in a conditional "Other" tab so the
@@ -407,9 +439,87 @@ const SETTINGS_SECTION_KEYS: Record<Exclude<SettingsSection, 'other' | 'users'>,
     'model.max_concurrency',
   ],
   security: ['ssrf.whitelist', 'sandbox.docker_enabled'],
+  mail: [
+    'mail.enabled',
+    'mail.smtp.host',
+    'mail.smtp.port',
+    'mail.smtp.security',
+    'mail.smtp.username',
+    'mail.smtp.password',
+    'mail.smtp.from',
+    'mail.smtp.from_name',
+    'mail.smtp.timeout_seconds',
+    'mail.rate_limit_per_domain_hour',
+  ],
 }
 
 const activeSettingsSection = ref<SettingsSection>('access')
+
+// Outbound mail test (issue #14): the send runs synchronously on the
+// backend so the classified SMTP failure shows up inline; the status line
+// is refreshed after every attempt.
+const mailTestTo = ref('')
+const mailTestSending = ref(false)
+const mailTestResult = ref('')
+const mailTestFailed = ref(false)
+const mailStatus = ref<MailStatus | null>(null)
+
+const mailStatusLine = computed(() => {
+  const st = mailStatus.value
+  if (!st) return ''
+  const parts: string[] = []
+  parts.push(st.enabled
+    ? t('system.globalSettings.mailTest.enabledOn')
+    : t('system.globalSettings.mailTest.enabledOff'))
+  if (st.last_success_at) {
+    parts.push(t('system.globalSettings.mailTest.lastSuccess', { value: st.last_success_at }))
+  }
+  if (st.last_failure_at) {
+    parts.push(t('system.globalSettings.mailTest.lastFailure', {
+      value: st.last_failure_at,
+      category: st.last_error || 'error',
+    }))
+  }
+  return parts.join(' · ')
+})
+
+async function loadMailStatus() {
+  try {
+    mailStatus.value = await getMailStatus()
+  } catch {
+    mailStatus.value = null
+  }
+}
+
+async function runMailTest() {
+  const to = mailTestTo.value.trim()
+  if (!to || mailTestSending.value) return
+  mailTestSending.value = true
+  mailTestResult.value = ''
+  mailTestFailed.value = false
+  try {
+    const res = await sendTestMail(to)
+    if (res.code === 0) {
+      mailTestResult.value = t('system.globalSettings.mailTest.success')
+    } else {
+      mailTestFailed.value = true
+      mailTestResult.value = t('system.globalSettings.mailTest.failure', {
+        category: res.category || 'error',
+      })
+    }
+  } catch {
+    mailTestFailed.value = true
+    mailTestResult.value = t('system.globalSettings.mailTest.failure', { category: 'http' })
+  } finally {
+    mailTestSending.value = false
+    await loadMailStatus()
+  }
+}
+
+watch(activeSettingsSection, (section) => {
+  if (section === 'mail') void loadMailStatus()
+})
+
 const knownSettingKeys = new Set(Object.values(SETTINGS_SECTION_KEYS).flat())
 const settingsByKey = computed<Map<string, SystemSettingItem>>(() => new Map(settings.value.map((item) => [item.key, item])))
 const unknownSettings = computed(() => settings.value.filter((item) => !knownSettingKeys.has(item.key)))
@@ -422,12 +532,13 @@ const sectionTabs = computed(() => {
     { key: 'tenant', icon: 'folder', label: t('system.globalSettings.sections.tenant.title') },
     { key: 'runtime', icon: 'server', label: t('system.globalSettings.sections.runtime.title') },
     { key: 'security', icon: 'secured', label: t('system.globalSettings.sections.security.title') },
+    { key: 'mail', icon: 'mail', label: t('system.globalSettings.sections.mail.title') },
   ]
   if (hasUnknownSettings.value) tabs.push({ key: 'other', icon: 'ellipsis', label: t('system.globalSettings.sections.other.title') })
   return tabs
 })
 
-const PANEL_KEYS: readonly SettingsSection[] = ['access', 'users', 'tenant', 'runtime', 'security', 'other']
+const PANEL_KEYS: readonly SettingsSection[] = ['access', 'users', 'tenant', 'runtime', 'security', 'mail', 'other']
 
 function panelFromQuery(): SettingsSection | null {
   const raw = Array.isArray(route.query.panel) ? route.query.panel[0] : route.query.panel
@@ -641,9 +752,14 @@ async function loadSettings() {
     for (const item of list) {
       // Defensive copy for arrays so the t-tag-input doesn't mutate
       // the canonical settings entry through the v-model binding.
-      editValues[item.key] = Array.isArray(item.value)
-        ? [...(item.value as unknown[])]
-        : item.value
+      // Secret rows come back with value=null; seed an empty string so
+      // the password input renders and "blank means keep unchanged"
+      // falls out of the dirty check.
+      editValues[item.key] = item.is_secret
+        ? ''
+        : Array.isArray(item.value)
+          ? [...(item.value as unknown[])]
+          : item.value
     }
   } catch (err: any) {
     const msg = err?.message || t('system.globalSettings.messages.loadFailed')
@@ -1187,6 +1303,14 @@ onUnmounted(() => {
   margin-top: 6px;
   font-size: var(--app-text-sm);
   color: var(--td-text-color-placeholder);
+}
+
+.mail-test-result {
+  text-align: right;
+}
+
+.mail-test-result--error {
+  color: var(--td-error-color);
 }
 
 .setting-control {

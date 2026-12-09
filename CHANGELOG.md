@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **Outbound mail (SMTP) foundation** — system settings gain a `mail.*` group (host / port / `starttls|ssl|plain` security / username / password / sender address and name / timeout / per-recipient-domain hourly cap), editable on the platform settings page and overridable via `WEKNORA_SMTP_*`. The password is encrypted with `SYSTEM_AES_KEY` before it reaches the database; every read path returns it masked (secret rows come back with `value: null`, env-backed rows carry `is_secret` too), and the audit trail records `***` for old/new values. A dependency-free mailer (stdlib `net/smtp` + `crypto/tls`) delivers plain-text localized (zh/en) templates for test, invitation, password-reset, verification-code and notice emails, classifies failures as config/connect/tls/auth/protocol/timeout, and runs asynchronous deliveries on the maintenance queue (`mail:send`, five retries with backoff) under a per-domain hourly send cap. The settings page adds a "Send test email" action with the classified result and a per-replica last-delivery status line (issue #14, first increment; invitation and password-reset wiring follow).
+
 ### Fixed
 
 - **`{{web_search_status}}` no longer misreports when the caller has no tool list** — the placeholder was forced to `Disabled` whenever `BuildSystemPromptWithOptions` received options without `SelectedTools` (diagnostics, previews, non-tool flows), so deployments whose custom base template relied on it said web search was off while the flag said on. The registry now overrides the explicit flag only when it actually supplied a list; a nil list keeps the caller's `webSearchEnabled`. The registry path itself was already correct and stays covered by its own test (issue #6).

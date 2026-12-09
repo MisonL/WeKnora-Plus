@@ -1,0 +1,163 @@
+package mailer
+
+import (
+	"fmt"
+	"strings"
+	"text/template"
+)
+
+// Template names accepted by Render.
+const (
+	TemplateTest             = "test"
+	TemplateInvitation       = "invitation"
+	TemplatePasswordReset    = "password_reset"
+	TemplateVerificationCode = "verification_code"
+	TemplateNotice           = "notice"
+)
+
+// templateContent holds one localized subject/body pair. Subjects and bodies
+// are plain text; variables are substituted with text/template, and callers
+// must not pass markup.
+type templateContent struct {
+	subject string
+	body    string
+}
+
+// templates is the built-in catalog. zh covers zh-CN/zh-TW by prefix, en is
+// the fallback for every other locale.
+var templates = map[string]map[string]templateContent{
+	TemplateTest: {
+		"zh": {
+			subject: "WeKnora-Plus 邮件配置测试",
+			body: `这是一封来自 {{.Brand}} 的测试邮件。
+收到这封邮件说明 SMTP 配置可用。
+
+发送时间：{{.SentAt}}`,
+		},
+		"en": {
+			subject: "WeKnora-Plus email configuration test",
+			body: `This is a test message from {{.Brand}}.
+Receiving it means the SMTP configuration works.
+
+Sent at: {{.SentAt}}`,
+		},
+	},
+	TemplateInvitation: {
+		"zh": {
+			subject: "邀请你加入 {{.TenantName}}",
+			body: `{{.InviterName}} 邀请你加入空间「{{.TenantName}}」。
+
+点击以下链接完成注册并加入：
+{{.InviteURL}}
+
+链接有效期至 {{.ExpiresAt}}。若非你本人预期，请忽略本邮件。`,
+		},
+		"en": {
+			subject: "You are invited to join {{.TenantName}}",
+			body: `{{.InviterName}} invited you to join the workspace "{{.TenantName}}".
+
+Open the link below to register and join:
+{{.InviteURL}}
+
+The link expires at {{.ExpiresAt}}. If you did not expect this, ignore this email.`,
+		},
+	},
+	TemplatePasswordReset: {
+		"zh": {
+			subject: "重置你的 {{.Brand}} 密码",
+			body: `我们收到了重置你账号密码的请求。
+
+点击以下链接设置新密码：
+{{.ResetURL}}
+
+链接 {{.ExpiresMinutes}} 分钟内有效，且只能使用一次。若非你本人操作，请忽略本邮件，你的密码不会被修改。`,
+		},
+		"en": {
+			subject: "Reset your {{.Brand}} password",
+			body: `We received a request to reset your account password.
+
+Open the link below to choose a new password:
+{{.ResetURL}}
+
+The link is valid for {{.ExpiresMinutes}} minutes and can be used once. If you did not request this, ignore this email; your password stays unchanged.`,
+		},
+	},
+	TemplateVerificationCode: {
+		"zh": {
+			subject: "{{.Brand}} 验证码",
+			body: `你的验证码是：{{.Code}}
+
+{{.ExpiresMinutes}} 分钟内有效。请勿将验证码转发给他人。若非你本人操作，请忽略本邮件。`,
+		},
+		"en": {
+			subject: "Your {{.Brand}} verification code",
+			body: `Your verification code is: {{.Code}}
+
+It expires in {{.ExpiresMinutes}} minutes. Never share this code. If you did not request it, ignore this email.`,
+		},
+	},
+	TemplateNotice: {
+		"zh": {
+			subject: "{{.Title}}",
+			body:    `{{.Body}}`,
+		},
+		"en": {
+			subject: "{{.Title}}",
+			body:    `{{.Body}}`,
+		},
+	},
+}
+
+// defaultBrand is substituted for {{.Brand}} when the caller does not set it.
+const defaultBrand = "WeKnora-Plus"
+
+// Render resolves a template + locale into a subject and plain-text body.
+// Unknown template names fail; unknown locales fall back to en.
+func Render(name, locale string, vars map[string]string) (subject, body string, err error) {
+	byLocale, ok := templates[name]
+	if !ok {
+		return "", "", fmt.Errorf("unknown mail template %q", name)
+	}
+	content, ok := byLocale[normalizeLocale(locale)]
+	if !ok {
+		content = byLocale["en"]
+	}
+
+	data := make(map[string]string, len(vars)+1)
+	for k, v := range vars {
+		data[k] = v
+	}
+	if _, ok := data["Brand"]; !ok {
+		data["Brand"] = defaultBrand
+	}
+
+	render := func(field, text string) (string, error) {
+		tpl, err := template.New(field).Option("missingkey=zero").Parse(text)
+		if err != nil {
+			return "", fmt.Errorf("parse %s template %q: %w", name, field, err)
+		}
+		var out strings.Builder
+		if err := tpl.Execute(&out, data); err != nil {
+			return "", fmt.Errorf("render %s template %q: %w", name, field, err)
+		}
+		return out.String(), nil
+	}
+	subject, err = render("subject", content.subject)
+	if err != nil {
+		return "", "", err
+	}
+	body, err = render("body", content.body)
+	if err != nil {
+		return "", "", err
+	}
+	return subject, body, nil
+}
+
+// normalizeLocale maps a request locale to the two supported catalogs.
+func normalizeLocale(locale string) string {
+	lower := strings.ToLower(strings.TrimSpace(locale))
+	if strings.HasPrefix(lower, "zh") {
+		return "zh"
+	}
+	return "en"
+}

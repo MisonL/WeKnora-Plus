@@ -117,6 +117,19 @@ export default {
       saveAnnouncement: '{label} 저장됨',
       badgeRequiresRestart: '재시작 필요',
       badgeSecret: '민감',
+      secretPlaceholder: '저장됨. 비워 두면 변경되지 않습니다',
+      mailTest: {
+        title: '테스트 메일 보내기',
+        description: '현재 SMTP 설정으로 테스트 메일을 보냅니다. 발신 메일이 꺼져 있어도 동작하여 설정을 먼저 검증할 수 있습니다.',
+        placeholder: '받는 사람 주소',
+        send: '테스트 전송',
+        success: '테스트 메일을 보냈습니다',
+        failure: '전송 실패 (분류: {category})',
+        enabledOn: '발신 메일: 켜짐',
+        enabledOff: '발신 메일: 꺼짐',
+        lastSuccess: '최근 성공 {value}',
+        lastFailure: '최근 실패 {value} ({category})'
+      },
       badgeHighRisk: '고위험',
       badgeOverride: '재정의됨',
       badgeOverrideTooltip: '이 값은 관리자가 DB에 저장하여 환경 변수 및 기본값을 덮어썼습니다.',
@@ -316,6 +329,15 @@ export default {
         bodySandboxDockerEnabled: '켜면 워크스페이스 관리자가 로컬 Docker 데몬을 샌드박스로 지정할 수 있습니다. 로컬 docker.sock은 호스트 root와 같습니다. 데몬을 마운트했거나 TLS가 있는 원격 tcp:// 를 쓰는 프라이빗 단일 노드에서만 사용하세요.'
       },
       enumLabels: {
+        mail: {
+          smtp: {
+            security: {
+              starttls: 'STARTTLS (권장)',
+              ssl: '암시적 TLS (SSL)',
+              plain: '평문 (신뢰할 수 있는 릴레이 전용)'
+            }
+          }
+        },
         auth: {
           default_tenant_mode: {
             create_personal: '개인 공간 자동 생성',
@@ -329,6 +351,20 @@ export default {
         }
       },
       keyDescriptions: {
+        mail: {
+          enabled: '초대, 인증 코드, 비밀번호 재설정 등 비동기 메일 사용 여부입니다. 꺼져 있으면 업무 흐름은 전송을 건너뛰고 사유를 기록합니다. 관리자 테스트 전송은 이 스위치의 영향을 받지 않습니다. 변경 즉시 적용됩니다.',
+          rate_limit_per_domain_hour: '동일 수신 도메인당 시간당 최대 전송량으로, 배포가 스팸 릴레이로 악용되는 것을 막습니다. 메모리 카운터이며 복제본별로 집계합니다.',
+          smtp: {
+            host: 'SMTP 서버 호스트 이름 또는 IP. 비어 있으면 미구성 상태입니다.',
+            port: 'STARTTLS는 보통 587, 암시적 TLS(SSL)는 465, 평문은 25를 사용합니다.',
+            security: 'starttls는 평문 연결을 TLS로 승격합니다(권장). ssl은 연결 시점부터 TLS입니다. plain은 암호화하지 않으며 신뢰할 수 있는 내부 릴레이 전용입니다.',
+            username: 'SMTP 인증 사용자 이름. 익명 전달을 허용하는 릴레이에서는 비워 둡니다.',
+            password: 'SMTP 인증 비밀번호. 저장 시 SYSTEM_AES_KEY로 암호화되며 API, 감사 로그, 로그에 표시되지 않습니다.',
+            from: '보내는 사람 주소이며 SMTP 봉투 MAIL FROM으로도 사용됩니다. 대부분의 제공자는 인증 계정과 같은 도메인을 요구합니다.',
+            from_name: '보내는 사람 표시 이름(선택).',
+            timeout_seconds: 'SMTP 연결과 전송 1회의 총 제한 시간(초, 1-120).'
+          }
+        },
         model: {
           max_concurrency: '백그라운드 작업(문서 색인/보강)이 단일 모델에 대해 갖는 기본 동시 호출 상한이며, 모델 ID 기준으로 모든 복제본이 공유합니다. 매 호출마다 실시간으로 읽고 재시작 없이 즉시 적용됩니다. 0 또는 음수는 기본 상한을 해제합니다(각 모델은 모델 관리에서 설정한 자체 상한을 계속 준수함). 백그라운드 작업에만 영향을 주며 대화형 채팅에는 영향을 주지 않습니다.'
         },
@@ -361,6 +397,20 @@ export default {
         }
       },
       keyLabels: {
+        mail: {
+          enabled: '발신 메일 사용',
+          rate_limit_per_domain_hour: '수신 도메인별 시간당 전송 한도',
+          smtp: {
+            host: 'SMTP 호스트',
+            port: 'SMTP 포트',
+            security: '연결 보안 모드',
+            username: 'SMTP 사용자 이름',
+            password: 'SMTP 비밀번호',
+            from: '보내는 사람 주소',
+            from_name: '보내는 사람 이름',
+            timeout_seconds: '전송 제한 시간(초)'
+          }
+        },
         model: {
           max_concurrency: '모델 기본 동시 처리 상한'
         },
@@ -600,6 +650,10 @@ export default {
         }
       },
       sections: {
+        mail: {
+          title: '발신 메일',
+          description: '초대, 인증 코드, 비밀번호 재설정 메일에 사용할 SMTP를 설정합니다. 비밀번호는 암호화되어 저장되며 다시 표시되지 않습니다.'
+        },
         other: {
           title: '기타 설정',
           description: '표준 제품 그룹에 포함되지 않은 현재 배포의 설정입니다.'

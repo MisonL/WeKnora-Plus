@@ -48,6 +48,7 @@ type SystemHandler struct {
 	userSvc          interfaces.UserService
 	modelCatalogSvc  *service.ModelCatalogService
 	systemSettingSvc interfaces.SystemSettingService
+	mailSvc          interfaces.MailService
 	apiKeySvc        interfaces.TenantAPIKeyService
 	// docReaderVersion caches the identity probed from the docreader so
 	// /system/info, /system/components and the anonymous /health/components
@@ -92,6 +93,7 @@ func NewSystemHandler(cfg *config.Config,
 	storageBackendRepo interfaces.StorageBackendRepository,
 	sandboxConfigSvc *service.TenantSandboxConfigService,
 	documentProgress *service.DocumentProgressService,
+	mailSvc interfaces.MailService,
 ) *SystemHandler {
 	return &SystemHandler{
 		documentProgress:   documentProgress,
@@ -108,6 +110,7 @@ func NewSystemHandler(cfg *config.Config,
 		knowledgeSvc:       knowledgeSvc,
 		storageBackendRepo: storageBackendRepo,
 		sandboxConfigSvc:   sandboxConfigSvc,
+		mailSvc:            mailSvc,
 	}
 }
 
@@ -2687,8 +2690,28 @@ func (h *SystemHandler) ListSystemSettings(c *gin.Context) {
 		// is safer.
 		rows = []*types.SystemSetting{}
 	}
+	rows = redactSecretSettings(rows)
 	h.enrichSettingsModifiedBy(ctx, rows)
 	c.JSON(http.StatusOK, rows)
+}
+
+// redactSecretSettings returns shallow copies with the value stripped from
+// secret rows so the management API never echoes plaintext or ciphertext.
+// The originals can be shared with the settings cache, so they must not be
+// mutated in place. The is_secret flag stays visible so the UI can render a
+// password field instead of a value input.
+func redactSecretSettings(rows []*types.SystemSetting) []*types.SystemSetting {
+	out := make([]*types.SystemSetting, len(rows))
+	for i, row := range rows {
+		if row == nil || !row.IsSecret {
+			out[i] = row
+			continue
+		}
+		masked := *row
+		masked.Value = types.JSON(`null`)
+		out[i] = &masked
+	}
+	return out
 }
 
 // enrichSettingsModifiedBy resolves LastModifiedBy (UUID) → display name
@@ -2764,7 +2787,7 @@ func (h *SystemHandler) GetSystemSetting(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "setting not yet persisted"})
 		return
 	}
-	c.JSON(http.StatusOK, row)
+	c.JSON(http.StatusOK, redactSecretSettings([]*types.SystemSetting{row})[0])
 }
 
 // UpdateSystemSettingRequest is the body for PUT /system/admin/settings/:key.
@@ -2816,7 +2839,7 @@ func (h *SystemHandler) UpdateSystemSetting(c *gin.Context) {
 		return
 	}
 	h.enrichSettingsModifiedBy(ctx, []*types.SystemSetting{row})
-	c.JSON(http.StatusOK, row)
+	c.JSON(http.StatusOK, redactSecretSettings([]*types.SystemSetting{row})[0])
 }
 
 // ApplyDefaultStorageQuotaToAllTenants godoc

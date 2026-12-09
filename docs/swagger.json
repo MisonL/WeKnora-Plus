@@ -21498,6 +21498,72 @@
                 "x-agent-hint": "Lists platform system administrators across workspaces. Paginate with offset/limit until total is covered. These privileges differ from workspace roles."
             }
         },
+        "/system/admin/mail/status": {
+            "get": {
+                "description": "返回本副本最近一次发送成功/失败时间、失败分类与计数。内存态：重启归零，多副本各自统计。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统管理"
+                ],
+                "summary": "邮件发送状态",
+                "responses": {
+                    "200": {
+                        "description": "发送状态（enabled/configured/last_success_at/last_failure_at/last_error/sent_total/failed_total）",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
+        "/system/admin/mail/test": {
+            "post": {
+                "description": "使用当前 SMTP 配置立即发送一封测试邮件。发送不受出站邮件开关限制，便于配置阶段自检。失败时返回分类错误（config/connect/tls/auth/protocol/timeout），SMTP 口令不会出现在任何响应中。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统管理"
+                ],
+                "summary": "发送 SMTP 测试邮件",
+                "parameters": [
+                    {
+                        "description": "收件人",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.sendTestMailRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "code=0 已发送；code=1 发送失败（含 category 与 error）",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
         "/system/admin/model-catalog": {
             "get": {
                 "description": "System administrator JWT only; API keys are not accepted. Returns built-in, deployment and effective\ncatalogs, the current overlay, version/baseline tokens, and the latest 20 published revisions.",
@@ -44654,6 +44720,17 @@
                     "type": "string"
                 },
                 "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.sendTestMailRequest": {
+            "type": "object",
+            "required": [
+                "to"
+            ],
+            "properties": {
+                "to": {
                     "type": "string"
                 }
             }

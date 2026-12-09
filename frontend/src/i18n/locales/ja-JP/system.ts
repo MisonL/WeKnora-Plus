@@ -121,6 +121,19 @@ export default {
       saveAnnouncement: '{label}を保存しました',
       badgeRequiresRestart: '再起動が必要',
       badgeSecret: 'シークレット',
+      secretPlaceholder: '保存済み。空欄のままにすると変更しません',
+      mailTest: {
+        title: 'テストメールを送信',
+        description: '現在の SMTP 設定でテストメールを送信します。送信メールが無効のままでも動作するため、先に設定を検証できます。',
+        placeholder: '宛先アドレス',
+        send: 'テスト送信',
+        success: 'テストメールを送信しました',
+        failure: '送信に失敗しました（分類: {category}）',
+        enabledOn: '送信メール: 有効',
+        enabledOff: '送信メール: 無効',
+        lastSuccess: '最終成功 {value}',
+        lastFailure: '最終失敗 {value}（{category}）'
+      },
       badgeHighRisk: '高リスク',
       badgeOverride: '上書き済み',
       badgeOverrideTooltip: 'この値は管理者によってデータベースに保存されており、環境変数と組み込みのデフォルト値を上書きしています。',
@@ -133,6 +146,10 @@ export default {
         tier3: '項目を環境変数の管理下に戻すには、その行の「リセット」ボタンをクリックしてください。'
       },
       sections: {
+        mail: {
+          title: '送信メール',
+          description: '招待・認証コード・パスワードリセットのメールに使う SMTP を設定します。パスワードは暗号化して保存され、再表示されません。'
+        },
         access: {
           title: '登録とアクセス',
           description: '登録方法、パスワード要件、ワークスペース作成のルールを管理します。'
@@ -363,6 +380,20 @@ export default {
         }
       },
       keyLabels: {
+        mail: {
+          enabled: '送信メールを有効化',
+          rate_limit_per_domain_hour: '宛先ドメインごとの1時間あたり送信上限',
+          smtp: {
+            host: 'SMTP ホスト',
+            port: 'SMTP ポート',
+            security: '接続セキュリティモード',
+            username: 'SMTP ユーザー名',
+            password: 'SMTP パスワード',
+            from: '送信元アドレス',
+            from_name: '送信元表示名',
+            timeout_seconds: '送信タイムアウト（秒）'
+          }
+        },
         auth: {
           registration_mode: '登録モード',
           default_tenant_mode: 'デフォルトのワークスペース作成方式',
@@ -395,6 +426,20 @@ export default {
         }
       },
       keyDescriptions: {
+        mail: {
+          enabled: '招待・認証コード・パスワードリセットなどの非同期メールを有効にします。無効時は業務側が送信をスキップして理由を記録します。管理者のテスト送信はこのスイッチの影響を受けません。変更は即時反映されます。',
+          rate_limit_per_domain_hour: '同一宛先ドメインあたりの1時間の最大送信数。デプロイがスパム中継に悪用されるのを防ぎます。メモリ内カウントで、レプリカごとに集計します。',
+          smtp: {
+            host: 'SMTP サーバーのホスト名または IP。空欄は未設定を意味します。',
+            port: 'STARTTLS は通常 587、暗黙的 TLS（SSL）は 465、平文は 25 を使用します。',
+            security: 'starttls は平文接続を TLS に昇格（推奨）。ssl は接続時から TLS。plain は暗号化せず、信頼できる内部中継専用です。',
+            username: 'SMTP 認証のユーザー名。匿名中継の場合は空欄にします。',
+            password: 'SMTP 認証のパスワード。保存時に SYSTEM_AES_KEY で暗号化され、API・監査ログ・ログには表示されません。',
+            from: '送信元アドレス。SMTP エンベロープの MAIL FROM にも使用されます。多くのプロバイダーは認証アカウントと同一ドメインを要求します。',
+            from_name: '送信元の表示名（任意）。',
+            timeout_seconds: '1 回の SMTP 接続と送信の合計タイムアウト（秒、1〜120）。'
+          }
+        },
         auth: {
           registration_mode: '登録モード。公開登録では誰でもアカウントを作成できます。招待登録には有効な招待リンクが必要です。登録禁止でも既存アカウントは招待を承諾できます。保存後すぐに反映されます。',
           default_tenant_mode: '公開登録後のワークスペース作成方式です。create_personalはオーナー権限のワークスペースを作成し、tenantlessはアカウントのみを作成して、ユーザが招待を承諾するかワークスペースを作成するまで待ちます。新規ユーザにのみ適用されます。',
@@ -427,6 +472,15 @@ export default {
         }
       },
       enumLabels: {
+        mail: {
+          smtp: {
+            security: {
+              starttls: 'STARTTLS（推奨）',
+              ssl: '暗黙的 TLS（SSL）',
+              plain: '平文（信頼できる中継のみ）'
+            }
+          }
+        },
         auth: {
           registration_mode: {
             self_serve: 'セルフサービス（誰でも登録可能）',
