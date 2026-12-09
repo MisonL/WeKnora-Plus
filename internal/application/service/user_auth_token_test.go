@@ -37,6 +37,11 @@ type stubAuthTokenRepo struct {
 	reuseMarked bool
 	markCalls   int
 	markErr     error
+	// conditionalCalls records the expected generation of each conditional
+	// teardown. generationMovedOn makes the stub report that a concurrent
+	// bulk revoke already advanced the generation, so nothing is written.
+	conditionalCalls  []int64
+	generationMovedOn bool
 	// onCreate runs after each successful CreateToken, letting a test inject
 	// a replay loser into the window between the two token inserts.
 	onCreate func()
@@ -100,6 +105,17 @@ func (s *stubAuthTokenRepo) RevokeTokensByUserID(_ context.Context, userID strin
 	return nil
 }
 
+func (s *stubAuthTokenRepo) RevokeTokensByUserIDIfGeneration(
+	_ context.Context, userID string, expectedGeneration int64,
+) (bool, error) {
+	s.conditionalCalls = append(s.conditionalCalls, expectedGeneration)
+	if s.generationMovedOn {
+		return false, nil
+	}
+	s.revokedUserIDs = append(s.revokedUserIDs, userID)
+	return true, nil
+}
+
 func (s *stubAuthTokenRepo) MarkRefreshTokenReuse(_ context.Context, _ string) error {
 	s.markCalls++
 	if s.markErr != nil {
@@ -119,10 +135,16 @@ type stubUserRepoForAuth struct {
 	// prefsErr, when set, fails UpdateUserPreferencesOnly after the password
 	// hash was already persisted.
 	prefsErr error
+	// getUserByIDErr, when set, fails every GetUserByID call. Login uses it
+	// to exercise the fail-closed generation re-check.
+	getUserByIDErr error
 }
 
 func (s *stubUserRepoForAuth) CreateUser(context.Context, *types.User) error { return nil }
 func (s *stubUserRepoForAuth) GetUserByID(_ context.Context, id string) (*types.User, error) {
+	if s.getUserByIDErr != nil {
+		return nil, s.getUserByIDErr
+	}
 	user, ok := s.users[id]
 	if !ok {
 		return nil, errors.New("user not found")

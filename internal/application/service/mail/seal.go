@@ -3,6 +3,7 @@ package mail
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -17,11 +18,6 @@ type mailSealEnvelope struct {
 	To       string            `json:"to"`
 	Template string            `json:"template"`
 	Vars     map[string]string `json:"vars"`
-	// Legacy marks a payload produced by the first (pre-binding) sealed
-	// format, which stored the bare Vars object. Such payloads carry no
-	// authenticated To/Template; they are accepted only so a rolling
-	// upgrade does not archive messages that were already queued.
-	Legacy bool `json:"-"`
 }
 
 // sealMailEnvelope encrypts the mail request before it enters the task
@@ -46,7 +42,13 @@ func sealMailEnvelope(msg interfaces.MailMessage) (string, error) {
 
 // unsealMailEnvelope reverses sealMailEnvelope inside the worker. It is
 // deliberately strict: a value without the enc:v1: prefix is rejected
-// instead of being treated as legacy plaintext.
+// instead of being treated as legacy plaintext. There is deliberately no
+// compatibility path for any other payload shape either — the unbound
+// flat-Vars format existed only on the review branch and never shipped, so
+// no queued payload in any deployment predates the envelope. A stale-shape
+// payload is rejected and archived for an operator to resend; accepting it
+// would restore a redirect hole for old ciphertext that outlives the
+// upgrade.
 func unsealMailEnvelope(sealed string) (*mailSealEnvelope, error) {
 	if !strings.HasPrefix(sealed, utils.EncPrefix) {
 		return nil, errors.New("sealed mail task is missing the enc:v1: envelope")
@@ -60,17 +62,11 @@ func unsealMailEnvelope(sealed string) (*mailSealEnvelope, error) {
 		return nil, err
 	}
 	var env mailSealEnvelope
-	if err := json.Unmarshal([]byte(plain), &env); err == nil &&
-		(env.To != "" || env.Template != "" || env.Vars != nil) {
-		return &env, nil
+	if err := json.Unmarshal([]byte(plain), &env); err != nil {
+		return nil, fmt.Errorf("sealed mail task is not a recognized envelope: %w", err)
 	}
-	// First-generation sealed payloads stored the flat Vars object. Accept
-	// them so a rolling upgrade does not archive already-queued mail; they
-	// predate recipient/template binding, and new payloads never use this
-	// shape.
-	var flat map[string]string
-	if err := json.Unmarshal([]byte(plain), &flat); err != nil {
-		return nil, errors.New("sealed mail task has an unrecognized format")
+	if env.To == "" || env.Template == "" {
+		return nil, errors.New("sealed mail task is not a recognized envelope")
 	}
-	return &mailSealEnvelope{Vars: flat, Legacy: true}, nil
+	return &env, nil
 }

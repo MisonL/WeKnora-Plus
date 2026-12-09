@@ -207,6 +207,15 @@ type AuthTokenRepository interface {
 	DeleteExpiredTokens(ctx context.Context) error
 	// RevokeTokensByUserID revokes all tokens for a user
 	RevokeTokensByUserID(ctx context.Context, userID string) error
+	// RevokeTokensByUserIDIfGeneration performs the same revocation but only
+	// when the user's session generation still equals expectedGeneration,
+	// verified and bumped inside one transaction. It reports false without
+	// writing when a concurrent bulk revoke already advanced the generation:
+	// the sessions that revoke left behind are legitimate and are not part
+	// of the leaked family the caller is tearing down.
+	RevokeTokensByUserIDIfGeneration(
+		ctx context.Context, userID string, expectedGeneration int64,
+	) (bool, error)
 	// MarkRefreshTokenReuse records that a refresh token was presented again
 	// after rotation. The rotation that consumed it re-checks this mark after
 	// minting its replacement pair; see RefreshTokenReuseMarked.

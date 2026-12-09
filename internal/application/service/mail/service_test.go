@@ -732,9 +732,11 @@ func TestHandleSendRejectsTamperedSealedMetadata(t *testing.T) {
 	}
 }
 
-// First-generation sealed payloads (bare Vars object) must still deliver
-// during a rolling upgrade instead of being archived as mismatches.
-func TestHandleSendAcceptsLegacySealedVars(t *testing.T) {
+// A sealed value that decrypts to the branch-only flat-Vars shape (never
+// shipped in a release) must be rejected, not delivered: accepting it would
+// restore the pre-binding redirect hole for old ciphertext that outlives the
+// upgrade.
+func TestHandleSendRejectsUnboundSealedShape(t *testing.T) {
 	t.Setenv("SYSTEM_AES_KEY", "")
 	t.Setenv("JWT_SECRET", "unit-test-seal-secret-0123456789")
 	settings := configuredSettings()
@@ -757,10 +759,11 @@ func TestHandleSendAcceptsLegacySealedVars(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.HandleSend(context.Background(), asynq.NewTask(types.TypeMailSend, payload)); err != nil {
-		t.Fatalf("legacy sealed payload must still deliver: %v", err)
+	err = svc.HandleSend(context.Background(), asynq.NewTask(types.TypeMailSend, payload))
+	if err == nil || !strings.Contains(err.Error(), "not a recognized envelope") {
+		t.Fatalf("an unbound sealed shape must be a permanent error, got %v", err)
 	}
-	if len(sender.sent) != 1 || !strings.Contains(sender.sent[0].body, "legacy-token") {
-		t.Fatalf("legacy vars were not unsealed: %+v", sender.sent)
+	if len(sender.sent) != 0 {
+		t.Fatalf("an unbound sealed task must not deliver anything: %+v", sender.sent)
 	}
 }

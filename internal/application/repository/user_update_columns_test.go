@@ -246,4 +246,14 @@ func TestSetUserActiveDisableBumpsGeneration(t *testing.T) {
 	var token types.AuthToken
 	require.NoError(t, db.Where("id = ?", "t1").First(&token).Error)
 	require.True(t, token.IsRevoked)
+
+	// Re-enabling must not bump again: sessions minted after the disable
+	// settled stay tied to the generation the disable established.
+	_, err = repo.SetUserActive(ctx, "u1", "actor", true)
+	require.NoError(t, err)
+	reenabled, err := repo.GetUserByID(ctx, "u1")
+	require.NoError(t, err)
+	require.True(t, reenabled.IsActive)
+	require.Equal(t, int64(1), reenabled.SessionsGeneration,
+		"re-enable keeps the generation: a disabled account's tokens stay dead")
 }

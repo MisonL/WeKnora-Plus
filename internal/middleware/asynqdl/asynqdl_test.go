@@ -546,7 +546,28 @@ func TestMiddleware_DeadLetterWriteSlotsExhausted(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 	}
 	// The slot is held; this second failure must be dropped, not queued.
+	// The drop also schedules an alert; wait for it to reach a sink owned by
+	// this test before returning, so a late goroutine cannot load the next
+	// test's sink and attribute a foreign notice to it.
+	deadLetterDropped.Store(0)
+	deadLetterAlerting.Store(false)
+	alerted := make(chan struct{}, 1)
+	sink := func(context.Context, string, ...interface{}) {
+		select {
+		case alerted <- struct{}{}:
+		default:
+		}
+	}
+	origWarn := deadLetterWarn.Load()
+	deadLetterWarn.Store(&sink)
+	t.Cleanup(func() { deadLetterWarn.Store(origWarn) })
+
 	_ = runMiddlewareWithRepo(repo, types.TypeMailSend, []byte(`{"template":"b"}`), skipErr)
+	select {
+	case <-alerted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the drop notice was never emitted")
+	}
 	// If the release defer re-read the package-level variable instead of
 	// the channel its acquire captured, the slot lands in `fresh` and the
 	// original channel stays full — making the wait below time out.

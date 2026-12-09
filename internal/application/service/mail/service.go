@@ -205,9 +205,7 @@ func (s *Service) HandleSend(ctx context.Context, task *asynq.Task) error {
 		}
 		// The recipient and template are authenticated inside the
 		// envelope; a queue writer who swaps either field is caught here.
-		// The pre-binding legacy format carries no such metadata and is
-		// exempt (see mailSealEnvelope.Legacy).
-		if !env.Legacy && (env.To != msg.To || env.Template != msg.Template) {
+		if env.To != msg.To || env.Template != msg.Template {
 			return fmt.Errorf("%w: sealed envelope does not match task metadata", asynq.SkipRetry)
 		}
 		msg.Vars = env.Vars

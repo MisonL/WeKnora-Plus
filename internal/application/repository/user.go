@@ -657,6 +657,33 @@ func (r *authTokenRepository) RevokeTokensByUserID(ctx context.Context, userID s
 	})
 }
 
+// RevokeTokensByUserIDIfGeneration is the replay-teardown form of
+// RevokeTokensByUserID: the expected generation is checked and bumped inside
+// the same transaction that revokes the rows. Reporting false without writing
+// keeps a replay handler from tearing down sessions that a concurrent bulk
+// revoke (reset, disable, logout) and the logins after it established: those
+// rows carry the newer generation and are not part of the leaked family.
+func (r *authTokenRepository) RevokeTokensByUserIDIfGeneration(
+	ctx context.Context, userID string, expectedGeneration int64,
+) (bool, error) {
+	revoked := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&types.User{}).
+			Where("id = ? AND sessions_generation = ?", userID, expectedGeneration).
+			UpdateColumn("sessions_generation", gorm.Expr("sessions_generation + 1"))
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return nil
+		}
+		revoked = true
+		return tx.Model(&types.AuthToken{}).Where("user_id = ?", userID).
+			Update("is_revoked", true).Error
+	})
+	return revoked, err
+}
+
 // MarkRefreshTokenReuse flags a replayed refresh token. The flag is written
 // before the bulk revoke so the rotation that consumed the token can notice
 // the replay even when the bulk revoke ran before the winner's new rows were

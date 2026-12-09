@@ -370,6 +370,12 @@ func (r *cleanupTokenRepo) RevokeTokensByUserID(_ context.Context, userID string
 	r.revoked = append(r.revoked, userID)
 	return nil
 }
+func (r *cleanupTokenRepo) RevokeTokensByUserIDIfGeneration(
+	_ context.Context, userID string, _ int64,
+) (bool, error) {
+	r.revoked = append(r.revoked, userID)
+	return true, nil
+}
 func (r *cleanupTokenRepo) MarkRefreshTokenReuse(context.Context, string) error { return nil }
 func (r *cleanupTokenRepo) RefreshTokenReuseMarked(context.Context, string) (bool, error) {
 	return false, nil

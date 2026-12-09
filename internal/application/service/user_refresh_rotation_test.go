@@ -168,6 +168,46 @@ func TestRefreshTokenRevokesMintedPairWhenGenerationBumpsMidRotation(t *testing.
 	require.Equal(t, 2, minted, "rotation mints exactly one access/refresh pair")
 }
 
+// A bulk revoke that commits before the rotation's CAS makes the CAS match
+// zero rows; the conditional teardown then finds the generation already
+// advanced, so the late replay report must not touch the sessions the bulk
+// revoke left behind.
+func TestRefreshTokenCASLossAfterBulkRevokeSkipsTeardown(t *testing.T) {
+	ctx := context.Background()
+	svc, tokenRepo, _, refresh := activeRefreshFixture(t)
+	tokenRepo.revokeIfActiveFails = true // the bulk revoke swept the row first
+	tokenRepo.generationMovedOn = true   // and it already advanced the generation
+
+	access, fresh, err := svc.RefreshToken(ctx, refresh)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "reuse detected")
+	require.Empty(t, access)
+	require.Empty(t, fresh)
+	require.Equal(t, 1, tokenRepo.markCalls,
+		"the mark is still written before the teardown (a racing winner may need it)")
+	require.Equal(t, []int64{0}, tokenRepo.conditionalCalls,
+		"the teardown must be attempted with the rotation's generation")
+	require.Empty(t, tokenRepo.revokedUserIDs,
+		"a bulk revoke that moved the generation makes the account teardown a no-op")
+}
+
+// A token swept by a bulk revoke is presented again: its generation is
+// older than the account's, so it is rejected as revoked without being
+// marked as replay evidence and without touching other sessions.
+func TestRefreshTokenStaleRevokedTokenRejectedWithoutTeardown(t *testing.T) {
+	ctx := context.Background()
+	svc, tokenRepo, user, refresh := activeRefreshFixture(t)
+	tokenRepo.tokens[refresh].IsRevoked = true
+	user.SessionsGeneration = 1 // bumped by the bulk revoke that swept it
+
+	_, _, err := svc.RefreshToken(ctx, refresh)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "revoked")
+	require.Zero(t, tokenRepo.markCalls, "a bulk-revoked token is not replay evidence")
+	require.Empty(t, tokenRepo.conditionalCalls)
+	require.Empty(t, tokenRepo.revokedUserIDs)
+}
+
 // An access token older than the user's current generation is rejected by
 // ValidateToken even when its row still looks active.
 func TestValidateTokenRejectsStaleGeneration(t *testing.T) {

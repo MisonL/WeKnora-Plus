@@ -97,3 +97,49 @@ func TestRevokeTokensByUserIDBumpsSessionGeneration(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, other.IsRevoked, "another user's tokens stay untouched")
 }
+
+// The conditional teardown used by the replay path must write only while the
+// generation is still the expected one: a bulk revoke that already advanced
+// it invalidated the leaked family on its own, and the sessions established
+// after that revoke must survive a late replay report.
+func TestRevokeTokensByUserIDIfGenerationRespectsGeneration(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:auth-token-conditional-revoke?mode=memory&cache=shared"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&types.User{}, &types.AuthToken{}))
+
+	require.NoError(t, db.Create(&types.User{
+		ID: "user-1", Username: "u1", Email: "u1@example.com", PasswordHash: "h", IsActive: true,
+	}).Error)
+	require.NoError(t, db.Create(&types.AuthToken{
+		ID: "tok-1", UserID: "user-1", Token: "v1", TokenType: "refresh_token",
+		ExpiresAt: time.Now().Add(time.Hour),
+	}).Error)
+
+	repo := NewAuthTokenRepository(db)
+	ctx := context.Background()
+
+	// A bulk revoke advanced the generation after the caller read it.
+	revoked, err := repo.RevokeTokensByUserIDIfGeneration(ctx, "user-1", 7)
+	require.NoError(t, err)
+	require.False(t, revoked, "a stale expectation writes nothing")
+	var user types.User
+	require.NoError(t, db.Where("id = ?", "user-1").First(&user).Error)
+	require.Equal(t, int64(0), user.SessionsGeneration)
+	stillActive, err := repo.GetTokenByValue(ctx, "v1")
+	require.NoError(t, err)
+	require.False(t, stillActive.IsRevoked)
+
+	// The expected generation matches: the teardown runs and bumps it.
+	revoked, err = repo.RevokeTokensByUserIDIfGeneration(ctx, "user-1", 0)
+	require.NoError(t, err)
+	require.True(t, revoked)
+	require.NoError(t, db.Where("id = ?", "user-1").First(&user).Error)
+	require.Equal(t, int64(1), user.SessionsGeneration)
+	swept, err := repo.GetTokenByValue(ctx, "v1")
+	require.NoError(t, err)
+	require.True(t, swept.IsRevoked)
+}
