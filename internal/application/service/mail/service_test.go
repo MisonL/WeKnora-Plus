@@ -695,3 +695,72 @@ func TestEnqueueAsyncHonoursCallerDeadline(t *testing.T) {
 		t.Fatalf("expected EnqueueContext to be used: ctx=%d plain=%d", enqueuer.ctxCalls, enqueuer.plainCalls)
 	}
 }
+
+// A sealed payload whose outer recipient/template was altered after sealing
+// must be rejected as a permanent error and never delivered.
+func TestHandleSendRejectsTamperedSealedMetadata(t *testing.T) {
+	t.Setenv("SYSTEM_AES_KEY", "")
+	t.Setenv("JWT_SECRET", "unit-test-seal-secret-0123456789")
+	settings := configuredSettings()
+	svc, sender, enqueuer := newTestService(settings)
+
+	if err := svc.EnqueueAsync(context.Background(), interfaces.MailMessage{
+		To: "victim@example.com", Template: mailer.TemplatePasswordReset, Locale: "zh",
+		Vars:     map[string]string{"ResetURL": "https://x/?token=t", "ExpiresMinutes": "30"},
+		SealVars: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var tampered map[string]any
+	if err := json.Unmarshal(enqueuer.tasks[0].Payload(), &tampered); err != nil {
+		t.Fatal(err)
+	}
+	tampered["to"] = "attacker@example.com"
+	raw, err := json.Marshal(tampered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = svc.HandleSend(context.Background(), asynq.NewTask(types.TypeMailSend, raw))
+	if err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("a tampered recipient must be a permanent error, got %v", err)
+	}
+	if !errors.Is(err, asynq.SkipRetry) {
+		t.Fatalf("tampered metadata cannot be fixed by retrying: %v", err)
+	}
+	if len(sender.sent) != 0 {
+		t.Fatalf("a tampered task must not deliver anything: %+v", sender.sent)
+	}
+}
+
+// First-generation sealed payloads (bare Vars object) must still deliver
+// during a rolling upgrade instead of being archived as mismatches.
+func TestHandleSendAcceptsLegacySealedVars(t *testing.T) {
+	t.Setenv("SYSTEM_AES_KEY", "")
+	t.Setenv("JWT_SECRET", "unit-test-seal-secret-0123456789")
+	settings := configuredSettings()
+	svc, sender, _ := newTestService(settings)
+
+	flat, err := json.Marshal(map[string]string{
+		"ResetURL": "https://x/reset-password?token=legacy-token", "ExpiresMinutes": "30",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := utils.EncryptAESGCM(string(flat), utils.TaskPayloadSealKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplatePasswordReset, Locale: "zh",
+		SealedVars: sealed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.HandleSend(context.Background(), asynq.NewTask(types.TypeMailSend, payload)); err != nil {
+		t.Fatalf("legacy sealed payload must still deliver: %v", err)
+	}
+	if len(sender.sent) != 1 || !strings.Contains(sender.sent[0].body, "legacy-token") {
+		t.Fatalf("legacy vars were not unsealed: %+v", sender.sent)
+	}
+}

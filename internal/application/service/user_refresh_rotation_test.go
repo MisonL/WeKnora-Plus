@@ -155,7 +155,17 @@ func TestRefreshTokenRevokesMintedPairWhenGenerationBumpsMidRotation(t *testing.
 	require.Contains(t, err.Error(), "invalidated")
 	require.Empty(t, access)
 	require.Empty(t, fresh)
-	require.Contains(t, tokenRepo.revokedUserIDs, "user-1")
+	require.Empty(t, tokenRepo.revokedUserIDs,
+		"the bump must tear down the minted pair, not every session of the user")
+	minted := 0
+	for value, tok := range tokenRepo.tokens {
+		if value == refresh {
+			continue
+		}
+		minted++
+		require.True(t, tok.IsRevoked, "minted token must be revoked")
+	}
+	require.Equal(t, 2, minted, "rotation mints exactly one access/refresh pair")
 }
 
 // An access token older than the user's current generation is rejected by

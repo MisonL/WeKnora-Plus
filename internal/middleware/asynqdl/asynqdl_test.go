@@ -567,13 +567,25 @@ func TestMiddleware_DeadLetterWriteSlotsExhausted(t *testing.T) {
 }
 
 // The drop notice must never run on the task return path: with the log
-// seam blocked, the middleware must still return promptly.
+// seam blocked, the middleware must still return promptly, AND the notice
+// must actually have been emitted (otherwise the timing probe proves
+// nothing).
 func TestMiddleware_DeadLetterDropNoticeStaysOffReturnPath(t *testing.T) {
 	stubRetryCounters(t, 1, 5)
 	stubWriteSlots(t, 1)
+	// Reset the sampling state so this test's first drop is the sampled
+	// one regardless of what earlier tests counted.
+	deadLetterDropped.Store(0)
+	deadLetterAlerting.Store(false)
+
 	block := make(chan struct{})
+	entered := make(chan struct{})
+	var enterOnce sync.Once
+	blocking := func(context.Context, string, ...interface{}) {
+		enterOnce.Do(func() { close(entered) })
+		<-block
+	}
 	origWarn := deadLetterWarn.Load()
-	blocking := func(context.Context, string, ...interface{}) { <-block }
 	deadLetterWarn.Store(&blocking)
 	t.Cleanup(func() { deadLetterWarn.Store(origWarn) })
 
@@ -588,11 +600,29 @@ func TestMiddleware_DeadLetterDropNoticeStaysOffReturnPath(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 	}
 
-	// Second failure drops and schedules a blocked alert notice.
-	start := time.Now()
-	_ = runMiddlewareWithRepo(repo, types.TypeMailSend, []byte(`{"template":"b"}`), skipErr)
-	if elapsed := time.Since(start); elapsed > 150*time.Millisecond {
-		t.Fatalf("the drop path must not log synchronously, took %v", elapsed)
+	// Second failure drops (and is the sampled first drop) while the sink
+	// is blocked; the call itself must still return promptly.
+	done := make(chan time.Duration, 1)
+	go func() {
+		start := time.Now()
+		_ = runMiddlewareWithRepo(repo, types.TypeMailSend, []byte(`{"template":"b"}`), skipErr)
+		done <- time.Since(start)
+	}()
+	select {
+	case elapsed := <-done:
+		if elapsed > 150*time.Millisecond {
+			close(block)
+			t.Fatalf("the drop path must not log synchronously, took %v", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		close(block)
+		t.Fatal("the drop path never returned; it is waiting on the log sink")
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		close(block)
+		t.Fatal("the drop notice was never emitted to the sink")
 	}
 	close(block)
 }

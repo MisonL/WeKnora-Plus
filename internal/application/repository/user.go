@@ -160,6 +160,7 @@ var protectedUserColumns = []string{
 	"is_system_admin",
 	"tenant_id",
 	"password_hash",
+	"sessions_generation",
 	"oidc_issuer",
 	"oidc_subject",
 	"created_at",
@@ -443,6 +444,16 @@ func (r *userRepository) SetUserActive(ctx context.Context, userID, actorID stri
 			return err
 		}
 		if !active {
+			// Disable bumps the generation in the same transaction: a
+			// rotation that passed its CAS before this revoke can insert
+			// its pair after the UPDATE's snapshot, and without the bump
+			// that pair would become valid again the moment the account is
+			// re-enabled.
+			if err := tx.Model(&types.User{}).Where("id = ?", userID).
+				UpdateColumn("sessions_generation", gorm.Expr("sessions_generation + 1")).Error; err != nil {
+				return err
+			}
+			user.SessionsGeneration++
 			return tx.Model(&types.AuthToken{}).Where("user_id = ?", userID).
 				Update("is_revoked", true).Error
 		}

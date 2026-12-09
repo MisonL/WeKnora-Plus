@@ -186,3 +186,64 @@ func TestResetPasswordHashAndRevokeCommitsTogether(t *testing.T) {
 	require.NoError(t, db.Where("id = ?", "t1").First(&token).Error)
 	require.True(t, token.IsRevoked)
 }
+
+// A full-row profile save must not roll back the session generation a
+// reset advanced: a stale snapshot loaded before the reset would otherwise
+// resurrect tokens the reset invalidated.
+func TestUpdateUserDoesNotRewriteSessionGeneration(t *testing.T) {
+	db, repo := newUserRepositoryTestDB(t)
+	ctx := context.Background()
+
+	user := &types.User{
+		ID: "u1", Username: "alice", Email: "alice@example.com",
+		PasswordHash: "h", IsActive: true,
+	}
+	seedUser(t, db, user)
+
+	stale, err := repo.GetUserByID(ctx, "u1")
+	require.NoError(t, err)
+
+	// A reset commits between the load and the save.
+	require.NoError(t, db.Model(&types.User{}).Where("id = ?", "u1").
+		UpdateColumn("sessions_generation", 3).Error)
+
+	stale.Username = "alice2"
+	require.NoError(t, repo.UpdateUser(ctx, stale))
+
+	updated, err := repo.GetUserByID(ctx, "u1")
+	require.NoError(t, err)
+	require.Equal(t, "alice2", updated.Username)
+	require.Equal(t, int64(3), updated.SessionsGeneration,
+		"the protected generation column must survive a full-row save")
+}
+
+// Disabling an account bumps the generation in the same transaction, so a
+// rotation that minted its pair after the revoke statement's snapshot is
+// still rejected once the account is re-enabled.
+func TestSetUserActiveDisableBumpsGeneration(t *testing.T) {
+	db, repo := newUserRepositoryTestDB(t)
+	require.NoError(t, db.AutoMigrate(&types.AuthToken{}))
+	ctx := context.Background()
+
+	user := &types.User{
+		ID: "u1", Username: "alice", Email: "alice@example.com",
+		PasswordHash: "h", IsActive: true,
+	}
+	seedUser(t, db, user)
+	require.NoError(t, db.Create(&types.AuthToken{
+		ID: "t1", UserID: "u1", Token: "v1", TokenType: "refresh_token",
+		ExpiresAt: time.Now().Add(time.Hour),
+	}).Error)
+
+	_, err := repo.SetUserActive(ctx, "u1", "actor", false)
+	require.NoError(t, err)
+
+	updated, err := repo.GetUserByID(ctx, "u1")
+	require.NoError(t, err)
+	require.False(t, updated.IsActive)
+	require.Equal(t, int64(1), updated.SessionsGeneration)
+
+	var token types.AuthToken
+	require.NoError(t, db.Where("id = ?", "t1").First(&token).Error)
+	require.True(t, token.IsRevoked)
+}

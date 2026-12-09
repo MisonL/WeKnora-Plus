@@ -17,6 +17,11 @@ type mailSealEnvelope struct {
 	To       string            `json:"to"`
 	Template string            `json:"template"`
 	Vars     map[string]string `json:"vars"`
+	// Legacy marks a payload produced by the first (pre-binding) sealed
+	// format, which stored the bare Vars object. Such payloads carry no
+	// authenticated To/Template; they are accepted only so a rolling
+	// upgrade does not archive messages that were already queued.
+	Legacy bool `json:"-"`
 }
 
 // sealMailEnvelope encrypts the mail request before it enters the task
@@ -55,8 +60,17 @@ func unsealMailEnvelope(sealed string) (*mailSealEnvelope, error) {
 		return nil, err
 	}
 	var env mailSealEnvelope
-	if err := json.Unmarshal([]byte(plain), &env); err != nil {
-		return nil, err
+	if err := json.Unmarshal([]byte(plain), &env); err == nil &&
+		(env.To != "" || env.Template != "" || env.Vars != nil) {
+		return &env, nil
 	}
-	return &env, nil
+	// First-generation sealed payloads stored the flat Vars object. Accept
+	// them so a rolling upgrade does not archive already-queued mail; they
+	// predate recipient/template binding, and new payloads never use this
+	// shape.
+	var flat map[string]string
+	if err := json.Unmarshal([]byte(plain), &flat); err != nil {
+		return nil, errors.New("sealed mail task has an unrecognized format")
+	}
+	return &mailSealEnvelope{Vars: flat, Legacy: true}, nil
 }
