@@ -104,21 +104,21 @@ const handleSubmit = async () => {
   width: 100%;
   max-width: 420px;
   padding: 36px 32px 28px;
-  border-radius: 16px;
-  background: var(--td-bg-color-container, #fff);
+  border-radius: var(--app-radius-xl);
+  background: var(--td-bg-color-container);
   box-shadow: 0 24px 60px rgb(2 44 34 / 35%);
 }
 
 .reset-title {
   margin: 0 0 8px;
-  font-size: 24px;
+  font-size: var(--app-text-4xl);
   font-weight: 600;
   color: var(--td-text-color-primary);
 }
 
 .reset-hint {
   margin: 0 0 24px;
-  font-size: 14px;
+  font-size: var(--app-text-base);
   line-height: 1.6;
   color: var(--td-text-color-secondary);
 }
@@ -134,7 +134,7 @@ const handleSubmit = async () => {
 .reset-back {
   display: inline-block;
   margin-top: 20px;
-  font-size: 14px;
+  font-size: var(--app-text-base);
   color: var(--td-brand-color);
   text-decoration: none;
 }
