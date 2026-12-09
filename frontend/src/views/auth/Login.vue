@@ -1838,7 +1838,7 @@ onMounted(async () => {
 }
 
 .forgot-password-link {
-  font-size: 13px;
+  font-size: var(--app-text-md);
   color: var(--td-brand-color);
   text-decoration: none;
 }
