@@ -59,6 +59,8 @@ func TestAsynqRedisTLSDialHonoursContext(t *testing.T) {
 	// must reach the wire, which requires ServerName inference.
 	t.Setenv("REDIS_USE_TLS", "true")
 	t.Setenv("REDIS_TLS_INSECURE_SKIP_VERIFY", "false")
+	// An inherited ServerName would mask the inference the test verifies.
+	t.Setenv("REDIS_TLS_SERVER_NAME", "")
 	t.Setenv("REDIS_ADDR", "127.0.0.1:6379")
 	opt := getAsynqRedisClientOpt()
 	client, ok := opt.MakeRedisClient().(*redis.Client)

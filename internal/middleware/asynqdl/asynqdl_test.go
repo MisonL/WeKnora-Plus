@@ -394,6 +394,23 @@ func stubInsertTimeout(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { deadLetterInsertTimeout = orig })
 }
 
+// stubWriteSlots shrinks the concurrent-writer budget.
+func stubWriteSlots(t *testing.T, n int) {
+	t.Helper()
+	orig := deadLetterWriteSlots
+	deadLetterWriteSlots = make(chan struct{}, n)
+	t.Cleanup(func() { deadLetterWriteSlots = orig })
+}
+
+// panicInsertRepo explodes inside Insert.
+type panicInsertRepo struct {
+	fakeRepo
+}
+
+func (f *panicInsertRepo) Insert(context.Context, *types.TaskDeadLetter) error {
+	panic("dead-letter insert exploded")
+}
+
 // slowInsertRepo lets Insert respond to ctx cancellation; sleep is long
 // enough that an unbounded write would visibly delay the middleware.
 type slowInsertRepo struct {
@@ -440,7 +457,9 @@ func TestMiddleware_DeadLetterInsertIsDetachedFromReturn(t *testing.T) {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	time.Sleep(100 * time.Millisecond)
+	// Wait past the repo's settle delay: without the writer budget the row
+	// would land at ~500ms and this check must catch it.
+	time.Sleep(650 * time.Millisecond)
 	if got := repo.rowCount(); got != 0 {
 		t.Fatalf("a timed-out insert must record nothing, got %d rows", got)
 	}
@@ -504,4 +523,44 @@ func TestMiddleware_NonFinalSkipRetryNonMailType(t *testing.T) {
 	skipErr := fmt.Errorf("%w: permanent", asynq.SkipRetry)
 	_ = runMiddleware(repo, "wiki:ingest", []byte(`{"tenant_id":1}`), skipErr)
 	waitRows(t, repo, 1)
+}
+
+// A burst of permanent failures against a stalled database must not pile
+// up unbounded writers: with every slot busy, further rows are dropped.
+func TestMiddleware_DeadLetterWriteSlotsExhausted(t *testing.T) {
+	stubRetryCounters(t, 1, 5)
+	stubWriteSlots(t, 1)
+	repo := &slowInsertRepo{settle: 300 * time.Millisecond}
+
+	skipErr := fmt.Errorf("%w: bad payload", asynq.SkipRetry)
+	_ = runMiddlewareWithRepo(repo, types.TypeMailSend, []byte(`{"template":"a"}`), skipErr)
+	deadline := time.Now().Add(2 * time.Second)
+	for repo.callCount() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the first writer never started")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	// The slot is held; this second failure must be dropped, not queued.
+	_ = runMiddlewareWithRepo(repo, types.TypeMailSend, []byte(`{"template":"b"}`), skipErr)
+	time.Sleep(500 * time.Millisecond) // let the first writer finish and free the slot
+	if got := repo.callCount(); got != 1 {
+		t.Fatalf("a second concurrent write must be dropped while the slot is busy, got %d calls", got)
+	}
+}
+
+// The writer goroutine is outside asynq's own recover; a repository panic
+// must neither kill the process nor disturb the returned error.
+func TestMiddleware_DeadLetterWriterPanicIsRecovered(t *testing.T) {
+	repo := &panicInsertRepo{}
+	stubRetryCounters(t, 1, 5)
+
+	skipErr := fmt.Errorf("%w: bad payload", asynq.SkipRetry)
+	gotErr := runMiddlewareWithRepo(repo, types.TypeMailSend, []byte(`{"template":"a"}`), skipErr)
+	if !errors.Is(gotErr, asynq.SkipRetry) {
+		t.Fatalf("the task error must be unaffected by the writer panic, got %v", gotErr)
+	}
+	// Give the panicking goroutine time to recover; an escaped panic takes
+	// the whole test binary down instead.
+	time.Sleep(100 * time.Millisecond)
 }

@@ -170,8 +170,12 @@ func TestAsynqMiddleware_RedactsMailSpanInput(t *testing.T) {
 				t.Fatalf("mail span input must not contain %q: %s", secret, input)
 			}
 		}
-		if !strings.Contains(input, `"redacted":true`) || !strings.Contains(input, "password_reset") {
-			t.Fatalf("mail span input must carry the redacted summary: %s", input)
+		var summary map[string]interface{}
+		if err := json.Unmarshal([]byte(input), &summary); err != nil {
+			t.Fatalf("span input must be a JSON object: %v (%s)", err, input)
+		}
+		if len(summary) != 2 || summary["redacted"] != true || summary["template"] != "password_reset" {
+			t.Fatalf("mail span input must carry exactly {redacted, template}: %#v", summary)
 		}
 	}
 	if withInput == 0 {

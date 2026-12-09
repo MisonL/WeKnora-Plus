@@ -50,12 +50,14 @@ import (
 //
 // This middleware should be installed once on the asynq mux, BEFORE
 // other middlewares that may transform errors. See router/task.go.
-// OnDeadLetter is an optional callback invoked AFTER the dead-letter row has
-// been recorded. It exists so callers can flip user-visible state alongside
-// the bookkeeping row — e.g. mark a Knowledge as failed when its document
-// processing task is permanently archived. Without this hook the only signal
-// to the UI is the timestamp on the knowledge row going stale, which is what
-// produced "stuck in processing forever" reports.
+// OnDeadLetter is an optional callback invoked when the task is archived
+// permanently. The row write is dispatched asynchronously, so the callback
+// may run before, during, or after it; callers must not depend on the row
+// being visible yet. It exists so callers can flip user-visible state — e.g.
+// mark a Knowledge as failed when its document processing task is
+// permanently archived. Without this hook the only signal to the UI is the
+// timestamp on the knowledge row going stale, which is what produced
+// "stuck in processing forever" reports.
 //
 // The callback receives the raw asynq Task and the final error. It runs with
 // context.Background() (NOT the task ctx) so a cancelled task ctx during
@@ -141,6 +143,12 @@ var (
 	// cannot hold the writer goroutine forever. The row is best-effort
 	// and is dropped on timeout.
 	deadLetterInsertTimeout = 3 * time.Second
+	// deadLetterWriteSlots bounds concurrent detached dead-letter writes:
+	// a burst of permanent failures against a stalled database must not
+	// pile up goroutines and connections on the shared main pool. When
+	// every slot is busy the row is dropped with a warning — the write is
+	// best-effort by contract.
+	deadLetterWriteSlots = make(chan struct{}, 4)
 )
 
 // insertDeadLetter records the row in a detached, bounded goroutine. The
@@ -157,9 +165,26 @@ func insertDeadLetter(
 	dl *types.TaskDeadLetter,
 	taskErr error,
 ) {
+	select {
+	case deadLetterWriteSlots <- struct{}{}:
+	default:
+		logger.Warnf(ctx,
+			"asynq dead-letter: write slots exhausted; dropping record for %s task (original task error: %v)",
+			taskType, taskErr)
+		return
+	}
 	insertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deadLetterInsertTimeout)
 	go func() {
 		defer cancel()
+		defer func() { <-deadLetterWriteSlots }()
+		// The goroutine left asynq's own recover behind; an unrecovered
+		// panic in the repository or driver would kill the process.
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Warnf(insertCtx,
+					"asynq dead-letter: writer panicked for %s task: %v", taskType, r)
+			}
+		}()
 		if insertErr := repo.Insert(insertCtx, dl); insertErr != nil {
 			logger.Warnf(insertCtx,
 				"asynq dead-letter: failed to record %s task: %v (original task error: %v)",
