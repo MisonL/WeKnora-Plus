@@ -198,6 +198,11 @@ func (s *Service) HandleSend(ctx context.Context, task *asynq.Task) error {
 	if msg.SealedVars != "" {
 		env, err := unsealMailEnvelope(msg.SealedVars)
 		if err != nil {
+			if errors.Is(err, errMailEnvelopeShape) {
+				// No amount of retrying turns an unrecognized payload into
+				// an envelope; archive it for an operator to resend.
+				return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
+			}
 			// Retryable on purpose: a rotated or missing key can be
 			// repaired within the retry window, and the row is already
 			// ciphertext so nothing leaks while it waits.

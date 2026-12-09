@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -191,6 +192,26 @@ func TestRefreshTokenCASLossAfterBulkRevokeSkipsTeardown(t *testing.T) {
 		"a bulk revoke that moved the generation makes the account teardown a no-op")
 }
 
+// The conditional teardown must carry the rotation's real generation. The
+// fixture above pins everything to zero, so an implementation that dropped
+// or hardcoded the argument would still match its assertion; a non-zero
+// generation makes the threaded value observable.
+func TestRefreshTokenCASLossTeardownCarriesRealGeneration(t *testing.T) {
+	ctx := context.Background()
+	svc, tokenRepo, user, refresh := activeRefreshFixture(t)
+	user.SessionsGeneration = 3
+	tokenRepo.tokens[refresh].Generation = 3
+	tokenRepo.revokeIfActiveFails = true
+	tokenRepo.generationMovedOn = true
+
+	_, _, err := svc.RefreshToken(ctx, refresh)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "reuse detected")
+	require.Equal(t, []int64{3}, tokenRepo.conditionalCalls,
+		"the teardown must receive the rotation's generation, not a zero value")
+	require.Empty(t, tokenRepo.revokedUserIDs)
+}
+
 // A token swept by a bulk revoke is presented again: its generation is
 // older than the account's, so it is rejected as revoked without being
 // marked as replay evidence and without touching other sessions.
@@ -206,6 +227,25 @@ func TestRefreshTokenStaleRevokedTokenRejectedWithoutTeardown(t *testing.T) {
 	require.Zero(t, tokenRepo.markCalls, "a bulk-revoked token is not replay evidence")
 	require.Empty(t, tokenRepo.conditionalCalls)
 	require.Empty(t, tokenRepo.revokedUserIDs)
+}
+
+// A failed generation read must not skip the teardown: the conditional
+// update re-checks the generation atomically inside its transaction, so
+// proceeding is safe, and a transient read failure must not become a way
+// to keep a replayed token in circulation.
+func TestRefreshTokenGenerationReadFailureStillTearsDown(t *testing.T) {
+	ctx := context.Background()
+	svc, tokenRepo, _, refresh := activeRefreshFixture(t)
+	tokenRepo.tokens[refresh].IsRevoked = true
+	svc.userRepo.(*stubUserRepoForAuth).getUserByIDErr = errors.New("db down")
+
+	_, _, err := svc.RefreshToken(ctx, refresh)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "revoked")
+	require.Equal(t, 1, tokenRepo.markCalls)
+	require.Equal(t, []int64{0}, tokenRepo.conditionalCalls,
+		"the teardown must be attempted even when the pre-check read failed")
+	require.Equal(t, []string{"user-1"}, tokenRepo.revokedUserIDs)
 }
 
 // An access token older than the user's current generation is rejected by

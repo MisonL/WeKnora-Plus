@@ -666,7 +666,7 @@ func (r *authTokenRepository) RevokeTokensByUserID(ctx context.Context, userID s
 func (r *authTokenRepository) RevokeTokensByUserIDIfGeneration(
 	ctx context.Context, userID string, expectedGeneration int64,
 ) (bool, error) {
-	revoked := false
+	advanced := false
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		res := tx.Model(&types.User{}).
 			Where("id = ? AND sessions_generation = ?", userID, expectedGeneration).
@@ -677,11 +677,17 @@ func (r *authTokenRepository) RevokeTokensByUserIDIfGeneration(
 		if res.RowsAffected == 0 {
 			return nil
 		}
-		revoked = true
+		advanced = true
 		return tx.Model(&types.AuthToken{}).Where("user_id = ?", userID).
 			Update("is_revoked", true).Error
 	})
-	return revoked, err
+	// The boolean is only meaningful for a committed transaction: a
+	// rollback undoes the bump, so reporting true alongside a non-nil
+	// error would describe a write that never happened.
+	if err != nil {
+		return false, err
+	}
+	return advanced, nil
 }
 
 // MarkRefreshTokenReuse flags a replayed refresh token. The flag is written

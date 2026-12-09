@@ -548,11 +548,16 @@ func TestMiddleware_DeadLetterWriteSlotsExhausted(t *testing.T) {
 	// The slot is held; this second failure must be dropped, not queued.
 	// The drop also schedules an alert; wait for it to reach a sink owned by
 	// this test before returning, so a late goroutine cannot load the next
-	// test's sink and attribute a foreign notice to it.
+	// test's sink and attribute a foreign notice to it. The probe text
+	// makes the wait specific to THIS drop: a notice from a late goroutine
+	// of an earlier test must not satisfy it.
 	deadLetterDropped.Store(0)
 	deadLetterAlerting.Store(false)
 	alerted := make(chan struct{}, 1)
-	sink := func(context.Context, string, ...interface{}) {
+	sink := func(_ context.Context, format string, args ...interface{}) {
+		if !strings.Contains(fmt.Sprintf(format, args...), "slots-exhausted-probe") {
+			return
+		}
 		select {
 		case alerted <- struct{}{}:
 		default:
@@ -562,7 +567,8 @@ func TestMiddleware_DeadLetterWriteSlotsExhausted(t *testing.T) {
 	deadLetterWarn.Store(&sink)
 	t.Cleanup(func() { deadLetterWarn.Store(origWarn) })
 
-	_ = runMiddlewareWithRepo(repo, types.TypeMailSend, []byte(`{"template":"b"}`), skipErr)
+	probeErr := fmt.Errorf("%w: slots-exhausted-probe", asynq.SkipRetry)
+	_ = runMiddlewareWithRepo(repo, types.TypeMailSend, []byte(`{"template":"b"}`), probeErr)
 	select {
 	case <-alerted:
 	case <-time.After(2 * time.Second):
@@ -602,7 +608,13 @@ func TestMiddleware_DeadLetterDropNoticeStaysOffReturnPath(t *testing.T) {
 	block := make(chan struct{})
 	entered := make(chan struct{})
 	var enterOnce sync.Once
-	blocking := func(context.Context, string, ...interface{}) {
+	blocking := func(_ context.Context, format string, args ...interface{}) {
+		// Ignore notices from a late goroutine of an earlier test: only
+		// this test's drop carries the probe text, and only it may block
+		// here and signal `entered`.
+		if !strings.Contains(fmt.Sprintf(format, args...), "off-return-path-probe") {
+			return
+		}
 		enterOnce.Do(func() { close(entered) })
 		<-block
 	}
@@ -623,10 +635,11 @@ func TestMiddleware_DeadLetterDropNoticeStaysOffReturnPath(t *testing.T) {
 
 	// Second failure drops (and is the sampled first drop) while the sink
 	// is blocked; the call itself must still return promptly.
+	probeErr := fmt.Errorf("%w: off-return-path-probe", asynq.SkipRetry)
 	done := make(chan time.Duration, 1)
 	go func() {
 		start := time.Now()
-		_ = runMiddlewareWithRepo(repo, types.TypeMailSend, []byte(`{"template":"b"}`), skipErr)
+		_ = runMiddlewareWithRepo(repo, types.TypeMailSend, []byte(`{"template":"b"}`), probeErr)
 		done <- time.Since(start)
 	}()
 	select {

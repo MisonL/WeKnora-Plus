@@ -40,6 +40,15 @@ func sealMailEnvelope(msg interfaces.MailMessage) (string, error) {
 	return utils.EncryptAESGCM(string(raw), key)
 }
 
+// errMailEnvelopeShape marks a payload whose shape can never be accepted,
+// no matter how often the task is retried: a value without the enc:v1:
+// prefix, a ciphertext that does not decrypt to an envelope, or one missing
+// its binding fields. The handler turns it into asynq.SkipRetry so the task
+// is archived immediately instead of burning the retry budget. Decryption
+// and key errors are deliberately NOT shape errors — a rotated or missing
+// key can be repaired within the retry window.
+var errMailEnvelopeShape = errors.New("sealed mail task is not a recognized envelope")
+
 // unsealMailEnvelope reverses sealMailEnvelope inside the worker. It is
 // deliberately strict: a value without the enc:v1: prefix is rejected
 // instead of being treated as legacy plaintext. There is deliberately no
@@ -51,7 +60,7 @@ func sealMailEnvelope(msg interfaces.MailMessage) (string, error) {
 // upgrade.
 func unsealMailEnvelope(sealed string) (*mailSealEnvelope, error) {
 	if !strings.HasPrefix(sealed, utils.EncPrefix) {
-		return nil, errors.New("sealed mail task is missing the enc:v1: envelope")
+		return nil, fmt.Errorf("%w: missing the enc:v1: prefix", errMailEnvelopeShape)
 	}
 	key := utils.TaskPayloadSealKey()
 	if key == nil {
@@ -63,10 +72,10 @@ func unsealMailEnvelope(sealed string) (*mailSealEnvelope, error) {
 	}
 	var env mailSealEnvelope
 	if err := json.Unmarshal([]byte(plain), &env); err != nil {
-		return nil, fmt.Errorf("sealed mail task is not a recognized envelope: %w", err)
+		return nil, fmt.Errorf("%w: %v", errMailEnvelopeShape, err)
 	}
 	if env.To == "" || env.Template == "" {
-		return nil, errors.New("sealed mail task is not a recognized envelope")
+		return nil, errMailEnvelopeShape
 	}
 	return &env, nil
 }

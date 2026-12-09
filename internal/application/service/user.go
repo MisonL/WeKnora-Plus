@@ -1835,11 +1835,12 @@ func (s *userService) RefreshToken(
 		// generation: a token older than the user's current generation was
 		// swept by that bulk revoke, and tearing down again would also kill
 		// sessions established legitimately after it. Only a same-generation
-		// recurrence is treated as replay. A generation lookup failure
-		// rejects this token without touching other sessions.
+		// recurrence is treated as replay. The pre-check is an optimization
+		// only; when the generation cannot be read the teardown still runs,
+		// and its conditional update re-checks the generation atomically, so
+		// a transient read failure cannot keep a replayed token alive.
 		if tokenRecord != nil {
-			stale, resolved := s.refreshTokenPredatesGeneration(ctx, userID, tokenRecord.Generation)
-			if stale || !resolved {
+			if s.refreshTokenPredatesGeneration(ctx, userID, tokenRecord.Generation) {
 				return "", "", errors.New("refresh token is revoked")
 			}
 			s.markRefreshTokenReuse(ctx, refreshTokenString, userID)
@@ -1941,19 +1942,23 @@ func (s *userService) RefreshToken(
 }
 
 // refreshTokenPredatesGeneration reports whether the token was minted
-// before the user's current session generation. resolved=false means the
-// generation could not be read; callers must then avoid replay teardown.
+// before the user's current session generation, i.e. it was swept by a bulk
+// revoke rather than replayed within the live generation. A failed
+// generation read reports false: the conditional teardown that follows
+// re-checks the generation atomically inside its transaction, so proceeding
+// is safe and a transient read failure cannot be exploited to keep a
+// replayed token in circulation.
 func (s *userService) refreshTokenPredatesGeneration(
 	ctx context.Context, userID string, tokenGeneration int64,
-) (stale, resolved bool) {
+) bool {
 	user, err := s.userRepo.GetUserByID(ctx, userID)
 	if err != nil || user == nil {
 		if err != nil {
 			logger.Errorf(ctx, "refresh token generation check failed for user %s: %v", userID, err)
 		}
-		return false, false
+		return false
 	}
-	return tokenGeneration < user.SessionsGeneration, true
+	return tokenGeneration < user.SessionsGeneration
 }
 
 // revokeMintedPair tears down the tokens a racing rotation just minted
@@ -1976,9 +1981,15 @@ func (s *userService) revokeMintedPair(ctx context.Context, tokens ...string) {
 
 // markRefreshTokenReuse flags a replayed token before the bulk revoke. A
 // failure is logged rather than surfaced: the caller is rejected either way
-// and the bulk revoke still runs.
+// and the bulk revoke still runs. The detached, bounded context keeps the
+// cleanup off the caller's cancellation while still capping a stalled
+// write — this mark is the first write of the teardown sequence, so an
+// unbounded write here would block the request goroutine on a dead
+// connection before the revoke even starts.
 func (s *userService) markRefreshTokenReuse(ctx context.Context, tokenValue, userID string) {
-	if err := s.tokenRepo.MarkRefreshTokenReuse(context.WithoutCancel(ctx), tokenValue); err != nil {
+	markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionCleanupTimeout)
+	defer cancel()
+	if err := s.tokenRepo.MarkRefreshTokenReuse(markCtx, tokenValue); err != nil {
 		logger.Errorf(ctx,
 			"refresh token reuse detected for user %s but the reuse mark could not be written: %v",
 			userID, err)
