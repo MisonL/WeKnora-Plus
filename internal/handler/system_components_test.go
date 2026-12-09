@@ -94,7 +94,7 @@ func (r *reconnectableDocReader) GetVersionInfo(context.Context) (string, string
 	return version, "commit-of-" + version, nil
 }
 
-func (r *reconnectableDocReader) Reconnect(addr string) error {
+func (r *reconnectableDocReader) Reconnect(_ string) error {
 	r.reconnects.Add(1)
 	// Simulate switching to a replacement server with a new identity.
 	r.addr.Store("0.9.1-r38")
