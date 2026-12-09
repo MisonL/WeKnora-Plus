@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -408,9 +409,29 @@ func (h *TenantInvitationHandler) enqueueInvitationEmail(
 	if h.mailSvc == nil || inv == nil || invitee == nil || invitee.Email == "" {
 		return
 	}
+	// The default mail.enabled is false. Avoid hydrating tenant/inviter and
+	// building Vars for an enqueue that would be a no-op anyway.
+	if h.systemSettingSvc != nil &&
+		!h.systemSettingSvc.GetBool(ctx, "mail.enabled", "WEKNORA_MAIL_ENABLED", false) {
+		return
+	}
+	base := frontendBaseURLFor(h.configInfo)
+	parsedBase, err := url.Parse(base)
+	if err != nil || parsedBase.Scheme == "" || parsedBase.Host == "" {
+		// A host-relative /login is useless in a mail client. The share-link
+		// flow tolerates it only because the owner copies the link in-app;
+		// email must not send a broken URL, and guessing the origin from the
+		// request Host would trust a possibly spoofed header.
+		logger.Warnf(ctx,
+			"invitation %d: no absolute FRONTEND_BASE_URL; skipping notification email", inv.ID)
+		return
+	}
 	tenantName := ""
 	if h.tenantService != nil {
-		if tenant, err := h.tenantService.GetTenantByID(ctx, inv.TenantID); err == nil && tenant != nil {
+		tenant, tenantErr := h.tenantService.GetTenantByID(ctx, inv.TenantID)
+		if tenantErr != nil {
+			logger.Warnf(ctx, "invitation %d: tenant name lookup failed: %v", inv.ID, tenantErr)
+		} else if tenant != nil {
 			tenantName = tenant.Name
 		}
 	}
@@ -423,7 +444,7 @@ func (h *TenantInvitationHandler) enqueueInvitationEmail(
 	vars := map[string]string{
 		"TenantName":  tenantName,
 		"InviterName": inviterName,
-		"InviteURL":   frontendBaseURLFor(h.configInfo) + "/login",
+		"InviteURL":   strings.TrimRight(base, "/") + "/login",
 		"ExpiresAt":   inv.ExpiresAt.Format("2006-01-02 15:04 MST"),
 	}
 	if err := h.mailSvc.EnqueueAsync(ctx, interfaces.MailMessage{

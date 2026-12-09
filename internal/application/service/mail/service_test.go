@@ -199,6 +199,7 @@ func TestMaskAddress(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"u@example.com", "u***@example.com"},
 		{"ops@sub.example.com", "o***@sub.example.com"},
+		{`"Ops Desk" <ops@example.com>`, "o***@example.com"},
 		{"not-an-address", "***"},
 		{"@example.com", "***"},
 		{"", "***"},

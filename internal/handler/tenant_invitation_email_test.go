@@ -28,6 +28,24 @@ func (s *inviteMailSvc) EnqueueAsync(_ context.Context, msg interfaces.MailMessa
 	return s.err
 }
 
+// inviteSettingsSvc controls both mail.enabled (the new pre-check) and
+// tenant.auto_accept_invitation (the branch that must never send mail).
+type inviteSettingsSvc struct {
+	interfaces.SystemSettingService
+	mailEnabled bool
+	autoAccept  bool
+}
+
+func (s *inviteSettingsSvc) GetBool(_ context.Context, key, _ string, _ bool) bool {
+	if key == "mail.enabled" {
+		return s.mailEnabled
+	}
+	if key == "tenant.auto_accept_invitation" {
+		return s.autoAccept
+	}
+	return false
+}
+
 // inviteUserSvc resolves the invitee by email and the inviter by id.
 type inviteUserSvc struct {
 	interfaces.UserService
@@ -41,6 +59,13 @@ func (s *inviteUserSvc) GetUserByEmail(_ context.Context, _ string) (*types.User
 
 func (s *inviteUserSvc) GetUserByID(_ context.Context, _ string) (*types.User, error) {
 	return s.inviter, nil
+}
+
+// The auto-accept branch adopts the invited tenant for a tenantless
+// invitee; the fake must absorb that write instead of panicking on the
+// embedded nil interface.
+func (s *inviteUserSvc) SetUserTenantID(_ context.Context, _ string, _ uint64) error {
+	return nil
 }
 
 // inviteTenantSvc hydrates the tenant name for the template variables.
@@ -57,6 +82,10 @@ func (s *inviteTenantSvc) GetTenantByID(_ context.Context, id uint64) (*types.Te
 type inviteCreatingSvc struct {
 	interfaces.TenantInvitationService
 	inv *types.TenantInvitation
+}
+
+func (s *inviteCreatingSvc) MarkPendingAcceptedIfExists(context.Context, uint64, string) error {
+	return nil
 }
 
 func (s *inviteCreatingSvc) Create(
@@ -99,14 +128,16 @@ func newInviteEmailHandler(mail *inviteMailSvc) (*TenantInvitationHandler, *invi
 			invitee: &types.User{ID: "invitee-1", Email: "invitee@example.com", Username: "Invitee"},
 			inviter: &types.User{ID: "admin-1", Email: "admin@example.com", Username: "Alice"},
 		},
-		tenantService: &inviteTenantSvc{name: "测试空间"},
-		memberService: &autoAcceptMemberSvc{},
-		mailSvc:       mailSvc,
+		tenantService:    &inviteTenantSvc{name: "测试空间"},
+		memberService:    &autoAcceptMemberSvc{},
+		systemSettingSvc: &inviteSettingsSvc{mailEnabled: true},
+		mailSvc:          mailSvc,
 	}
 	return h, mail
 }
 
 func TestCreateInvitationSendsEmail(t *testing.T) {
+	t.Setenv("FRONTEND_BASE_URL", "https://nora.example.com/")
 	mail := &inviteMailSvc{}
 	h, _ := newInviteEmailHandler(mail)
 	router := newInviteEmailRouter(h)
@@ -133,8 +164,8 @@ func TestCreateInvitationSendsEmail(t *testing.T) {
 	if msg.Vars["TenantName"] != "测试空间" || msg.Vars["InviterName"] != "Alice" {
 		t.Fatalf("vars: %+v", msg.Vars)
 	}
-	if msg.Vars["InviteURL"] != "/login" {
-		t.Fatalf("invite URL must be the login entry point, got %q", msg.Vars["InviteURL"])
+	if msg.Vars["InviteURL"] != "https://nora.example.com/login" {
+		t.Fatalf("invite URL must be an absolute login entry point, got %q", msg.Vars["InviteURL"])
 	}
 	if msg.Vars["ExpiresAt"] == "" {
 		t.Fatal("expiry must be rendered into the template")
@@ -174,4 +205,90 @@ func TestCreateInvitationWithoutMailService(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status: %d", rec.Code)
 	}
+}
+
+func TestInvitationEmailSkipsWithoutAbsoluteBaseURL(t *testing.T) {
+	t.Setenv("FRONTEND_BASE_URL", "")
+	mail := &inviteMailSvc{}
+	h, _ := newInviteEmailHandler(mail)
+	router := newInviteEmailRouter(h)
+
+	body := []byte(`{"email":"invitee@example.com","role":"viewer"}`)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/tenants/42/invitations", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status: %d", rec.Code)
+	}
+	if len(mail.sent) != 0 {
+		t.Fatalf("a relative /login must not be emailed: %+v", mail.sent)
+	}
+}
+
+func TestInvitationEmailSkippedWhenMailDisabledOrAutoAccept(t *testing.T) {
+	t.Setenv("FRONTEND_BASE_URL", "https://nora.example.com")
+
+	// mail.enabled=false: the pre-check must skip all hydration/enqueue.
+	mail := &inviteMailSvc{}
+	h, _ := newInviteEmailHandler(mail)
+	h.systemSettingSvc = &inviteSettingsSvc{mailEnabled: false}
+	router := newInviteEmailRouter(h)
+	body := []byte(`{"email":"invitee@example.com","role":"viewer"}`)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/tenants/42/invitations", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	if len(mail.sent) != 0 {
+		t.Fatalf("mail disabled but enqueued: %+v", mail.sent)
+	}
+
+	// auto-accept: the early-return branch must never enqueue.
+	mail2 := &inviteMailSvc{}
+	h2, _ := newInviteEmailHandler(mail2)
+	h2.systemSettingSvc.(*inviteSettingsSvc).mailEnabled = true
+	h2.systemSettingSvc.(*inviteSettingsSvc).autoAccept = true
+	h2.memberService = &autoAcceptMemberSvc{}
+	router2 := newInviteEmailRouter(h2)
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/tenants/42/invitations", bytes.NewReader(body))
+	req2.Header.Set("Content-Type", "application/json")
+	router2.ServeHTTP(rec2, req2)
+	if len(mail2.sent) != 0 {
+		t.Fatalf("auto-accept path must not enqueue: %+v", mail2.sent)
+	}
+}
+
+func TestInvitationEmailFallsBackOnLookupFailures(t *testing.T) {
+	t.Setenv("FRONTEND_BASE_URL", "https://nora.example.com")
+	mail := &inviteMailSvc{}
+	h, _ := newInviteEmailHandler(mail)
+	h.tenantService = &failingInviteTenantSvc{}
+	h.userService = &inviteUserSvc{invitee: &types.User{
+		ID: "invitee-1", Email: "invitee@example.com", Username: "Invitee",
+	}} // inviter lookup returns nil
+	router := newInviteEmailRouter(h)
+
+	body := []byte(`{"email":"invitee@example.com","role":"viewer"}`)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/tenants/42/invitations", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+
+	if len(mail.sent) != 1 {
+		t.Fatalf("enqueued messages: %d", len(mail.sent))
+	}
+	if mail.sent[0].Vars["TenantName"] != "WeKnora-Plus" ||
+		mail.sent[0].Vars["InviterName"] != "管理员" {
+		t.Fatalf("neutral fallbacks missing: %+v", mail.sent[0].Vars)
+	}
+}
+
+type failingInviteTenantSvc struct {
+	interfaces.TenantService
+}
+
+func (failingInviteTenantSvc) GetTenantByID(context.Context, uint64) (*types.Tenant, error) {
+	return nil, errors.New("tenant lookup down")
 }

@@ -344,6 +344,11 @@ func classify(err error) string {
 // maskAddress keeps the domain and first character for log correlation
 // without persisting a full recipient address.
 func maskAddress(addr string) string {
+	// A display-name form would otherwise mask the name and leave the
+	// domain mangled; normalize first, as the scrubbing does.
+	if parsed, err := mail.ParseAddress(addr); err == nil {
+		addr = parsed.Address
+	}
 	at := strings.LastIndex(addr, "@")
 	if at <= 0 {
 		return "***"

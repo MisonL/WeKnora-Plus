@@ -47,7 +47,7 @@ Sent at: {{.SentAt}}`,
 			subject: "{{.InviterName}} 邀请你加入 {{.TenantName}}",
 			body: `{{.InviterName}} 邀请你加入空间「{{.TenantName}}」。
 
-登录后打开右上角的通知入口，在「我的邀请」中接受：
+登录后展开左侧菜单，从用户入口的「我的邀请」中接受：
 {{.InviteURL}}
 
 邀请有效期至 {{.ExpiresAt}}。若非你本人预期，请忽略本邮件。`,
