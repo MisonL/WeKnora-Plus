@@ -55,7 +55,7 @@ func newFakeSMTP(t *testing.T, opts fakeOptions) *fakeSMTP {
 			go serveFake(conn, opts, fake.msg)
 		}
 	}()
-	t.Cleanup(func() { ln.Close() })
+	t.Cleanup(func() { _ = ln.Close() })
 	return fake
 }
 
@@ -73,7 +73,7 @@ func (f *fakeSMTP) waitMessage(t *testing.T) string {
 }
 
 func serveFake(conn net.Conn, opts fakeOptions, out chan<- string) {
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if opts.silentDialer {
 		// Hold the connection without greeting so the client trips its
 		// deadline while waiting for 220.
@@ -199,8 +199,13 @@ func requireCategory(t *testing.T, err error, want string) {
 }
 
 func TestConfigValidate(t *testing.T) {
-	ok := Config{Host: "smtp.example.com", Port: 587, Security: SecuritySTARTTLS,
-		From: "bot@example.com", Timeout: time.Second}
+	ok := Config{
+		Host:     "smtp.example.com",
+		Port:     587,
+		Security: SecuritySTARTTLS,
+		From:     "bot@example.com",
+		Timeout:  time.Second,
+	}
 	if err := ok.Validate(); err != nil {
 		t.Fatalf("baseline config must validate: %v", err)
 	}
@@ -278,7 +283,7 @@ func TestSendConnectFailureIsClassified(t *testing.T) {
 		t.Fatal(err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
+	_ = ln.Close()
 
 	sender := &Sender{}
 	cfg := baseConfig(port, SecurityPlain)

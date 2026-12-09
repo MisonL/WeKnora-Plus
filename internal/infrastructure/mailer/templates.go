@@ -79,7 +79,8 @@ The link expires at {{.ExpiresAt}}. If you did not expect this, ignore this emai
 Open the link below to choose a new password:
 {{.ResetURL}}
 
-The link is valid for {{.ExpiresMinutes}} minutes and can be used once. If you did not request this, ignore this email; your password stays unchanged.`,
+The link is valid for {{.ExpiresMinutes}} minutes and can be used once.
+If you did not request this, ignore this email; your password stays unchanged.`,
 		},
 	},
 	TemplateVerificationCode: {

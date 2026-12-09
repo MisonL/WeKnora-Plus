@@ -18,10 +18,9 @@ import (
 
 type fakeMailService struct {
 	interfaces.MailService
-	sendErr  error
-	lastTo   string
-	status   interfaces.MailStatus
-	handleFn func(context.Context, string) error
+	sendErr error
+	lastTo  string
+	status  interfaces.MailStatus
 }
 
 func (f *fakeMailService) SendTest(_ context.Context, to string) error {

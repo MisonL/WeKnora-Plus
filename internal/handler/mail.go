@@ -19,7 +19,8 @@ type sendTestMailRequest struct {
 
 // SendTestMail godoc
 // @Summary      发送 SMTP 测试邮件
-// @Description  使用当前 SMTP 配置立即发送一封测试邮件。发送不受出站邮件开关限制，便于配置阶段自检。失败时返回分类错误（config/connect/tls/auth/protocol/timeout），SMTP 口令不会出现在任何响应中。
+// @Description  使用当前 SMTP 配置立即发送一封测试邮件。发送不受出站邮件开关限制，便于配置阶段自检。
+// @Description  失败时返回分类错误（config/connect/tls/auth/protocol/timeout），SMTP 口令不会出现在任何响应中。
 // @Tags         系统管理
 // @Accept       json
 // @Produce      json

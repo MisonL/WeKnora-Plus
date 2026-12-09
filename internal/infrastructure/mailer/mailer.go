@@ -133,26 +133,6 @@ func isTimeout(err error) bool {
 	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
-func isTLSError(err error) bool {
-	var unknownAuthority x509.UnknownAuthorityError
-	if errors.As(err, &unknownAuthority) {
-		return true
-	}
-	var hostname x509.HostnameError
-	if errors.As(err, &hostname) {
-		return true
-	}
-	var certificateInvalid x509.CertificateInvalidError
-	if errors.As(err, &certificateInvalid) {
-		return true
-	}
-	var recordHeader tls.RecordHeaderError
-	if errors.As(err, &recordHeader) {
-		return true
-	}
-	return strings.Contains(err.Error(), "tls:")
-}
-
 // Sender performs the SMTP conversation. The zero value uses the system
 // certificate pool; tests inject RootCAs to trust a local test server.
 type Sender struct {
@@ -201,7 +181,7 @@ func (s *Sender) Send(ctx context.Context, cfg Config, msg Message) error {
 			return sendErr(CategoryConnect, err)
 		}
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	// One deadline for the whole conversation: greetings, TLS upgrade,
 	// auth, envelope and DATA all share the operator-set budget.
@@ -211,7 +191,7 @@ func (s *Sender) Send(ctx context.Context, cfg Config, msg Message) error {
 	if err != nil {
 		return sendErr(CategoryProtocol, err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if cfg.Security == SecuritySTARTTLS {
 		if ok, _ := client.Extension("STARTTLS"); !ok {
@@ -248,7 +228,7 @@ func (s *Sender) Send(ctx context.Context, cfg Config, msg Message) error {
 		return sendErr(CategoryProtocol, err)
 	}
 	if _, err := writer.Write(buildMessage(cfg, msg)); err != nil {
-		writer.Close()
+		_ = writer.Close()
 		return sendErr(CategoryProtocol, err)
 	}
 	if err := writer.Close(); err != nil {

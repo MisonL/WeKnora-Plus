@@ -230,7 +230,10 @@ func TestEnqueueAsyncSchedulesTypedTask(t *testing.T) {
 
 	msg := interfaces.MailMessage{
 		To: "u@example.com", Template: mailer.TemplateInvitation, Locale: "zh",
-		Vars: map[string]string{"TenantName": "T", "InviterName": "I", "InviteURL": "https://x", "ExpiresAt": "tomorrow"},
+		Vars: map[string]string{
+			"TenantName": "T", "InviterName": "I",
+			"InviteURL": "https://x", "ExpiresAt": "tomorrow",
+		},
 	}
 	if err := svc.EnqueueAsync(context.Background(), msg); err != nil {
 		t.Fatal(err)
