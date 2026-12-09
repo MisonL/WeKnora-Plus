@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,14 @@ const (
 // sender abstracts mailer.Sender for tests.
 type sender interface {
 	Send(ctx context.Context, cfg mailer.Config, msg mailer.Message) error
+}
+
+// enqueueContexter is the optional context-aware form implemented by
+// *asynq.Client. Using it forwards the caller's deadline into the Redis
+// round-trip instead of letting the client run on context.Background();
+// the synchronous Lite enqueuer does not implement it.
+type enqueueContexter interface {
+	EnqueueContext(ctx context.Context, task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error)
 }
 
 // Service implements interfaces.MailService.
@@ -150,9 +159,15 @@ func (s *Service) EnqueueAsync(ctx context.Context, msg interfaces.MailMessage) 
 		return s.SendNow(ctx, msg)
 	}
 	task := asynq.NewTask(types.TypeMailSend, payload)
-	if _, err := s.enqueuer.Enqueue(task,
-		asynq.Queue(types.QueueSync), asynq.MaxRetry(maxRetry), asynq.Timeout(taskTimeout)); err != nil {
-		return fmt.Errorf("enqueue mail task: %w", err)
+	opts := []asynq.Option{asynq.Queue(types.QueueSync), asynq.MaxRetry(maxRetry), asynq.Timeout(taskTimeout)}
+	var enqueueErr error
+	if ec, ok := s.enqueuer.(enqueueContexter); ok {
+		_, enqueueErr = ec.EnqueueContext(ctx, task, opts...)
+	} else {
+		_, enqueueErr = s.enqueuer.Enqueue(task, opts...)
+	}
+	if enqueueErr != nil {
+		return fmt.Errorf("enqueue mail task: %w", enqueueErr)
 	}
 	return nil
 }
@@ -246,25 +261,73 @@ func scrubSendError(err error, to, password string, vars map[string]string) erro
 		bareTo = parsed.Address
 		maskedTo = maskAddress(bareTo)
 	}
+	// Collect every occurrence interval first and mask the merged spans in
+	// one pass. Sequential in-place replacements would be order-dependent:
+	// when one secret value contains another ("Alice" inside "Alice 合同归档"),
+	// masking the short value first breaks the longer value's match and
+	// leaves its remainder in the persisted text.
+	type maskSpan struct {
+		start, end int
+		repl       string
+	}
 	scrub := func(text string) string {
-		if password != "" && strings.Contains(text, password) {
-			text = strings.ReplaceAll(text, password, "***")
+		var spans []maskSpan
+		addSpans := func(needle, repl string) {
+			if needle == "" {
+				return
+			}
+			for from := 0; from < len(text); {
+				i := strings.Index(text[from:], needle)
+				if i < 0 {
+					return
+				}
+				start := from + i
+				spans = append(spans, maskSpan{start: start, end: start + len(needle), repl: repl})
+				// Advance by one byte, not the needle length: self-overlapping
+				// occurrences (e.g. "abab" in "ababab") must all be covered.
+				from = start + 1
+			}
 		}
-		if to != "" && strings.Contains(text, to) {
-			text = strings.ReplaceAll(text, to, maskedTo)
-		}
-		if bareTo != "" && bareTo != to && strings.Contains(text, bareTo) {
-			text = strings.ReplaceAll(text, bareTo, maskedTo)
+		addSpans(password, "***")
+		addSpans(to, maskedTo)
+		if bareTo != "" && bareTo != to {
+			addSpans(bareTo, maskedTo)
 		}
 		// A relay that echoes the message body in its reply must not leak
 		// the template variables (tenant/inviter names now; reset links and
 		// codes once those flows are wired) into logs or dead letters.
 		for _, v := range vars {
-			if len(v) >= 2 && strings.Contains(text, v) {
-				text = strings.ReplaceAll(text, v, "***")
+			if len(v) >= 2 {
+				addSpans(v, "***")
 			}
 		}
-		return text
+		if len(spans) == 0 {
+			return text
+		}
+		sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
+		var b strings.Builder
+		prev := 0
+		for i := 0; i < len(spans); {
+			cur := spans[i]
+			j := i + 1
+			for j < len(spans) && spans[j].start <= cur.end {
+				if spans[j].end > cur.end {
+					cur.end = spans[j].end
+				}
+				// Overlapping spans of different classes collapse to the
+				// safest marker rather than one class winning arbitrarily.
+				if spans[j].repl != cur.repl {
+					cur.repl = "***"
+				}
+				j++
+			}
+			b.WriteString(text[prev:cur.start])
+			b.WriteString(cur.repl)
+			prev = cur.end
+			i = j
+		}
+		b.WriteString(text[prev:])
+		return b.String()
 	}
 	var sendErr *mailer.SendError
 	if errors.As(err, &sendErr) {

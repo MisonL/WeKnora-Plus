@@ -544,3 +544,75 @@ func TestConfigFailureDoesNotConsumeQuota(t *testing.T) {
 		t.Fatalf("deliveries: %d", len(sender.sent))
 	}
 }
+
+// A relay that echoes the body can embed one variable's value inside
+// another's (the inviter name inside the tenant name). Masking must not
+// depend on map iteration order: with sequential in-place replacements a
+// short value replaced first breaks the longer value's later match and
+// leaves a fragment in the persisted failure text.
+func TestDeliveryErrorScrubsOverlappingVariables(t *testing.T) {
+	settings := configuredSettings()
+	svc, sender, _ := newTestService(settings)
+	sender.err = &mailer.SendError{
+		Category: mailer.CategoryProtocol,
+		Err:      errors.New("554 rejected message from Alice 合同归档 invited by Alice"),
+	}
+	vars := map[string]string{
+		"TenantName": "Alice 合同归档", "InviterName": "Alice",
+		"InviteURL": "https://x/login", "ExpiresAt": "2026-12-16 09:00 UTC",
+	}
+	// Map iteration order is randomized per call; 32 rounds make a
+	// luck-dependent pass (order alone decides the outcome) practically
+	// impossible.
+	for i := 0; i < 32; i++ {
+		err := svc.SendNow(context.Background(), interfaces.MailMessage{
+			To: "u@example.com", Template: mailer.TemplateInvitation, Locale: "zh", Vars: vars,
+		})
+		if err == nil {
+			t.Fatal("expected a delivery error")
+		}
+		for _, leak := range []string{"Alice", "合同归档"} {
+			if strings.Contains(err.Error(), leak) {
+				t.Fatalf("round %d: error must not contain %q: %q", i, leak, err.Error())
+			}
+		}
+	}
+}
+
+// ctxEnqueuer models *asynq.Client: the real client implements
+// EnqueueContext, and the mail service must prefer it so the caller's
+// budget actually bounds the Redis round-trip instead of letting the
+// client run on context.Background().
+type ctxEnqueuer struct {
+	plainCalls int
+	ctxCalls   int
+}
+
+func (f *ctxEnqueuer) Enqueue(*asynq.Task, ...asynq.Option) (*asynq.TaskInfo, error) {
+	f.plainCalls++
+	return &asynq.TaskInfo{}, nil
+}
+
+func (f *ctxEnqueuer) EnqueueContext(ctx context.Context, _ *asynq.Task, _ ...asynq.Option) (*asynq.TaskInfo, error) {
+	f.ctxCalls++
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestEnqueueAsyncHonoursCallerDeadline(t *testing.T) {
+	settings := configuredSettings()
+	enqueuer := &ctxEnqueuer{}
+	svc := NewService(settings, enqueuer)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := svc.EnqueueAsync(ctx, interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplateInvitation, Locale: "zh",
+		Vars: map[string]string{"TenantName": "T", "InviterName": "I", "InviteURL": "https://x", "ExpiresAt": "tomorrow"},
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("enqueue must honour the caller deadline, got %v", err)
+	}
+	if enqueuer.ctxCalls != 1 || enqueuer.plainCalls != 0 {
+		t.Fatalf("expected EnqueueContext to be used: ctx=%d plain=%d", enqueuer.ctxCalls, enqueuer.plainCalls)
+	}
+}

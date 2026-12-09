@@ -85,7 +85,10 @@ func MiddlewareWithCallback(repo interfaces.TaskDeadLetterRepository, cb OnDeadL
 			if repo != nil {
 				dl := buildDeadLetter(t, err, attempts)
 				if dl != nil {
-					if insertErr := repo.Insert(context.Background(), dl); insertErr != nil {
+					insertCtx, cancel := context.WithTimeout(
+						context.Background(), deadLetterInsertTimeout)
+					defer cancel()
+					if insertErr := repo.Insert(insertCtx, dl); insertErr != nil {
 						logger.Warnf(ctx,
 							"asynq dead-letter: failed to record %s task: %v (original task error: %v)",
 							t.Type(), insertErr, err,
@@ -142,6 +145,11 @@ func isFinalAttempt(ctx context.Context) bool {
 var (
 	getRetryCount = asynq.GetRetryCount
 	getMaxRetry   = asynq.GetMaxRetry
+	// deadLetterInsertTimeout bounds the INSERT so a stalled database
+	// cannot hold the middleware past the task's own deadline — that
+	// would make asynq see ctx.Err() first and retry a permanent error.
+	// The row is best-effort and is dropped on timeout.
+	deadLetterInsertTimeout = 3 * time.Second
 )
 
 // buildDeadLetter constructs a TaskDeadLetter from the task and the

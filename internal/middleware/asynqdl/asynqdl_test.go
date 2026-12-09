@@ -8,9 +8,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/hibiken/asynq"
 )
 
@@ -66,6 +68,12 @@ func (f *fakeRepo) rowCount() int {
 // counters come from the helper-injected ctx values; isFinalAttempt
 // treats a missing pair as "final" for testability.
 func runMiddleware(repo *fakeRepo, taskType string, payload []byte, handlerErr error) error {
+	return runMiddlewareWithRepo(repo, taskType, payload, handlerErr)
+}
+
+func runMiddlewareWithRepo(
+	repo interfaces.TaskDeadLetterRepository, taskType string, payload []byte, handlerErr error,
+) error {
 	mw := Middleware(repo)
 	wrapped := mw(asynq.HandlerFunc(func(_ context.Context, _ *asynq.Task) error {
 		return handlerErr
@@ -288,11 +296,11 @@ func TestBuildDeadLetter_RedactsMailPayload(t *testing.T) {
 // stubRetryCounters plants fake retry counters so isFinalAttempt sees a
 // non-final attempt. asynq exposes no public way to inject these into a
 // context, hence the package-level seams in asynqdl.go.
-func stubRetryCounters(t *testing.T, retried, max int) {
+func stubRetryCounters(t *testing.T, retried, maxRetry int) {
 	t.Helper()
 	origRetry, origMax := getRetryCount, getMaxRetry
 	getRetryCount = func(context.Context) (int, bool) { return retried, true }
-	getMaxRetry = func(context.Context) (int, bool) { return max, true }
+	getMaxRetry = func(context.Context) (int, bool) { return maxRetry, true }
 	t.Cleanup(func() {
 		getRetryCount, getMaxRetry = origRetry, origMax
 	})
@@ -341,5 +349,54 @@ func TestMiddleware_NonFinalSkipRetry_RecordsRow(t *testing.T) {
 	}
 	if strings.Contains(string(row.Payload), "bearer-secret") {
 		t.Fatalf("bearer secret leaked into the dead letter: %s", row.Payload)
+	}
+}
+
+// stubInsertTimeout shrinks the dead-letter write budget so a test can
+// exercise the timeout path quickly.
+func stubInsertTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	orig := deadLetterInsertTimeout
+	deadLetterInsertTimeout = d
+	t.Cleanup(func() { deadLetterInsertTimeout = orig })
+}
+
+// slowInsertRepo lets Insert respond to ctx cancellation; sleep is long
+// enough that an unbounded write would visibly delay the middleware.
+type slowInsertRepo struct {
+	fakeRepo
+	settle time.Duration
+}
+
+func (f *slowInsertRepo) Insert(ctx context.Context, dl *types.TaskDeadLetter) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(f.settle):
+	}
+	return f.fakeRepo.Insert(ctx, dl)
+}
+
+func TestMiddleware_SlowDeadLetterInsertIsBounded(t *testing.T) {
+	repo := &slowInsertRepo{settle: 500 * time.Millisecond}
+	stubRetryCounters(t, 1, 5)
+	stubInsertTimeout(t, 50*time.Millisecond)
+
+	skipErr := fmt.Errorf("%w: bad payload", asynq.SkipRetry)
+	start := time.Now()
+	gotErr := runMiddlewareWithRepo(repo, types.TypeMailSend, []byte(`{"template":"test"}`), skipErr)
+	elapsed := time.Since(start)
+
+	// The permanent error must reach asynq promptly even when the
+	// dead-letter write stalls: blowing the task deadline would turn the
+	// archive into an ordinary retry.
+	if !errors.Is(gotErr, asynq.SkipRetry) {
+		t.Fatalf("the original error must still reach asynq, got %v", gotErr)
+	}
+	if elapsed > 250*time.Millisecond {
+		t.Fatalf("dead-letter insert must be bounded; middleware took %v", elapsed)
+	}
+	if got := repo.rowCount(); got != 0 {
+		t.Fatalf("a timed-out insert must record nothing, got %d rows", got)
 	}
 }
