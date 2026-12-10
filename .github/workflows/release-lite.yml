@@ -13,6 +13,10 @@ on:
         description: "Replace already-published release assets (default: only add missing)"
         type: boolean
         default: false
+      allow_migrations:
+        description: "Allow a migration diff since the previous release (the UPGRADE.md full-state gate is the release owner's responsibility)"
+        type: boolean
+        default: false
 
 concurrency:
   # Key by the effective release tag, not github.ref: a workflow_dispatch run
@@ -47,6 +51,10 @@ jobs:
       - name: Validate release identity
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
+          # A release that carries migrations must be dispatched with this
+          # input; the UPGRADE.md gate for it is the release owner's
+          # responsibility and is recorded in RELEASES.md.
+          ALLOW_MIGRATIONS: ${{ inputs.allow_migrations && '1' || '' }}
         run: bash scripts/validate-release.sh --tag "$TAG"
 
       # Tag pushes do not trigger the branch-only frontend/docreader gates.

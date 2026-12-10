@@ -5,6 +5,15 @@ on:
       - "weknora-plus-v*"
     branches:
       - main
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to validate/build (e.g. weknora-plus-v0.9.1-r37). Required: a dispatched run has no tag ref of its own."
+        required: true
+      allow_migrations:
+        description: "Allow a migration diff since the previous release (the UPGRADE.md full-state gate is the release owner's responsibility)"
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -23,13 +32,18 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
         with:
+          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
           fetch-tags: true
 
       - name: Validate release identity
+        env:
+          REF: ${{ github.ref }}
+          TAG_INPUT: ${{ inputs.tag }}
+          ALLOW_MIGRATIONS: ${{ inputs.allow_migrations && '1' || '' }}
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            bash scripts/validate-release.sh --tag "${GITHUB_REF_NAME}"
+          if [[ "${REF}" == refs/tags/* || -n "${TAG_INPUT}" ]]; then
+            bash scripts/validate-release.sh --tag "${TAG_INPUT:-${REF#refs/tags/}}"
           else
             echo "branch build: release validation skipped"
           fi
@@ -87,6 +101,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Prepare version info
         id: version
@@ -181,6 +197,8 @@ jobs:
 
       - name: Checkout code
         uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Prepare version info
         id: version
@@ -257,6 +275,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
           fetch-tags: true
 
@@ -294,6 +313,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -405,6 +426,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
