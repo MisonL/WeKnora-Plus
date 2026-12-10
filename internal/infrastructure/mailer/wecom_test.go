@@ -420,6 +420,27 @@ func TestWeComTokenCacheBoundToConfigIdentity(t *testing.T) {
 	if !strings.Contains(lastSend, "access_token=tok-2") {
 		t.Fatalf("the send after the switch must use the new identity token, query: %q", lastSend)
 	}
+
+	// The corp id alone is an identity component too: keeping the secret
+	// but switching enterprises must force a refresh as well.
+	cfgC := cfgB
+	cfgC.CorpID = "ww-other"
+	if err := s.Send(context.Background(), cfgC, msg); err != nil {
+		t.Fatalf("send C: %v", err)
+	}
+	calls, tokens = fake.snapshot()
+	if tokens != 3 {
+		t.Fatalf("a new corp id must force a token refresh, fetches: %d", tokens)
+	}
+	lastSend = ""
+	for _, c := range calls {
+		if c.path == "/cgi-bin/exmail/app/compose_send" {
+			lastSend = c.query
+		}
+	}
+	if !strings.Contains(lastSend, "access_token=tok-3") {
+		t.Fatalf("the send after the corp switch must use the fresh token, query: %q", lastSend)
+	}
 }
 
 func TestWeComConcurrentSendsShareOneToken(t *testing.T) {
