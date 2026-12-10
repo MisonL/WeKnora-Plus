@@ -159,6 +159,14 @@ var registry = map[string]settingSpec{
 		Category:    "mail",
 		Description: "是否启用出站邮件（邀请、验证码、密码重置等异步发送）。关闭时业务侧跳过发送并记录原因；管理员测试发送不受此开关限制，便于配置阶段自检。修改后立即生效。",
 	},
+	"mail.transport": {
+		Type:        "string",
+		EnvName:     "WEKNORA_MAIL_TRANSPORT",
+		Default:     "smtp",
+		Enum:        []string{"smtp", "wecom"},
+		Category:    "mail",
+		Description: "出站邮件通道。smtp = 使用下方 SMTP 配置发送；wecom = 通过企业微信应用邮箱接口发送（需配置 mail.wecom.*，发件人为应用邮箱账号，无需 SMTP）。修改后立即生效。",
+	},
 	"mail.smtp.host": {
 		Type:        "string",
 		EnvName:     "WEKNORA_SMTP_HOST",
@@ -223,6 +231,30 @@ var registry = map[string]settingSpec{
 		Default:     int64(60),
 		Category:    "mail",
 		Description: "同一收件域每小时最大发送量，防止部署被当作垃圾邮件中继。内存计数，多副本各自统计；每副本最多跟踪 4096 个不同收件域，超出后新域直接返回 rate_limited。范围 1-10000。",
+	},
+	// 企业微信应用邮箱通道（mail.transport=wecom）。发件人固定为应用
+	// 邮箱账号，由企业微信分配给应用；无需配置 From。
+	"mail.wecom.corp_id": {
+		Type:        "string",
+		EnvName:     "WEKNORA_WECOM_CORP_ID",
+		Default:     "",
+		Category:    "mail",
+		Description: "企业微信企业 ID（我的企业 → 企业信息中的 CorpID）。mail.transport=wecom 时必填。",
+	},
+	"mail.wecom.agent_secret": {
+		Type:        "string",
+		EnvName:     "WEKNORA_WECOM_AGENT_SECRET",
+		Default:     "",
+		Category:    "mail",
+		Secret:      true,
+		Description: "企微自建应用 secret（该应用须已在管理端「协作 → 邮件」加入可调用接口的应用）。保存时使用 SYSTEM_AES_KEY 加密存储；接口、审计与日志均不回显。",
+	},
+	"mail.wecom.timeout_seconds": {
+		Type:        "int",
+		EnvName:     "WEKNORA_WECOM_TIMEOUT_SECONDS",
+		Default:     int64(15),
+		Category:    "mail",
+		Description: "企微邮件接口单次发送（含 token 刷新）的总超时（秒），范围 1-120。超时会计入失败分类 timeout。",
 	},
 	"auth.default_tenant_mode": {
 		Type:     "string",
@@ -1545,6 +1577,14 @@ func validateRegistryEntry(key string, rawValue any) error {
 		}
 		if n < 1 || n > 120 {
 			return errors.New("SMTP timeout must be between 1 and 120 seconds")
+		}
+	case "mail.wecom.timeout_seconds":
+		n, err := coerceToPositiveInt64(rawValue)
+		if err != nil {
+			return err
+		}
+		if n < 1 || n > 120 {
+			return errors.New("WeCom timeout must be between 1 and 120 seconds")
 		}
 	case "mail.rate_limit_per_domain_hour":
 		n, err := coerceToPositiveInt64(rawValue)

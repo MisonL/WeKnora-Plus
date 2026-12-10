@@ -37,9 +37,20 @@ const (
 	domainWindowCap = 4096
 )
 
+// Outbound transport identifiers (mail.transport).
+const (
+	TransportSMTP  = "smtp"
+	TransportWeCom = "wecom"
+)
+
 // sender abstracts mailer.Sender for tests.
 type sender interface {
 	Send(ctx context.Context, cfg mailer.Config, msg mailer.Message) error
+}
+
+// wecomSender abstracts mailer.WeComSender for tests.
+type wecomSender interface {
+	Send(ctx context.Context, cfg mailer.WeComConfig, msg mailer.Message) error
 }
 
 // enqueueContexter is the optional context-aware form implemented by
@@ -55,6 +66,7 @@ type Service struct {
 	settings interfaces.SystemSettingService
 	enqueuer interfaces.TaskEnqueuer
 	sender   sender
+	wecom    wecomSender
 
 	mu     sync.Mutex
 	status interfaces.MailStatus
@@ -79,6 +91,7 @@ func NewService(settings interfaces.SystemSettingService, enqueuer interfaces.Ta
 		settings: settings,
 		enqueuer: enqueuer,
 		sender:   &mailer.Sender{},
+		wecom:    &mailer.WeComSender{},
 		limits:   make(map[string]*domainWindow),
 		now:      time.Now,
 	}
@@ -115,11 +128,44 @@ func (s *Service) config(ctx context.Context) (mailer.Config, error) {
 	}, nil
 }
 
+// transport resolves the configured outbound channel. Unknown values are
+// returned verbatim so deliver can fail closed with a config error instead
+// of silently falling back to a transport the operator did not choose.
+func (s *Service) transport(ctx context.Context) string {
+	return strings.ToLower(strings.TrimSpace(
+		s.settings.GetString(ctx, "mail.transport", "WEKNORA_MAIL_TRANSPORT", TransportSMTP)))
+}
+
+// wecomConfig resolves the 企业微信邮件 settings. The app secret is
+// decrypted here and only lives in memory for the duration of a send.
+func (s *Service) wecomConfig(ctx context.Context) (mailer.WeComConfig, error) {
+	secret := s.settings.GetString(ctx, "mail.wecom.agent_secret", "WEKNORA_WECOM_AGENT_SECRET", "")
+	if secret != "" {
+		plain, err := utils.DecryptStoredSecret(secret)
+		if err != nil {
+			return mailer.WeComConfig{}, fmt.Errorf(
+				"WeCom app secret cannot be decrypted; check SYSTEM_AES_KEY: %w", err)
+		}
+		secret = plain
+	}
+	timeout := s.settings.GetInt(ctx, "mail.wecom.timeout_seconds", "WEKNORA_WECOM_TIMEOUT_SECONDS", 15)
+	return mailer.WeComConfig{
+		CorpID:      strings.TrimSpace(s.settings.GetString(ctx, "mail.wecom.corp_id", "WEKNORA_WECOM_CORP_ID", "")),
+		AgentSecret: secret,
+		Timeout:     time.Duration(timeout) * time.Second,
+	}, nil
+}
+
 // SendTest delivers the test template synchronously. It bypasses the
 // enabled switch and the rate limiter by design.
 func (s *Service) SendTest(ctx context.Context, to string) error {
+	channel := "SMTP"
+	if s.transport(ctx) == TransportWeCom {
+		channel = "企业微信应用邮箱"
+	}
 	vars := map[string]string{
-		"SentAt": s.now().Format("2006-01-02 15:04:05 MST"),
+		"SentAt":  s.now().Format("2006-01-02 15:04:05 MST"),
+		"Channel": channel,
 	}
 	subject, body, err := mailer.Render(mailer.TemplateTest, "zh", vars)
 	if err != nil {
@@ -236,29 +282,47 @@ func (s *Service) HandleSend(ctx context.Context, task *asynq.Task) error {
 func (s *Service) deliver(
 	ctx context.Context, to, subject, body string, vars map[string]string, enforceLimit bool,
 ) error {
-	cfg, err := s.config(ctx)
-	if err != nil {
-		// Unresolvable/undecryptable configuration is a config-category
-		// failure so the admin UI surfaces "config" instead of a bare
-		// "error".
-		err = &mailer.SendError{Category: mailer.CategoryConfig, Err: err}
-		s.recordFailure(err)
-		return err
-	}
-	// Validate the full config before the limiter consumes quota: a
-	// missing host/from is repairable, and after the repair the same
-	// domain should not already be rate-limited by failed attempts.
-	if err := cfg.Validate(); err != nil {
-		err = &mailer.SendError{Category: mailer.CategoryConfig, Err: err}
-		s.recordFailure(err)
-		return err
+	var (
+		send    func(context.Context) error
+		secrets []string
+	)
+	switch transport := s.transport(ctx); transport {
+	case TransportSMTP:
+		cfg, err := s.config(ctx)
+		if err != nil {
+			return s.deliveryConfigFailure(err)
+		}
+		// Validate the full config before the limiter consumes quota: a
+		// missing host/from is repairable, and after the repair the same
+		// domain should not already be rate-limited by failed attempts.
+		if err := cfg.Validate(); err != nil {
+			return s.deliveryConfigFailure(err)
+		}
+		secrets = []string{cfg.Password}
+		send = func(ctx context.Context) error {
+			return s.sender.Send(ctx, cfg, mailer.Message{To: to, Subject: subject, Body: body})
+		}
+	case TransportWeCom:
+		cfg, err := s.wecomConfig(ctx)
+		if err != nil {
+			return s.deliveryConfigFailure(err)
+		}
+		if err := cfg.Validate(); err != nil {
+			return s.deliveryConfigFailure(err)
+		}
+		secrets = []string{cfg.AgentSecret}
+		send = func(ctx context.Context) error {
+			return s.wecom.Send(ctx, cfg, mailer.Message{To: to, Subject: subject, Body: body})
+		}
+	default:
+		// An unknown transport must never fall back to another channel the
+		// operator did not choose.
+		return s.deliveryConfigFailure(fmt.Errorf("unknown mail transport %q", transport))
 	}
 	if err := mailer.ValidateRecipient(to); err != nil {
 		// Checked before the limiter so repeated bad addresses cannot burn
 		// a valid domain's hourly quota.
-		err = &mailer.SendError{Category: mailer.CategoryConfig, Err: err}
-		s.recordFailure(err)
-		return err
+		return s.deliveryConfigFailure(err)
 	}
 	if enforceLimit {
 		if err := s.checkRateLimit(ctx, to); err != nil {
@@ -266,12 +330,12 @@ func (s *Service) deliver(
 			return err
 		}
 	}
-	err = s.sender.Send(ctx, cfg, mailer.Message{To: to, Subject: subject, Body: body})
+	err := send(ctx)
 	if err != nil {
-		// Defence in depth: the password and the raw recipient must not
+		// Defence in depth: the credentials and the raw recipient must not
 		// ride along on the error chain that asynq persists (dead-letter,
 		// failure logs, admin test responses).
-		err = scrubSendError(err, to, cfg.Password, vars)
+		err = scrubSendError(err, to, secrets, vars)
 		s.recordFailure(err)
 		logger.Errorf(ctx, "[mail] delivery to %s failed: %s", maskAddress(to), classify(err))
 		return err
@@ -281,11 +345,21 @@ func (s *Service) deliver(
 	return nil
 }
 
-// scrubSendError masks the SMTP password and the recipient address in a
-// delivery error while preserving the *mailer.SendError category, so
-// callers keep the classified shape and everything downstream (dead
-// letter, Lite failure log, admin response) sees scrubbed text only.
-func scrubSendError(err error, to, password string, vars map[string]string) error {
+// deliveryConfigFailure wraps an unresolvable or invalid configuration as
+// a config-category failure so the admin UI surfaces "config" instead of a
+// bare "error", records it, and returns it.
+func (s *Service) deliveryConfigFailure(err error) error {
+	err = &mailer.SendError{Category: mailer.CategoryConfig, Err: err}
+	s.recordFailure(err)
+	return err
+}
+
+// scrubSendError masks the transport credentials (the SMTP password or
+// the WeCom app secret) and the recipient address in a delivery error
+// while preserving the *mailer.SendError category, so callers keep the
+// classified shape and everything downstream (dead letter, Lite failure
+// log, admin response) sees scrubbed text only.
+func scrubSendError(err error, to string, secrets []string, vars map[string]string) error {
 	// The recipient may be given as a display-name form while a verbose
 	// relay echoes only the bare address (or vice versa); scrub both.
 	maskedTo := maskAddress(to)
@@ -321,7 +395,9 @@ func scrubSendError(err error, to, password string, vars map[string]string) erro
 				from = start + 1
 			}
 		}
-		addSpans(password, "***")
+		for _, secret := range secrets {
+			addSpans(secret, "***")
+		}
 		addSpans(to, maskedTo)
 		if bareTo != "" && bareTo != to {
 			addSpans(bareTo, maskedTo)
@@ -441,12 +517,22 @@ func (s *Service) recordFailure(err error) {
 func (s *Service) Status() interfaces.MailStatus {
 	ctx := context.Background()
 	enabled := s.enabled(ctx)
-	cfg, err := s.config(ctx)
+	configured := false
+	switch s.transport(ctx) {
+	case TransportSMTP:
+		if cfg, err := s.config(ctx); err == nil {
+			configured = cfg.Host != "" && cfg.From != ""
+		}
+	case TransportWeCom:
+		if cfg, err := s.wecomConfig(ctx); err == nil {
+			configured = cfg.CorpID != "" && cfg.AgentSecret != ""
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	status := s.status
 	status.Enabled = enabled
-	status.Configured = err == nil && cfg.Host != "" && cfg.From != ""
+	status.Configured = configured
 	return status
 }
 

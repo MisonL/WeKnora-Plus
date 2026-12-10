@@ -669,7 +669,7 @@ func TestScrubSendErrorKeepsMaskOfAdjacentAddress(t *testing.T) {
 	err := scrubSendError(&mailer.SendError{
 		Category: mailer.CategoryProtocol,
 		Err:      errors.New("550 Aliceu@example.com rejected"),
-	}, "u@example.com", "", map[string]string{"InviterName": "Alice"})
+	}, "u@example.com", nil, map[string]string{"InviterName": "Alice"})
 	if got := err.Error(); !strings.Contains(got, "@example.com") {
 		t.Fatalf("adjacent masks must not swallow the domain mask: %q", got)
 	}
@@ -784,5 +784,177 @@ func TestHandleSendRejectsUnboundSealedShape(t *testing.T) {
 	}
 	if len(sender.sent) != 0 {
 		t.Fatalf("a prefixless sealed task must not deliver anything: %+v", sender.sent)
+	}
+}
+
+// --- 企业微信应用邮箱 transport -----------------------------------------
+
+type fakeWeComSender struct {
+	err  error
+	sent []sentMail
+	cfgs []mailer.WeComConfig
+}
+
+func (f *fakeWeComSender) Send(_ context.Context, cfg mailer.WeComConfig, msg mailer.Message) error {
+	f.cfgs = append(f.cfgs, cfg)
+	// Mirror the real sender's entry check: an incomplete config must
+	// surface as a config-category failure.
+	if err := cfg.Validate(); err != nil {
+		return &mailer.SendError{Category: mailer.CategoryConfig, Err: err}
+	}
+	if f.err != nil {
+		return f.err
+	}
+	f.sent = append(f.sent, sentMail{to: msg.To, subject: msg.Subject, body: msg.Body})
+	return nil
+}
+
+func wecomSettings() *fakeSettings {
+	return &fakeSettings{
+		strs: map[string]string{
+			"mail.transport":          "wecom",
+			"mail.wecom.corp_id":      "ww123",
+			"mail.wecom.agent_secret": "wecom-secret",
+		},
+		ints:  map[string]int64{"mail.wecom.timeout_seconds": 15},
+		bools: map[string]bool{"mail.enabled": true},
+	}
+}
+
+func newWeComTestService(settings *fakeSettings) (*Service, *fakeSender, *fakeWeComSender) {
+	smtp := &fakeSender{}
+	wecom := &fakeWeComSender{}
+	svc := NewService(settings, &fakeEnqueuer{})
+	svc.sender = smtp
+	svc.wecom = wecom
+	return svc, smtp, wecom
+}
+
+func TestWeComTransportDeliversWithoutSMTPConfig(t *testing.T) {
+	svc, smtp, wecom := newWeComTestService(wecomSettings())
+
+	if err := svc.SendNow(context.Background(), interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplateTest,
+	}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if len(wecom.sent) != 1 || wecom.sent[0].to != "u@example.com" {
+		t.Fatalf("expected one WeCom delivery, got %+v", wecom.sent)
+	}
+	if len(smtp.sent) != 0 || len(smtp.cfgs) != 0 {
+		t.Fatalf("the SMTP sender must not be touched on the wecom transport: %+v", smtp.cfgs)
+	}
+	if wecom.cfgs[0].CorpID != "ww123" || wecom.cfgs[0].AgentSecret != "wecom-secret" {
+		t.Fatalf("config not resolved: %+v", wecom.cfgs[0])
+	}
+	status := svc.Status()
+	if !status.Configured || status.SentTotal != 1 {
+		t.Fatalf("status: %+v", status)
+	}
+}
+
+func TestDefaultTransportStaysSMTP(t *testing.T) {
+	settings := configuredSettings()
+	svc, smtp, wecom := newWeComTestService(settings)
+	// newWeComTestService wires both fakes; the default transport must
+	// pick SMTP even with wecom credentials absent.
+	if err := svc.SendNow(context.Background(), interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplateTest,
+	}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if len(smtp.sent) != 1 || len(wecom.sent) != 0 {
+		t.Fatalf("default transport must be smtp: smtp=%d wecom=%d", len(smtp.sent), len(wecom.sent))
+	}
+}
+
+func TestWeComTransportRequiresCredentials(t *testing.T) {
+	settings := wecomSettings()
+	delete(settings.strs, "mail.wecom.corp_id")
+	svc, _, wecom := newWeComTestService(settings)
+
+	err := svc.SendNow(context.Background(), interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplateTest,
+	})
+	if err == nil || classify(err) != mailer.CategoryConfig {
+		t.Fatalf("missing corp id must be a config failure, got %v", err)
+	}
+	if len(wecom.sent) != 0 {
+		t.Fatalf("nothing may be sent: %+v", wecom.sent)
+	}
+}
+
+func TestUnknownTransportIsConfigFailure(t *testing.T) {
+	settings := configuredSettings()
+	settings.strs["mail.transport"] = "carrier-pigeon"
+	svc, _, _ := newWeComTestService(settings)
+
+	err := svc.SendNow(context.Background(), interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplateTest,
+	})
+	if err == nil || classify(err) != mailer.CategoryConfig {
+		t.Fatalf("unknown transport must be a config failure, got %v", err)
+	}
+}
+
+func TestWeComTransportDecryptsStoredSecret(t *testing.T) {
+	t.Setenv("SYSTEM_AES_KEY", "6162636465666768696a6b6c6d6e6f706162636465666768696a6b6c6d6e6f70")
+	cipher, err := utils.EncryptAESGCM("wecom-secret", utils.GetAESKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := wecomSettings()
+	settings.strs["mail.wecom.agent_secret"] = cipher
+	svc, _, wecom := newWeComTestService(settings)
+
+	if err := svc.SendNow(context.Background(), interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplateTest,
+	}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if got := wecom.cfgs[0].AgentSecret; got != "wecom-secret" {
+		t.Fatalf("config must decrypt the stored secret, got %q", got)
+	}
+}
+
+func TestWeComFailureScrubsSecretAndRecipient(t *testing.T) {
+	svc, _, wecom := newWeComTestService(wecomSettings())
+	// A hostile reply echoing the app secret and the recipient must be
+	// scrubbed before the error reaches the admin UI or failure logs.
+	wecom.err = &mailer.SendError{
+		Category: mailer.CategoryAuth,
+		Err:      errors.New("40001 rejected secret wecom-secret for u@example.com"),
+	}
+
+	err := svc.SendNow(context.Background(), interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplateTest,
+	})
+	if err == nil {
+		t.Fatal("expected a delivery error")
+	}
+	if got := classify(err); got != mailer.CategoryAuth {
+		t.Fatalf("category: %q", got)
+	}
+	if strings.Contains(err.Error(), "wecom-secret") {
+		t.Fatalf("error must never contain the app secret: %s", err.Error())
+	}
+	if strings.Contains(err.Error(), "u@example.com") {
+		t.Fatalf("error must never contain the raw recipient: %s", err.Error())
+	}
+}
+
+func TestSendTestNamesTheTransportChannel(t *testing.T) {
+	svc, _, wecom := newWeComTestService(wecomSettings())
+	if err := svc.SendTest(context.Background(), "ops@example.com"); err != nil {
+		t.Fatalf("send test: %v", err)
+	}
+	if len(wecom.sent) != 1 {
+		t.Fatalf("expected one delivery, got %+v", wecom.sent)
+	}
+	if !strings.Contains(wecom.sent[0].body, "企业微信") {
+		t.Fatalf("the test body must name the wecom channel: %q", wecom.sent[0].body)
+	}
+	if strings.Contains(wecom.sent[0].body, "SMTP") {
+		t.Fatalf("the wecom test body must not mention SMTP: %q", wecom.sent[0].body)
 	}
 }

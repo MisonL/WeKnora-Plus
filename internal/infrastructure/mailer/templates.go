@@ -30,14 +30,14 @@ var templates = map[string]map[string]templateContent{
 		"zh": {
 			subject: "WeKnora-Plus 邮件配置测试",
 			body: `这是一封来自 {{.Brand}} 的测试邮件。
-收到这封邮件说明 SMTP 配置可用。
+收到这封邮件说明 {{.Channel}} 配置可用。
 
 发送时间：{{.SentAt}}`,
 		},
 		"en": {
 			subject: "WeKnora-Plus email configuration test",
 			body: `This is a test message from {{.Brand}}.
-Receiving it means the SMTP configuration works.
+Receiving it means the {{.Channel}} configuration works.
 
 Sent at: {{.SentAt}}`,
 		},
