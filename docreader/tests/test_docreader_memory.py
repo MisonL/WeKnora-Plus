@@ -144,17 +144,20 @@ class DocReaderMemoryTest(unittest.TestCase):
 
             baseline = memory()
 
-            def assert_reclaimed(label):
+            def assert_reclaimed(label, limit=48 * 1024 * 1024):
                 # EOF can arrive before the worker finishes its cleanup.
-                # The bound tolerates allocator noise, not request buffers:
+                # The bounds tolerate allocator noise, not request buffers:
                 # glibc keeps freed chunks that are not at the top of a
                 # heap (RssAnon counts them), and the gRPC transport can
                 # retain a message-sized buffer. The regression this guards
                 # — a large request's buffers never released — retains at
-                # least one full 64 MiB payload, so a 48 MiB bound still
-                # fails on it, while identical code has measured 0-46 MiB
-                # across runner states.
-                limit = 48 * 1024 * 1024
+                # least one full 64 MiB payload per request, and identical
+                # code has measured 0-55 MiB across runner states. The
+                # single-request cases run first and each fails at 48 MiB
+                # on any per-request leak; the concurrent case therefore
+                # only needs to catch the double-retention mode (two
+                # overlapping 64 MiB requests, >=128 MiB), which keeps its
+                # wider bound safe.
                 deadline = time.monotonic() + 5
                 current = memory()
                 while current - baseline > limit and time.monotonic() < deadline:
@@ -206,7 +209,7 @@ class DocReaderMemoryTest(unittest.TestCase):
             # measures the application's retention rather than allocator
             # bookkeeping.
             self.assertEqual(len(list(stub.ReadStream(small, timeout=10))), 2)
-            assert_reclaimed("concurrent ReadStream")
+            assert_reclaimed("concurrent ReadStream", limit=96 * 1024 * 1024)
         finally:
             if channel is not None:
                 channel.close()
