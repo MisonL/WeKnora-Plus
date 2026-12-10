@@ -120,7 +120,7 @@ export default {
       secretPlaceholder: '已設定，留空保持不變',
       mailTest: {
         title: '寄送測試郵件',
-        description: '使用目前 SMTP 設定寄送一封測試郵件。出站郵件開關關閉時也可用，便於先驗證設定。',
+        description: '使用目前發信通道（SMTP 或企業微信應用郵箱）寄送一封測試郵件。出站郵件開關關閉時也可用，便於先驗證設定。',
         placeholder: '收件者信箱',
         send: '寄送測試',
         success: '測試郵件已寄出',
@@ -330,6 +330,10 @@ export default {
       },
       enumLabels: {
         mail: {
+          transport: {
+            smtp: 'SMTP',
+            wecom: '企業微信應用郵箱'
+          },
           smtp: {
             security: {
               starttls: 'STARTTLS（建議）',
@@ -352,6 +356,12 @@ export default {
       },
       keyDescriptions: {
         mail: {
+          transport: '出站郵件通道。smtp = 使用 SMTP 設定寄送；wecom = 透過企業微信應用郵箱介面寄送（需設定 mail.wecom.*，寄件人為應用郵箱帳號，無需 SMTP）。修改後立即生效。',
+          wecom: {
+            corp_id: '企業微信企業 ID（我的企業 → 企業資訊中的 CorpID）。mail.transport=wecom 時必填。',
+            agent_secret: '企微自建應用 secret（該應用須已在管理端「協作 → 郵件」加入可調用介面的應用）。儲存時以 SYSTEM_AES_KEY 加密；介面、稽核與日誌均不回顯。',
+            timeout_seconds: '企微郵件介面單次寄送（含 token 重新整理）的總逾時（秒），範圍 1-120。逾時會計入失敗分類 timeout。'
+          },
           enabled: '是否啟用邀請、驗證碼、密碼重設等非同步郵件。關閉時業務端略過寄送並記錄原因；管理員測試寄送不受此開關限制。修改後立即生效。',
           rate_limit_per_domain_hour: '同一收件網域每小時最大寄送量，避免部署被當作垃圾郵件中繼。記憶體計數，多副本各自統計。',
           smtp: {
@@ -398,6 +408,12 @@ export default {
       },
       keyLabels: {
         mail: {
+          transport: '發信通道',
+          wecom: {
+            corp_id: '企業微信 CorpID',
+            agent_secret: '企業微信應用 Secret',
+            timeout_seconds: '企微介面逾時（秒）'
+          },
           enabled: '啟用出站郵件',
           rate_limit_per_domain_hour: '單一收件網域每小時限額',
           smtp: {
@@ -652,7 +668,7 @@ export default {
       sections: {
         mail: {
           title: '出站郵件',
-          description: '設定邀請、驗證碼與密碼重設郵件使用的 SMTP 服務。密碼加密儲存，儲存後不再顯示。'
+          description: '設定邀請、驗證碼與密碼重設郵件的傳送通道（SMTP 或企業微信應用郵箱）。口令加密儲存，儲存後不再回顯。'
         },
         other: {
           title: '其他設定',

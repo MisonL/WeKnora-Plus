@@ -478,7 +478,7 @@ func (s *Service) checkRateLimit(ctx context.Context, to string) error {
 		}
 		if _, known := s.limits[domain]; !known && len(s.limits) >= domainWindowCap {
 			return &mailer.SendError{
-				Category: "rate_limited",
+				Category: mailer.CategoryRateLimited,
 				Err:      errors.New("too many distinct recipient domains in the rate window"),
 			}
 		}
@@ -490,7 +490,7 @@ func (s *Service) checkRateLimit(ctx context.Context, to string) error {
 	}
 	if int64(window.count) >= limit {
 		return &mailer.SendError{
-			Category: "rate_limited",
+			Category: mailer.CategoryRateLimited,
 			Err:      fmt.Errorf("per-domain hourly send limit reached for %q", domain),
 		}
 	}

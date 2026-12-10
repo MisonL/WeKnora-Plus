@@ -124,7 +124,7 @@ export default {
       secretPlaceholder: 'Stored. Leave blank to keep unchanged',
       mailTest: {
         title: 'Send test email',
-        description: 'Sends a test message with the current SMTP settings. Works even while outbound mail is off, so the configuration can be verified first.',
+        description: 'Sends a test message through the active transport (SMTP or the WeCom app mailbox). Works even while outbound mail is off, so the configuration can be verified first.',
         placeholder: 'Recipient address',
         send: 'Send test',
         success: 'Test email sent',
@@ -148,7 +148,7 @@ export default {
       sections: {
         mail: {
           title: 'Outbound mail',
-          description: 'Configure the SMTP endpoint used for invitations, verification codes, and password-reset emails. The password is encrypted at rest and never shown again after saving.'
+          description: 'Configure the delivery channel (SMTP or the WeCom app mailbox) for invitation, verification-code and password-reset email. Secrets are stored encrypted and never shown again after saving.'
         },
         access: {
           title: 'Registration & access',
@@ -381,6 +381,12 @@ export default {
       },
       keyLabels: {
         mail: {
+          transport: 'Mail transport',
+          wecom: {
+            corp_id: 'WeCom CorpID',
+            agent_secret: 'WeCom app secret',
+            timeout_seconds: 'WeCom timeout (sec)'
+          },
           enabled: 'Enable outbound mail',
           rate_limit_per_domain_hour: 'Hourly send limit per recipient domain',
           smtp: {
@@ -427,6 +433,12 @@ export default {
       },
       keyDescriptions: {
         mail: {
+          transport: 'Outbound mail transport. smtp sends through the SMTP settings below; wecom sends through the WeCom app-mailbox API (configure mail.wecom.*; the sender is the app mailbox account, no SMTP needed). Takes effect immediately.',
+          wecom: {
+            corp_id: 'WeCom corp id (My Enterprise → Enterprise Info → CorpID). Required when mail.transport=wecom.',
+            agent_secret: 'Secret of the self-built app (the app must be listed under Collaboration → Mail as a callable app in the admin console). Encrypted with SYSTEM_AES_KEY before saving; the API, audit trail, and logs never echo it.',
+            timeout_seconds: 'Total timeout for one WeCom mail API send including token refresh, in seconds (1-120). Timeouts classify as timeout.'
+          },
           enabled: 'Whether outbound mail (invitations, verification codes, password resets) is enabled. When off, business flows skip sending and log the reason; the admin test send is not affected. Takes effect immediately.',
           rate_limit_per_domain_hour: 'Maximum sends per recipient domain per hour, so a misbehaving caller cannot turn the deployment into a spam relay. In-memory counter, per replica.',
           smtp: {
@@ -473,6 +485,10 @@ export default {
       },
       enumLabels: {
         mail: {
+          transport: {
+            smtp: 'SMTP',
+            wecom: 'WeCom app mailbox'
+          },
           smtp: {
             security: {
               starttls: 'STARTTLS (recommended)',

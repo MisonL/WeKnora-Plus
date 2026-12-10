@@ -120,7 +120,7 @@ export default {
       secretPlaceholder: '已设置，留空保持不变',
       mailTest: {
         title: '发送测试邮件',
-        description: '使用当前 SMTP 配置发送一封测试邮件。出站邮件开关关闭时也可用，便于先验证配置。',
+        description: '使用当前发信通道（SMTP 或企业微信应用邮箱）发送一封测试邮件。出站邮件开关关闭时也可用，便于先验证配置。',
         placeholder: '收件人邮箱',
         send: '发送测试',
         success: '测试邮件已发送',
@@ -330,6 +330,10 @@ export default {
       },
       enumLabels: {
         mail: {
+          transport: {
+            smtp: 'SMTP',
+            wecom: '企业微信应用邮箱'
+          },
           smtp: {
             security: {
               starttls: 'STARTTLS（推荐）',
@@ -352,6 +356,12 @@ export default {
       },
       keyDescriptions: {
         mail: {
+          transport: '出站邮件通道。smtp = 使用 SMTP 配置发送；wecom = 通过企业微信应用邮箱接口发送（需配置 mail.wecom.*，发件人为应用邮箱账号，无需 SMTP）。修改后立即生效。',
+          wecom: {
+            corp_id: '企业微信企业 ID（我的企业 → 企业信息中的 CorpID）。mail.transport=wecom 时必填。',
+            agent_secret: '企微自建应用 secret（该应用须已在管理端「协作 → 邮件」加入可调用接口的应用）。保存时使用 SYSTEM_AES_KEY 加密存储；接口、审计与日志均不回显。',
+            timeout_seconds: '企微邮件接口单次发送（含 token 刷新）的总超时（秒），范围 1-120。超时会计入失败分类 timeout。'
+          },
           enabled: '是否启用邀请、验证码、密码重置等异步邮件。关闭时业务侧跳过发送并记录原因；管理员测试发送不受此开关限制。修改后立即生效。',
           rate_limit_per_domain_hour: '同一收件域每小时最大发送量，防止部署被当作垃圾邮件中继。内存计数，多副本各自统计。',
           smtp: {
@@ -398,6 +408,12 @@ export default {
       },
       keyLabels: {
         mail: {
+          transport: '发信通道',
+          wecom: {
+            corp_id: '企业微信 CorpID',
+            agent_secret: '企业微信应用 Secret',
+            timeout_seconds: '企微接口超时（秒）'
+          },
           enabled: '启用出站邮件',
           rate_limit_per_domain_hour: '单收件域每小时限额',
           smtp: {
@@ -652,7 +668,7 @@ export default {
       sections: {
         mail: {
           title: '出站邮件',
-          description: '配置邀请、验证码与密码重置邮件使用的 SMTP 服务。口令加密存储，保存后不再回显。'
+          description: '配置邀请、验证码与密码重置邮件的发送通道（SMTP 或企业微信应用邮箱）。口令加密存储，保存后不再回显。'
         },
         other: {
           title: '其他配置',

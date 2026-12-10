@@ -120,7 +120,7 @@ export default {
       secretPlaceholder: '저장됨. 비워 두면 변경되지 않습니다',
       mailTest: {
         title: '테스트 메일 보내기',
-        description: '현재 SMTP 설정으로 테스트 메일을 보냅니다. 발신 메일이 꺼져 있어도 동작하여 설정을 먼저 검증할 수 있습니다.',
+        description: '현재 발신 채널(SMTP 또는 WeCom 앱 메일함)로 테스트 메일을 보냅니다. 발신 메일이 꺼져 있어도 동작하여 설정을 먼저 검증할 수 있습니다.',
         placeholder: '받는 사람 주소',
         send: '테스트 전송',
         success: '테스트 메일을 보냈습니다',
@@ -330,6 +330,10 @@ export default {
       },
       enumLabels: {
         mail: {
+          transport: {
+            smtp: 'SMTP',
+            wecom: 'WeCom 앱 메일함'
+          },
           smtp: {
             security: {
               starttls: 'STARTTLS (권장)',
@@ -352,6 +356,12 @@ export default {
       },
       keyDescriptions: {
         mail: {
+          transport: '발신 메일 채널입니다. smtp는 아래 SMTP 설정으로 전송하고, wecom은 WeCom 앱 메일함 API로 전송합니다(mail.wecom.* 설정 필요, 발신자는 앱 메일함 계정이며 SMTP 불필요). 변경 즉시 적용됩니다.',
+          wecom: {
+            corp_id: 'WeCom 기업 ID(내 기업 → 기업 정보의 CorpID). mail.transport=wecom일 때 필수입니다.',
+            agent_secret: '자체 앱 secret(관리 콘솔 "협업 → 메일"에서 호출 가능 앱으로 등록되어 있어야 합니다). 저장 시 SYSTEM_AES_KEY로 암호화되며 API, 감사 로그, 로그에 표시되지 않습니다.',
+            timeout_seconds: 'WeCom 메일 API 1회 전송(토큰 갱신 포함)의 총 제한 시간(초, 1-120). 초과 시 timeout으로 분류됩니다.'
+          },
           enabled: '초대, 인증 코드, 비밀번호 재설정 등 비동기 메일 사용 여부입니다. 꺼져 있으면 업무 흐름은 전송을 건너뛰고 사유를 기록합니다. 관리자 테스트 전송은 이 스위치의 영향을 받지 않습니다. 변경 즉시 적용됩니다.',
           rate_limit_per_domain_hour: '동일 수신 도메인당 시간당 최대 전송량으로, 배포가 스팸 릴레이로 악용되는 것을 막습니다. 메모리 카운터이며 복제본별로 집계합니다.',
           smtp: {
@@ -398,6 +408,12 @@ export default {
       },
       keyLabels: {
         mail: {
+          transport: '메일 전송 채널',
+          wecom: {
+            corp_id: 'WeCom CorpID',
+            agent_secret: 'WeCom 앱 Secret',
+            timeout_seconds: 'WeCom 제한 시간(초)'
+          },
           enabled: '발신 메일 사용',
           rate_limit_per_domain_hour: '수신 도메인별 시간당 전송 한도',
           smtp: {
@@ -652,7 +668,7 @@ export default {
       sections: {
         mail: {
           title: '발신 메일',
-          description: '초대, 인증 코드, 비밀번호 재설정 메일에 사용할 SMTP를 설정합니다. 비밀번호는 암호화되어 저장되며 다시 표시되지 않습니다.'
+          description: '초대, 인증 코드, 비밀번호 재설정 메일의 발신 채널(SMTP 또는 WeCom 앱 메일함)을 설정합니다. 비밀 값은 암호화되어 저장되며 저장 후 다시 표시되지 않습니다.'
         },
         other: {
           title: '기타 설정',

@@ -124,7 +124,7 @@ export default {
       secretPlaceholder: '保存済み。空欄のままにすると変更しません',
       mailTest: {
         title: 'テストメールを送信',
-        description: '現在の SMTP 設定でテストメールを送信します。送信メールが無効のままでも動作するため、先に設定を検証できます。',
+        description: '現在の送信チャネル（SMTP または WeCom アプリメールボックス）でテストメールを送信します。送信メールが無効のままでも動作するため、先に設定を検証できます。',
         placeholder: '宛先アドレス',
         send: 'テスト送信',
         success: 'テストメールを送信しました',
@@ -148,7 +148,7 @@ export default {
       sections: {
         mail: {
           title: '送信メール',
-          description: '招待・認証コード・パスワードリセットのメールに使う SMTP を設定します。パスワードは暗号化して保存され、再表示されません。'
+          description: '招待・認証コード・パスワード再設定メールの送信チャネル（SMTP または WeCom アプリメールボックス）を設定します。シークレットは暗号化して保存され、保存後は表示されません。'
         },
         access: {
           title: '登録とアクセス',
@@ -381,6 +381,12 @@ export default {
       },
       keyLabels: {
         mail: {
+          transport: '送信チャネル',
+          wecom: {
+            corp_id: 'WeCom CorpID',
+            agent_secret: 'WeCom アプリ Secret',
+            timeout_seconds: 'WeCom タイムアウト（秒）'
+          },
           enabled: '送信メールを有効化',
           rate_limit_per_domain_hour: '宛先ドメインごとの1時間あたり送信上限',
           smtp: {
@@ -427,6 +433,12 @@ export default {
       },
       keyDescriptions: {
         mail: {
+          transport: '送信メールのチャネル。smtp は下の SMTP 設定で送信し、wecom は WeCom アプリメールボックス API で送信します（mail.wecom.* の設定が必要。差出人はアプリのメールボックスアカウントで、SMTP は不要）。変更は即時反映されます。',
+          wecom: {
+            corp_id: 'WeCom の企業 ID（マイ企業 → 企業情報の CorpID）。mail.transport=wecom のとき必須です。',
+            agent_secret: '自社アプリの secret（管理コンソール「コラボレーション → メール」で呼び出し可能なアプリに登録済みであること）。保存時に SYSTEM_AES_KEY で暗号化され、API・監査ログ・ログには表示されません。',
+            timeout_seconds: 'WeCom メール API の 1 回の送信（トークン更新を含む）の合計タイムアウト（秒、1〜120）。タイムアウトは timeout に分類されます。'
+          },
           enabled: '招待・認証コード・パスワードリセットなどの非同期メールを有効にします。無効時は業務側が送信をスキップして理由を記録します。管理者のテスト送信はこのスイッチの影響を受けません。変更は即時反映されます。',
           rate_limit_per_domain_hour: '同一宛先ドメインあたりの1時間の最大送信数。デプロイがスパム中継に悪用されるのを防ぎます。メモリ内カウントで、レプリカごとに集計します。',
           smtp: {
@@ -473,6 +485,10 @@ export default {
       },
       enumLabels: {
         mail: {
+          transport: {
+            smtp: 'SMTP',
+            wecom: 'WeCom アプリメールボックス'
+          },
           smtp: {
             security: {
               starttls: 'STARTTLS（推奨）',

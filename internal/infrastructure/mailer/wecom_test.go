@@ -17,14 +17,18 @@ import (
 // fakeWeCom is a minimal stand-in for qyapi.weixin.qq.com: it records
 // every call and replays a scripted errcode sequence for compose_send.
 type fakeWeCom struct {
-	URL       string
-	mu        sync.Mutex
-	calls     []wecomCall
-	tokens    int
-	sendCodes []int
-	sendMsg   string
-	status    int
-	hang      time.Duration
+	URL          string
+	mu           sync.Mutex
+	calls        []wecomCall
+	tokens       int
+	tokenErrCode int
+	tokenHang    time.Duration
+	expiresIn    int64
+	sendCodes    []int
+	sendMsg      string
+	oversize     bool
+	status       int
+	hang         time.Duration
 }
 
 type wecomCall struct {
@@ -52,12 +56,30 @@ func newFakeWeCom(t *testing.T) *fakeWeCom {
 		}
 		switch r.URL.Path {
 		case "/cgi-bin/gettoken":
+			if fake.tokenHang > 0 {
+				time.Sleep(fake.tokenHang)
+			}
 			fake.mu.Lock()
 			fake.tokens++
 			n := fake.tokens
+			code := fake.tokenErrCode
+			expiresIn := fake.expiresIn
 			fake.mu.Unlock()
-			fmt.Fprintf(w, `{"errcode":0,"errmsg":"ok","access_token":"tok-%d","expires_in":7200}`, n)
+			if expiresIn == 0 {
+				expiresIn = 7200
+			}
+			if code != 0 {
+				fmt.Fprintf(w, `{"errcode":%d,"errmsg":"token rejected"}`, code)
+				return
+			}
+			fmt.Fprintf(w, `{"errcode":0,"errmsg":"ok","access_token":"tok-%d","expires_in":%d}`, n, expiresIn)
 		case "/cgi-bin/exmail/app/compose_send":
+			if fake.oversize {
+				_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"`))
+				_, _ = w.Write([]byte(strings.Repeat("a", wecomMaxResponseBytes+1)))
+				_, _ = w.Write([]byte(`"}`))
+				return
+			}
 			code := 0
 			fake.mu.Lock()
 			if len(fake.sendCodes) > 0 {
@@ -230,6 +252,36 @@ func TestWeComSendClassifiesErrcodes(t *testing.T) {
 	}
 }
 
+func TestWeComTokenFetchFailureIsClassified(t *testing.T) {
+	cases := []struct {
+		code int
+		want string
+	}{
+		{40013, CategoryAuth},
+		{45009, CategoryRateLimited},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprint(tc.code), func(t *testing.T) {
+			fake := newFakeWeCom(t)
+			fake.tokenErrCode = tc.code
+			s := &WeComSender{BaseURL: fake.URL}
+			err := s.Send(context.Background(), wecomTestConfig(), Message{
+				To: "ops@example.com", Subject: "s", Body: "b",
+			})
+			if got := categoryOf(err); got != tc.want {
+				t.Fatalf("category: got %q want %q (%v)", got, tc.want, err)
+			}
+			// A failed token fetch must stop before any send attempt.
+			calls, _ := fake.snapshot()
+			for _, c := range calls {
+				if c.path == "/cgi-bin/exmail/app/compose_send" {
+					t.Fatalf("no compose call may happen without a token: %+v", calls)
+				}
+			}
+		})
+	}
+}
+
 func TestWeComSendClassifiesTransportFailures(t *testing.T) {
 	t.Run("http status", func(t *testing.T) {
 		fake := newFakeWeCom(t)
@@ -329,4 +381,139 @@ func categoryOf(err error) string {
 		return sendErr.Category
 	}
 	return ""
+}
+
+func TestWeComTokenCacheBoundToConfigIdentity(t *testing.T) {
+	fake := newFakeWeCom(t)
+	s := &WeComSender{BaseURL: fake.URL}
+	msg := Message{To: "ops@example.com", Subject: "s", Body: "b"}
+
+	cfgA := wecomTestConfig()
+	if err := s.Send(context.Background(), cfgA, msg); err != nil {
+		t.Fatalf("send A: %v", err)
+	}
+	if err := s.Send(context.Background(), cfgA, msg); err != nil {
+		t.Fatalf("send A again: %v", err)
+	}
+	if _, tokens := fake.snapshot(); tokens != 1 {
+		t.Fatalf("same identity must reuse the token, fetches: %d", tokens)
+	}
+
+	// Switching the app secret in the settings must take effect on the next
+	// send instead of after the cached token expires: the token was minted
+	// for another app identity.
+	cfgB := wecomTestConfig()
+	cfgB.AgentSecret = "sec-other"
+	if err := s.Send(context.Background(), cfgB, msg); err != nil {
+		t.Fatalf("send B: %v", err)
+	}
+	calls, tokens := fake.snapshot()
+	if tokens != 2 {
+		t.Fatalf("a new identity must force a token refresh, fetches: %d", tokens)
+	}
+	var lastSend string
+	for _, c := range calls {
+		if c.path == "/cgi-bin/exmail/app/compose_send" {
+			lastSend = c.query
+		}
+	}
+	if !strings.Contains(lastSend, "access_token=tok-2") {
+		t.Fatalf("the send after the switch must use the new identity token, query: %q", lastSend)
+	}
+}
+
+func TestWeComConcurrentSendsShareOneToken(t *testing.T) {
+	fake := newFakeWeCom(t)
+	fake.tokenHang = 50 * time.Millisecond
+	s := &WeComSender{BaseURL: fake.URL}
+	cfg := wecomTestConfig()
+
+	const n = 8
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- s.Send(context.Background(), cfg, Message{To: "ops@example.com", Subject: "s", Body: "b"})
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent send: %v", err)
+		}
+	}
+	if _, tokens := fake.snapshot(); tokens != 1 {
+		t.Fatalf("concurrent sends must serialize into one gettoken, fetches: %d", tokens)
+	}
+}
+
+func TestWeComShortTokenTTLHalvesMargin(t *testing.T) {
+	fake := newFakeWeCom(t)
+	fake.expiresIn = 60
+	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	now := base
+	s := &WeComSender{BaseURL: fake.URL, now: func() time.Time { return now }}
+	cfg := wecomTestConfig()
+	msg := Message{To: "ops@example.com", Subject: "s", Body: "b"}
+
+	if err := s.Send(context.Background(), cfg, msg); err != nil {
+		t.Fatalf("first send: %v", err)
+	}
+	// ttl 60s with the margin halved to 30s: still cached just before it.
+	now = base.Add(29 * time.Second)
+	if err := s.Send(context.Background(), cfg, msg); err != nil {
+		t.Fatalf("second send: %v", err)
+	}
+	if _, tokens := fake.snapshot(); tokens != 1 {
+		t.Fatalf("the short-TTL token must still be cached at 29s, fetches: %d", tokens)
+	}
+	// Past 30s the margin has consumed the token's usable life.
+	now = base.Add(31 * time.Second)
+	if err := s.Send(context.Background(), cfg, msg); err != nil {
+		t.Fatalf("third send: %v", err)
+	}
+	if _, tokens := fake.snapshot(); tokens != 2 {
+		t.Fatalf("the short-TTL token must refresh after its margin, fetches: %d", tokens)
+	}
+}
+
+func TestWeComOversizedResponseIsProtocolError(t *testing.T) {
+	fake := newFakeWeCom(t)
+	fake.oversize = true
+	s := &WeComSender{BaseURL: fake.URL}
+	err := s.Send(context.Background(), wecomTestConfig(), Message{
+		To: "ops@example.com", Subject: "s", Body: "b",
+	})
+	if got := categoryOf(err); got != CategoryProtocol {
+		t.Fatalf("category: got %q want %q (%v)", got, CategoryProtocol, err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("the oversized-response error must say so, got %v", err)
+	}
+}
+
+func TestWeComDoesNotFollowRedirects(t *testing.T) {
+	var redirected int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirected++
+	}))
+	defer target.Close()
+	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer src.Close()
+
+	s := &WeComSender{BaseURL: src.URL}
+	err := s.Send(context.Background(), WeComConfig{
+		CorpID: "ww", AgentSecret: "s", Timeout: 5 * time.Second,
+	}, Message{To: "ops@example.com", Subject: "s", Body: "b"})
+	if err == nil || !strings.Contains(err.Error(), "HTTP 302") {
+		t.Fatalf("a redirect must surface as a protocol error, got %v", err)
+	}
+	if redirected != 0 {
+		t.Fatalf("the redirect target must never be contacted, hits: %d", redirected)
+	}
 }

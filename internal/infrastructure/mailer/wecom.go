@@ -9,6 +9,8 @@ package mailer
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,22 +77,32 @@ type WeComSender struct {
 	// BaseURL overrides the API origin in tests. Empty means the
 	// production qyapi.weixin.qq.com origin.
 	BaseURL string
-	// Client overrides the HTTP client in tests. nil means
-	// http.DefaultClient; request deadlines come from Config.Timeout.
+	// Client overrides the HTTP client in tests. nil means the package
+	// client (no redirects followed); request deadlines come from
+	// Config.Timeout.
 	Client *http.Client
 	// now is the clock used for token-expiry bookkeeping (tests).
 	now func() time.Time
 
 	mu         sync.Mutex
 	token      string
+	tokenKey   string
 	tokenUntil time.Time
+}
+
+// wecomHTTPClient is the client used when none is injected. Redirects are
+// not followed: the API contract has none, and following one could carry
+// the access_token query — or the corp secret on gettoken — to a host the
+// operator did not configure.
+var wecomHTTPClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
 func (s *WeComSender) client() *http.Client {
 	if s.Client != nil {
 		return s.Client
 	}
-	return http.DefaultClient
+	return wecomHTTPClient
 }
 
 func (s *WeComSender) clock() time.Time {
@@ -174,13 +186,18 @@ func (s *WeComSender) Send(ctx context.Context, cfg WeComConfig, msg Message) er
 	return nil
 }
 
-// token returns a usable access token, fetching one through gettoken when
-// the cache is empty or about to expire. The mutex is held across the
-// fetch so concurrent sends serialize into a single gettoken call.
+// accessToken returns a usable access token, fetching one through gettoken
+// when the cache is empty, about to expire, or was minted for a different
+// (corp id, secret) pair. The mutex is held across the fetch so concurrent
+// sends serialize into a single gettoken call; the trade-off is that on a
+// slow upstream the waiters spend their own send deadline waiting for the
+// lock instead of fetching in parallel, which is the intended price for
+// never hammering gettoken.
 func (s *WeComSender) accessToken(ctx context.Context, cfg WeComConfig) (string, error) {
+	identity := wecomIdentity(cfg)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.token != "" && s.clock().Before(s.tokenUntil) {
+	if s.token != "" && s.tokenKey == identity && s.clock().Before(s.tokenUntil) {
 		return s.token, nil
 	}
 
@@ -208,8 +225,17 @@ func (s *WeComSender) accessToken(ctx context.Context, cfg WeComConfig) (string,
 		margin = ttl / 2
 	}
 	s.token = resp.AccessToken
+	s.tokenKey = identity
 	s.tokenUntil = s.clock().Add(ttl - margin)
 	return s.token, nil
+}
+
+// wecomIdentity fingerprints the configuration a cached token was minted
+// for, so switching the corp id or the app secret in the settings takes
+// effect on the next send instead of up to a token-lifetime later.
+func wecomIdentity(cfg WeComConfig) string {
+	sum := sha256.Sum256([]byte(cfg.AgentSecret))
+	return cfg.CorpID + ":" + hex.EncodeToString(sum[:16])
 }
 
 func (s *WeComSender) invalidateToken(token string) {
@@ -217,6 +243,7 @@ func (s *WeComSender) invalidateToken(token string) {
 	defer s.mu.Unlock()
 	if s.token == token {
 		s.token = ""
+		s.tokenKey = ""
 		s.tokenUntil = time.Time{}
 	}
 }
@@ -276,6 +303,9 @@ func (s *WeComSender) do(
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode < 200 || res.StatusCode > 299 {
+		// Drain a bounded amount so the connection can be reused; the body
+		// itself is not surfaced (it may echo credentials).
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
 		return wecomResponse{}, &SendError{
 			Category: CategoryProtocol,
 			Err:      fmt.Errorf("WeCom API returned HTTP %d", res.StatusCode),
@@ -334,13 +364,18 @@ func wecomCategory(code int) string {
 	}
 }
 
-// redactSecrets replaces every non-empty secret in text with "***".
+// redactSecrets replaces every non-empty secret in text with "***", in
+// both its raw and URL-escaped forms (net/http puts the full query string,
+// escaped, into *url.Error text).
 func redactSecrets(text string, secrets ...string) string {
 	for _, secret := range secrets {
 		if secret == "" {
 			continue
 		}
 		text = strings.ReplaceAll(text, secret, "***")
+		if escaped := url.QueryEscape(secret); escaped != secret {
+			text = strings.ReplaceAll(text, escaped, "***")
+		}
 	}
 	return text
 }

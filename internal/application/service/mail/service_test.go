@@ -958,3 +958,17 @@ func TestSendTestNamesTheTransportChannel(t *testing.T) {
 		t.Fatalf("the wecom test body must not mention SMTP: %q", wecom.sent[0].body)
 	}
 }
+
+func TestTransportValueIsNormalized(t *testing.T) {
+	settings := wecomSettings()
+	settings.strs["mail.transport"] = " WeCom "
+	svc, smtp, wecom := newWeComTestService(settings)
+	if err := svc.SendNow(context.Background(), interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplateTest,
+	}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if len(wecom.sent) != 1 || len(smtp.sent) != 0 {
+		t.Fatalf("transport must be case/space-insensitive: smtp=%d wecom=%d", len(smtp.sent), len(wecom.sent))
+	}
+}
