@@ -3,6 +3,9 @@
     <h2 class="reset-title">{{ $t('auth.forgotTitle') }}</h2>
     <p class="reset-hint">{{ $t('auth.forgotHint') }}</p>
 
+    <t-alert v-if="!submitted && !mailEnabled" theme="warning" :message="$t('auth.forgotMailDisabled')"
+      class="reset-alert" />
+
     <t-form v-if="!submitted" ref="formRef" :data="form" :rules="rules" label-align="top" layout="vertical"
       @submit="handleSubmit">
       <t-form-item :label="$t('auth.email')" name="email">
