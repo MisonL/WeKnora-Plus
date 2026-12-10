@@ -23,11 +23,11 @@ git branch -d nora/<topic>
 
 **`main` 的职责**：上游的镜像 + 已合入的 fork 结果。`main` 上不留半成品，工作树保持干净——否则 `git merge --ff-only upstream/main` 会被未提交改动挡住。
 
-**发布锚点是 tag，不是分支**：`weknora-plus-v<上游版本>-r<序号>`（git tag 与镜像 tag 同名），当前 `weknora-plus-v0.9.1-r36`。r34 及以前的历史格式 `v0.9.1-oss-sts-rN` 和 `nora-v0.9.0-rN` 只读保留，不再新增。tag 必须推到 `origin` 和 `gitlab`。任何时候都能用 `git diff weknora-plus-v0.9.1-r36..main` 看"当前发布包含什么、本地多出什么"。
+**发布锚点是 tag，不是分支**：`weknora-plus-v<上游版本>-r<序号>`（git tag 与镜像 tag 同名），当前 `weknora-plus-v0.9.1-r37`。r34 及以前的历史格式 `v0.9.1-oss-sts-rN` 和 `nora-v0.9.0-rN` 只读保留，不再新增。tag 必须推到 `origin` 和 `gitlab`。任何时候都能用 `git diff weknora-plus-v0.9.1-r37..main` 看"当前发布包含什么、本地多出什么"。
 
-**发布身份文件**：`VERSION` 保存上游基线（`0.9.1`），`UPSTREAM_COMMIT` 保存上游基线 commit（`2936e4404...`），`RELEASE_TAG` 保存完整发布 tag（`weknora-plus-v0.9.1-r36`）。`scripts/get_version.sh` 从这三个文件生成 `RELEASE_VERSION`（去掉 `weknora-plus-v` 前缀）、完整 40 位 `COMMIT_ID` 和 OCI/ldflags 参数；不要手工改 `VERSION` 来冒充发布版本。
+**发布身份文件**：`VERSION` 保存上游基线（`0.9.1`），`UPSTREAM_COMMIT` 保存上游基线 commit（`2936e4404...`），`RELEASE_TAG` 保存完整发布 tag（`weknora-plus-v0.9.1-r37`）。`scripts/get_version.sh` 从这三个文件生成 `RELEASE_VERSION`（去掉 `weknora-plus-v` 前缀）、完整 40 位 `COMMIT_ID` 和 OCI/ldflags 参数；不要手工改 `VERSION` 来冒充发布版本。
 
-**候选与提升**：staging 候选 tag 为 `weknora-plus-v0.9.1-r36-rc.1`，镜像嵌入最终身份 r36；验证通过后把同一 digest 重标记为 `weknora-plus-v0.9.1-r36`，不重建。候选失败改代码用 rc.2；整个 r36 未上生产则 r36 不复用，下一次从 r37 开始。已发布的 tag 和镜像 tag 永不重指。
+**候选与提升**：staging 候选 tag 为 `weknora-plus-v0.9.1-r37-rc.1`，镜像嵌入最终身份 r37；验证通过后把同一 digest 重标记为 `weknora-plus-v0.9.1-r37`，不重建。候选失败改代码用 rc.2；整个 r37 未上生产则 r37 不复用，下一次从 r38 开始。已发布的 tag 和镜像 tag 永不重指。
 
 不再保留 `backup/*` 分支：打 tag 即可，分支是多余额外的引用，容易和 tag 重复。
 
@@ -95,7 +95,7 @@ git config merge.conflictstyle zdiff3  # 冲突块带公共祖先，便于分辨
 
 ## 四、发布流程
 
-镜像 `weknora-app:weknora-plus-v<上游版本>-r<N>`。compose 里统一写 `${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r36}`，发新版只需在部署根目录的 `.env` 设 `NORA_IMAGE_TAG`，不改 compose。`RELEASES.md` 是追加式发布台账，记录 tag、commit、镜像 digest、上游基线和数据库版本；`scripts/validate-release.sh` 在打 tag 前校验 tag 规则、rN 单调、RELEASE_TAG/VERSION 一致和迁移差异。
+镜像 `weknora-app:weknora-plus-v<上游版本>-r<N>`。compose 里统一写 `${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r37}`，发新版只需在部署根目录的 `.env` 设 `NORA_IMAGE_TAG`，不改 compose。`RELEASES.md` 是追加式发布台账，记录 tag、commit、镜像 digest、上游基线和数据库版本；`scripts/validate-release.sh` 在打 tag 前校验 tag 规则、rN 单调、RELEASE_TAG/VERSION 一致和迁移差异。
 
 **部署重建必须显式 tag 并核对 commit。** `scripts/build_images.sh` 与 `make docker-build-*` 的镜像 tag 都可用 `IMAGE_TAG`/`DOCKER_TAG` 覆盖（默认 `latest`）。部署 overlay 钉具体 tag 且 `pull_policy: never`，重建后若只更新了 `latest`，overlay 会静默继续运行旧镜像。流程：设 `IMAGE_TAG=weknora-plus-v<上游版本>-r<N>-<短commit>` 构建 → 改 overlay/.env 指向该 tag → `up -d app frontend` → 用 `/system/info` 核对 `commit_id` 等于构建时的完整 SHA 才算生效。未打新 rN 的 commit 级镜像只用于 staging；生产发布仍走完整 tag 流程（`RELEASE_TAG` 身份与台账一致）。
 
@@ -183,5 +183,6 @@ git worktree remove --force /tmp/nora-baseline
 - 2026-12-04：发布 r34（`weknora-plus-v0.9.1-r34`），对外更名 WeKnora-Plus。新增 `RELEASE_TAG`/`UPSTREAM_COMMIT`/`NOTICE` 与 `RELEASES.md`/`UPGRADE.md`，版本注入改为完整 tag + 40 位 commit，三个镜像补 OCI labels 与许可证 bundle；CI tag 触发、Helm fork values overlay、桌面更新器 fork releases 与 rN 比较、云镜像/Formula/MCP/dsh 链接同步。r34 不含数据库迁移，r33→r34 回滚只需旧镜像与 `.env` tag。
 - 2026-12-07：发布 r35（`weknora-plus-v0.9.1-r35`），落地 r34 后八轮评审的全部修复：IM 并发在途状态、生成问题 metadata CAS（409）、创建失败补偿、asynq 探针错误传播、桌面更新器资产/校验和验证、安装器 `--upgrade` 版本检测与 skills 刷新、release-lite 按发布 tag 串行、docker-image 缺凭据时保留 validate 并跳过发布、promote/rollback 门禁加固、release 模式路由计数、SPA 最小 CSP、migrate/rustc/PyYAML 固定版本。r35 无数据库迁移（142 不变），r34→r35 回滚只需旧镜像与 `.env` tag。
 - 2026-12-08：发布 r36（`weknora-plus-v0.9.1-r36`），r35 之后第十轮评审的 29 个修复：X-Forwarded-Proto 信任收口（后端全部消费点 + nginx fc00::/7）、citation web URL 仅 http(s)（渲染期与三处点击路径复检）、附件失败文本转义、Windows 桌面数据迁至 LOCALAPPDATA、迁移原子化（.partial）、mac 更新器 staging/状态感知 swap（中断可续跑，P0 父目录误删修复）、更新器路径 shell 引用、单实例锁、EMBED_BASE_URL 运行时注入、Lite 静态安全头、发布流水线加固（GOMODCACHE、NSIS 许可页、darwin universal 单 job、补传只补缺失）。无数据库迁移（142 不变），r35→r36 回滚只需旧镜像与 `.env` tag。
+- 2026-12-10：发布 r37（`weknora-plus-v0.9.1-r37`），落地 backlog #14 自助密码重置：SMTP 邮件设置与加密存储、密封队列载荷（收件人与模板绑进 AES-GCM 信封）、忘记/重置密码页（六语种，token 剥离地址栏、no-referrer、72 字节 bcrypt 上限前置校验）、`/auth/config` 暴露 mail_enabled、防枚举恒 200。安全侧引入用户级会话代际：重置/禁用/登出在同一事务内 bump 代际并撤销全部 token，验证拒绝旧代际；重放判定改为代际条件撤销（CAS 零行即 no-op），登录与轮换路径 fail-closed。迁移 000143（password_reset_tokens）与 000144（session_generation）均为增量，r36 代码可在 144 schema 上运行，r37→r36 回滚仍为 image-only。另含死信写入有界化、队列/邮件管线第 4–7 轮评审修复与 DocReader 内存回归测试的分配器噪声加固（测试-only）。
 
 相关：[[nora-r9-pr5223-released]]、[[weknora-partial-update-field-wipe]]、[[nora-fork-independent-development]]、[[nora-worktree-and-recovery]]

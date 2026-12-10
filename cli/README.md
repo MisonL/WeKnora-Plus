@@ -62,7 +62,7 @@ Upgrade later with the same script:
 curl -fsSL https://github.com/MisonL/WeKnora-Plus/releases/latest/download/install.sh | bash -s -- --upgrade
 ```
 
-Use `WEKNORA_VERSION=weknora-plus-v0.9.1-r36` to pin a release, or set
+Use `WEKNORA_VERSION=weknora-plus-v0.9.1-r37` to pin a release, or set
 `WEKNORA_INSTALL_DIR` / `WEKNORA_SKILLS_DIR` to change the destinations.
 
 Windows PowerShell:
