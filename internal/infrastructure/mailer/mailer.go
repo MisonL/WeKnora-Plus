@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"strconv"
 	"strings"
 	"time"
@@ -112,9 +113,14 @@ type Message struct {
 
 // SendError carries the failure category so handlers can distinguish
 // connect / tls / auth / protocol / timeout without string matching.
+// Permanent marks failures that an identical retry cannot heal (an SMTP
+// 5xx rejection, an upstream 4xx answering the same payload); the queue
+// skips its retry budget for those and archives the payload for manual
+// resend. Everything else keeps the normal retry schedule.
 type SendError struct {
-	Category string
-	Err      error
+	Category  string
+	Permanent bool
+	Err       error
 }
 
 func (e *SendError) Error() string {
@@ -134,6 +140,21 @@ func sendErr(category string, err error) error {
 		category = CategoryTimeout
 	}
 	return &SendError{Category: category, Err: err}
+}
+
+// smtpReply classifies a failure that carries an SMTP reply code. 4xx
+// replies are transient (greylisting, mailbox busy) and stay retryable;
+// 5xx replies reject the sender, the recipient or the message permanently,
+// so the queue must not spend its retry budget on them.
+func smtpReply(category string, err error) error {
+	wrapped := sendErr(category, err)
+	var reply *textproto.Error
+	if errors.As(err, &reply) && reply.Code >= 500 && reply.Code <= 599 {
+		if sendErr, ok := wrapped.(*SendError); ok {
+			sendErr.Permanent = true
+		}
+	}
+	return wrapped
 }
 
 func isTimeout(err error) bool {
@@ -235,21 +256,21 @@ func (s *Sender) Send(ctx context.Context, cfg Config, msg Message) error {
 	// in headers but net/smtp would emit RCPT TO:<"Ops" <ops@corp>> and
 	// every server answers 501. The To header keeps the original form.
 	if err := client.Mail(rawAddress(cfg.From)); err != nil {
-		return sendErr(CategoryProtocol, err)
+		return smtpReply(CategoryProtocol, err)
 	}
 	if err := client.Rcpt(rawAddress(msg.To)); err != nil {
-		return sendErr(CategoryProtocol, err)
+		return smtpReply(CategoryProtocol, err)
 	}
 	writer, err := client.Data()
 	if err != nil {
-		return sendErr(CategoryProtocol, err)
+		return smtpReply(CategoryProtocol, err)
 	}
 	if _, err := writer.Write(buildMessage(cfg, msg)); err != nil {
 		_ = writer.Close()
 		return sendErr(CategoryProtocol, err)
 	}
 	if err := writer.Close(); err != nil {
-		return sendErr(CategoryProtocol, err)
+		return smtpReply(CategoryProtocol, err)
 	}
 	// Some relays close the session after accepting DATA; a failing QUIT at
 	// this point does not undo the accepted message.

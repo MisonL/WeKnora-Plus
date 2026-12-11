@@ -273,7 +273,22 @@ func (s *Service) HandleSend(ctx context.Context, task *asynq.Task) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
 	}
-	return s.deliver(ctx, msg.To, subject, body, msg.Vars, true)
+	return queueError(s.deliver(ctx, msg.To, subject, body, msg.Vars, true))
+}
+
+// queueError marks errors the queue cannot heal by repeating as permanent
+// (asynq.SkipRetry). The payload lands in the dead-letter table intact and
+// an operator resends it after the repair, instead of the task burning its
+// retry budget on a failure that cannot change.
+func queueError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var sendErr *mailer.SendError
+	if errors.As(err, &sendErr) && sendErr.Permanent {
+		return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
+	}
+	return err
 }
 
 // deliver performs the send and records the outcome. enforceLimit controls
@@ -447,7 +462,7 @@ func scrubSendError(err error, to string, secrets []string, vars map[string]stri
 			inner = sendErr.Err.Error()
 		}
 		if scrubbed := scrub(inner); scrubbed != inner {
-			return &mailer.SendError{Category: sendErr.Category, Err: errors.New(scrubbed)}
+			return &mailer.SendError{Category: sendErr.Category, Permanent: sendErr.Permanent, Err: errors.New(scrubbed)}
 		}
 		return err
 	}

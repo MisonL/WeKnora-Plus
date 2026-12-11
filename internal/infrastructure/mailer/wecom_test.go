@@ -283,15 +283,35 @@ func TestWeComTokenFetchFailureIsClassified(t *testing.T) {
 }
 
 func TestWeComSendClassifiesTransportFailures(t *testing.T) {
-	t.Run("http status", func(t *testing.T) {
+	t.Run("http server error is retryable", func(t *testing.T) {
 		fake := newFakeWeCom(t)
 		fake.status = http.StatusInternalServerError
 		s := &WeComSender{BaseURL: fake.URL}
 		err := s.Send(context.Background(), wecomTestConfig(), Message{
 			To: "ops@example.com", Subject: "s", Body: "b",
 		})
-		if got := categoryOf(err); got != CategoryProtocol {
-			t.Fatalf("category: got %q want %q (%v)", got, CategoryProtocol, err)
+		var sendErr *SendError
+		if !errors.As(err, &sendErr) || sendErr.Category != CategoryProtocol {
+			t.Fatalf("category: got %q (%v)", categoryOf(err), err)
+		}
+		if sendErr.Permanent {
+			t.Fatal("a 5xx upstream error may heal on retry; it must stay retryable")
+		}
+	})
+
+	t.Run("http client error is permanent", func(t *testing.T) {
+		fake := newFakeWeCom(t)
+		fake.status = http.StatusBadRequest
+		s := &WeComSender{BaseURL: fake.URL}
+		err := s.Send(context.Background(), wecomTestConfig(), Message{
+			To: "ops@example.com", Subject: "s", Body: "b",
+		})
+		var sendErr *SendError
+		if !errors.As(err, &sendErr) || sendErr.Category != CategoryProtocol {
+			t.Fatalf("category: got %q (%v)", categoryOf(err), err)
+		}
+		if !sendErr.Permanent {
+			t.Fatal("a 4xx upstream rejection cannot heal without a payload change; it must be permanent")
 		}
 	})
 

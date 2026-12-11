@@ -972,3 +972,61 @@ func TestTransportValueIsNormalized(t *testing.T) {
 		t.Fatalf("transport must be case/space-insensitive: smtp=%d wecom=%d", len(smtp.sent), len(wecom.sent))
 	}
 }
+
+// A failure the queue cannot heal by repeating must skip asynq's retry
+// budget and archive immediately (the payload stays resendable by hand);
+// a transient failure keeps the normal retry schedule.
+func TestHandleSendSkipsRetryForPermanentErrors(t *testing.T) {
+	settings := configuredSettings()
+	svc, sender, _ := newTestService(settings)
+	payload, err := json.Marshal(interfaces.MailMessage{To: "u@example.com", Template: mailer.TemplateTest})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sender.err = &mailer.SendError{
+		Category:  mailer.CategoryProtocol,
+		Permanent: true,
+		Err:       errors.New("550 mailbox unavailable"),
+	}
+	err = svc.HandleSend(context.Background(), asynq.NewTask(types.TypeMailSend, payload))
+	if err == nil || !errors.Is(err, asynq.SkipRetry) {
+		t.Fatalf("a permanent delivery error must skip retry, got %v", err)
+	}
+
+	sender.err = &mailer.SendError{
+		Category: mailer.CategoryConnect,
+		Err:      errors.New("connection refused"),
+	}
+	err = svc.HandleSend(context.Background(), asynq.NewTask(types.TypeMailSend, payload))
+	if err == nil || errors.Is(err, asynq.SkipRetry) {
+		t.Fatalf("a transient delivery error must stay retryable, got %v", err)
+	}
+}
+
+// scrubSendError rebuilds the classified error; the permanent flag is part
+// of that contract and must survive the scrub (the credential may appear in
+// the same hostile reply).
+func TestScrubSendErrorPreservesPermanent(t *testing.T) {
+	settings := configuredSettings()
+	settings.strs["mail.smtp.password"] = "hunter2-secret"
+	svc, sender, _ := newTestService(settings)
+	sender.err = &mailer.SendError{
+		Category:  mailer.CategoryAuth,
+		Permanent: true,
+		Err:       errors.New("535 rejected password hunter2-secret for u@example.com"),
+	}
+	err := svc.SendNow(context.Background(), interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplateTest,
+	})
+	var sendErr *mailer.SendError
+	if !errors.As(err, &sendErr) {
+		t.Fatalf("expected a SendError, got %v", err)
+	}
+	if !sendErr.Permanent {
+		t.Fatal("scrubbing must preserve the permanent flag")
+	}
+	if strings.Contains(err.Error(), "hunter2-secret") {
+		t.Fatal("error must never contain the SMTP password")
+	}
+}

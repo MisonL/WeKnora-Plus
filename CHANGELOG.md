@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- **Permanent delivery failures skip the queue retry budget** — an SMTP 5xx reply (sender, recipient or message rejected) and an upstream WeCom 4xx answering the same payload are now marked permanent and archived on the first attempt instead of consuming all five retries; SMTP 4xx replies (greylisting), timeouts, connection failures, rate limits and configuration/auth failures keep the normal retry schedule, and scrubbing preserves the flag so a hostile relay reply cannot demote a permanent failure back into a retried one. The send-test action surfaces the same classification it always did.
 - **The forgot-password page warns before the first submit** — the page already fetched `/auth/config` on load but only rendered the mail-not-configured warning after a submit, so a user on a deployment without a mail channel filled the form before learning a reset email could never arrive. The warning alert now appears as soon as the config reports `mail_enabled=false`; the optimistic default is kept, so an unreadable config still cannot turn a working deployment into a warning banner.
 
 ## [WeKnora-Plus r37] - 2026-12-10

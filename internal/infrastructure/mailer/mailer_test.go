@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net"
 	"net/smtp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +34,9 @@ type fakeOptions struct {
 	offerTLS     bool // advertise STARTTLS in EHLO
 	tlsConfig    *tls.Config
 	silentDialer bool // accept but never send the greeting
+	// rcptCode, when non-zero, refuses every RCPT TO with that SMTP reply
+	// code (4xx transient, 5xx permanent).
+	rcptCode int
 }
 
 func newFakeSMTP(t *testing.T, opts fakeOptions) *fakeSMTP {
@@ -122,6 +126,10 @@ func serveFake(conn net.Conn, opts fakeOptions, out chan<- string, envelope chan
 			select {
 			case envelope <- cmd:
 			default:
+			}
+			if opts.rcptCode != 0 {
+				write(strconv.Itoa(opts.rcptCode) + " rejected by policy")
+				continue
 			}
 			if !authedOnce && opts.failAuth {
 				write("530 5.7.0 authentication required")
@@ -558,5 +566,40 @@ func TestRenderRejectsSubjectHeaderInjection(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("a subject with line breaks must fail the render")
+	}
+}
+
+// SMTP replies carry the retry contract in the status code: a 4xx reply is
+// transient (greylisting, mailbox busy) and worth a queue retry, a 5xx
+// reply rejects the message permanently and must go straight to the dead
+// letter instead of burning the retry budget.
+func TestSendClassifiesSMTPRejections(t *testing.T) {
+	cases := []struct {
+		code      int
+		permanent bool
+	}{
+		{550, true},
+		{554, true},
+		{450, false},
+		{451, false},
+	}
+	for _, tc := range cases {
+		t.Run(strconv.Itoa(tc.code), func(t *testing.T) {
+			fake := newFakeSMTP(t, fakeOptions{mode: "plain", rcptCode: tc.code})
+			cfg := baseConfig(fake.port(), SecurityPlain)
+			err := (&Sender{}).Send(context.Background(), cfg, Message{
+				To: "u@example.com", Subject: "s", Body: "b",
+			})
+			var sendErr *SendError
+			if !errors.As(err, &sendErr) {
+				t.Fatalf("expected a SendError, got %v", err)
+			}
+			if sendErr.Category != CategoryProtocol {
+				t.Fatalf("category: %q", sendErr.Category)
+			}
+			if sendErr.Permanent != tc.permanent {
+				t.Fatalf("permanent: got %v want %v", sendErr.Permanent, tc.permanent)
+			}
+		})
 	}
 }

@@ -306,9 +306,15 @@ func (s *WeComSender) do(
 		// Drain a bounded amount so the connection can be reused; the body
 		// itself is not surfaced (it may echo credentials).
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
+		// A 4xx is the upstream rejecting this request; an identical retry
+		// changes nothing unless the payload or config changes. 408/429 are
+		// the transient exceptions. 5xx may heal and stays retryable.
+		permanent := res.StatusCode >= 400 && res.StatusCode < 500 &&
+			res.StatusCode != http.StatusRequestTimeout && res.StatusCode != http.StatusTooManyRequests
 		return wecomResponse{}, &SendError{
-			Category: CategoryProtocol,
-			Err:      fmt.Errorf("WeCom API returned HTTP %d", res.StatusCode),
+			Category:  CategoryProtocol,
+			Permanent: permanent,
+			Err:       fmt.Errorf("WeCom API returned HTTP %d", res.StatusCode),
 		}
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, wecomMaxResponseBytes+1))
