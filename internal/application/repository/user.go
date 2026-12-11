@@ -160,6 +160,7 @@ var protectedUserColumns = []string{
 	"is_system_admin",
 	"tenant_id",
 	"password_hash",
+	"sessions_generation",
 	"oidc_issuer",
 	"oidc_subject",
 	"created_at",
@@ -214,6 +215,30 @@ func (r *userRepository) UpdateUserPasswordHash(
 			"password_hash": passwordHash,
 			"updated_at":    time.Now(),
 		}).Error
+}
+
+// ResetPasswordHashAndRevoke replaces the password hash, revokes every
+// outstanding token and bumps the session generation in ONE transaction.
+// Splitting these writes leaves a window where the password is already new
+// (or already revoked sessions) while the other half lags; a single
+// transaction means either both take effect or neither does. The generation
+// bump also invalidates rotations that minted a pair after the revoke
+// statement's snapshot.
+func (r *userRepository) ResetPasswordHashAndRevoke(
+	ctx context.Context, userID, passwordHash string, at time.Time,
+) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&types.User{}).Where("id = ?", userID).
+			Updates(map[string]interface{}{
+				"password_hash":       passwordHash,
+				"updated_at":          at,
+				"sessions_generation": gorm.Expr("sessions_generation + 1"),
+			}).Error; err != nil {
+			return err
+		}
+		return tx.Model(&types.AuthToken{}).Where("user_id = ?", userID).
+			Update("is_revoked", true).Error
+	})
 }
 
 // UpdateUserSystemAdmin writes only is_system_admin. The last-admin and
@@ -419,6 +444,16 @@ func (r *userRepository) SetUserActive(ctx context.Context, userID, actorID stri
 			return err
 		}
 		if !active {
+			// Disable bumps the generation in the same transaction: a
+			// rotation that passed its CAS before this revoke can insert
+			// its pair after the UPDATE's snapshot, and without the bump
+			// that pair would become valid again the moment the account is
+			// re-enabled.
+			if err := tx.Model(&types.User{}).Where("id = ?", userID).
+				UpdateColumn("sessions_generation", gorm.Expr("sessions_generation + 1")).Error; err != nil {
+				return err
+			}
+			user.SessionsGeneration++
 			return tx.Model(&types.AuthToken{}).Where("user_id = ?", userID).
 				Update("is_revoked", true).Error
 		}
@@ -602,9 +637,57 @@ func (r *authTokenRepository) RevokeTokenIfActive(ctx context.Context, tokenValu
 	return res.RowsAffected > 0, nil
 }
 
-// RevokeTokensByUserID revokes all tokens for a user
+// RevokeTokensByUserID revokes all tokens for a user and bumps the user's
+// session generation in the same transaction.
+//
+// The generation bump is the ordering-independent half of the guarantee: a
+// refresh rotation that passed its CAS before this statement can insert its
+// replacement pair after this UPDATE's snapshot, so row revocation alone
+// cannot cover it. The minted rows carry the pre-bump generation, and both
+// ValidateToken and RefreshToken reject tokens older than the current
+// generation — including those racing pairs.
 func (r *authTokenRepository) RevokeTokensByUserID(ctx context.Context, userID string) error {
-	return r.db.WithContext(ctx).Model(&types.AuthToken{}).Where("user_id = ?", userID).Update("is_revoked", true).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&types.User{}).Where("id = ?", userID).
+			UpdateColumn("sessions_generation", gorm.Expr("sessions_generation + 1")).Error; err != nil {
+			return err
+		}
+		return tx.Model(&types.AuthToken{}).Where("user_id = ?", userID).
+			Update("is_revoked", true).Error
+	})
+}
+
+// RevokeTokensByUserIDIfGeneration is the replay-teardown form of
+// RevokeTokensByUserID: the expected generation is checked and bumped inside
+// the same transaction that revokes the rows. Reporting false without writing
+// keeps a replay handler from tearing down sessions that a concurrent bulk
+// revoke (reset, disable, logout) and the logins after it established: those
+// rows carry the newer generation and are not part of the leaked family.
+func (r *authTokenRepository) RevokeTokensByUserIDIfGeneration(
+	ctx context.Context, userID string, expectedGeneration int64,
+) (bool, error) {
+	advanced := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&types.User{}).
+			Where("id = ? AND sessions_generation = ?", userID, expectedGeneration).
+			UpdateColumn("sessions_generation", gorm.Expr("sessions_generation + 1"))
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return nil
+		}
+		advanced = true
+		return tx.Model(&types.AuthToken{}).Where("user_id = ?", userID).
+			Update("is_revoked", true).Error
+	})
+	// The boolean is only meaningful for a committed transaction: a
+	// rollback undoes the bump, so reporting true alongside a non-nil
+	// error would describe a write that never happened.
+	if err != nil {
+		return false, err
+	}
+	return advanced, nil
 }
 
 // MarkRefreshTokenReuse flags a replayed refresh token. The flag is written

@@ -89,4 +89,11 @@ rm "${fixture}/licenses/ebooklib-AGPL-3.0.txt"
 if bash "${fixture}/scripts/check-license-bundle.sh" > "${fixture}/ebooklib.log" 2>&1; then
     echo 'Bundle validation accepted a missing EbookLib license text' >&2; exit 1
 fi
+
+# Windows checkouts without the eol=lf attributes present CRLF manifests and
+# go.mod; the 64-hex checksum anchor and the go.mod version cross-check must
+# trim the trailing CR instead of rejecting a valid manifest.
+cp "${repo_root}/licenses/ebooklib-AGPL-3.0.txt" "${fixture}/licenses/"
+sed -i.bak 's/$/\r/' "${fixture}/licenses/sources/modules.tsv" "${fixture}/go.mod"
+bash "${fixture}/scripts/check-license-bundle.sh"
 echo 'License bundle packaging tests passed'

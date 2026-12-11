@@ -34,10 +34,17 @@ var (
 
 // 无需认证的API列表
 var noAuthAPI = map[string][]string{
-	"/health":                 {"GET"},
+	"/health": {"GET"},
+	// Registered before this middleware in NewRouter; listed anyway so the
+	// anonymous contract survives a future reordering of the route table.
+	"/health/components":      {"GET"},
 	"/api/v1/auth/register":   {"POST"},
 	"/api/v1/auth/login":      {"POST"},
 	"/api/v1/auth/auto-setup": {"POST"},
+	// Self-service password reset: anonymous by design (the caller is a
+	// user who cannot log in); rate-limited at the route layer.
+	"/api/v1/auth/forgot-password": {"POST"},
+	"/api/v1/auth/reset-password":  {"POST"},
 	// Share-link surfaces accept a plaintext invite token from anonymous
 	// callers (an invitee who hasn't registered yet). They are registered
 	// as public routes in RegisterAuthRoutes and rate-limited by IP, so the

@@ -1799,6 +1799,41 @@
                 }
             }
         },
+        "/auth/forgot-password": {
+            "post": {
+                "description": "若该邮箱属于已注册账号，发送一封包含一次性重置链接的邮件（30 分钟内有效）。\n无论邮箱是否存在、邮件通道是否可用，响应完全一致，调用方无法据此判断账号是否存在。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "认证"
+                ],
+                "summary": "请求密码重置邮件",
+                "parameters": [
+                    {
+                        "description": "注册邮箱",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.forgotPasswordRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "已受理（不透露账号是否存在）",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                }
+            }
+        },
         "/auth/invitations/lookup": {
             "post": {
                 "description": "根据邀请链接中的 token 返回邀请上下文（空间名 / 角色 / 过期时间），\n供注册页展示。无认证；token 无效或被撤销返回 410。\n使用 POST + body 而非 GET + path，避免 token 落入访问日志 / 浏览器历史 / tracing。",
@@ -2285,6 +2320,47 @@
                     },
                     "410": {
                         "description": "链接无效或已撤销",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/auth/reset-password": {
+            "post": {
+                "description": "校验一次性 token 后设置新密码，并吊销该账号的全部现有会话。\ntoken 仅可使用一次，自邮件发出起 30 分钟内有效；密码需满足当前密码策略。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "认证"
+                ],
+                "summary": "使用重置链接设置新密码",
+                "parameters": [
+                    {
+                        "description": "重置 token 与新密码",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.resetPasswordRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "重置成功",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "400": {
+                        "description": "token 无效/过期或密码策略不满足",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
                         }
@@ -21498,6 +21574,72 @@
                 "x-agent-hint": "Lists platform system administrators across workspaces. Paginate with offset/limit until total is covered. These privileges differ from workspace roles."
             }
         },
+        "/system/admin/mail/status": {
+            "get": {
+                "description": "返回本副本最近一次发送成功/失败时间、失败分类与计数。内存态：重启归零，多副本各自统计。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统管理"
+                ],
+                "summary": "邮件发送状态",
+                "responses": {
+                    "200": {
+                        "description": "发送状态（enabled/configured/last_success_at/last_failure_at/last_error/sent_total/failed_total）",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
+        "/system/admin/mail/test": {
+            "post": {
+                "description": "使用当前邮件通道（SMTP 或企业微信应用邮箱）立即发送一封测试邮件。发送不受出站邮件开关限制，便于配置阶段自检。\n失败时返回分类错误（config/connect/tls/auth/protocol/timeout/rate_limited），SMTP 口令与企微 secret 不会出现在任何响应中。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统管理"
+                ],
+                "summary": "发送测试邮件",
+                "parameters": [
+                    {
+                        "description": "收件人",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.sendTestMailRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "code=0 已发送；code=1 发送失败（含 category 与 error）",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
         "/system/admin/model-catalog": {
             "get": {
                 "description": "System administrator JWT only; API keys are not accepted. Returns built-in, deployment and effective\ncatalogs, the current overlay, version/baseline tokens, and the latest 20 published revisions.",
@@ -22658,6 +22800,54 @@
                         }
                     }
                 }
+            }
+        },
+        "/system/components": {
+            "get": {
+                "description": "聚合后端构建身份、数据库迁移版本与方言、docreader 构建身份（可达时）以及部署形态，供部署验收脚本比对期望 tag",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统"
+                ],
+                "summary": "获取组件版本清单",
+                "responses": {
+                    "200": {
+                        "description": "组件版本清单",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.DataResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/internal_handler.SystemComponentsResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "x-agent": {
+                    "id": "system.get_components",
+                    "risk": "read"
+                },
+                "x-agent-hint": "Returns app (release_tag, version, commit_id), database (dialect, migration_version, dirty, migration_failed), docreader (reachable, docreader_version, docreader_commit_id) and runtime (shape, uptime_seconds; the uptime key is omitted when the process does not know its start time). reachable is false when the docreader did not answer; a running docreader without an embedded identity reports true with an empty version. Fields are flattened into one row; the docreader identity keys carry the docreader_ prefix to keep them distinct from the app. Compare release_tag with the expected release, not version strings alone. Frontend build identity is served separately at /version.json."
             }
         },
         "/system/docreader/reconnect": {
@@ -43365,6 +43555,129 @@
                 }
             }
         },
+        "internal_handler.SystemComponentsAppInfo": {
+            "type": "object",
+            "properties": {
+                "build_time": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "commit_id": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "edition": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "go_version": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "release_tag": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "upstream_version": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "version": {
+                    "type": "string",
+                    "x-agent": true
+                }
+            }
+        },
+        "internal_handler.SystemComponentsDatabaseInfo": {
+            "type": "object",
+            "properties": {
+                "dialect": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "dirty": {
+                    "type": "boolean",
+                    "x-agent": true
+                },
+                "migration_failed": {
+                    "type": "boolean",
+                    "x-agent": true
+                },
+                "migration_version": {
+                    "description": "MigrationVersion is null when the version was never captured: the\nprocess runs with AUTO_MIGRATE=false (migrations handled outside the\napp), or the database could not be opened at startup.",
+                    "type": "integer",
+                    "x-agent": true
+                }
+            }
+        },
+        "internal_handler.SystemComponentsDocReaderInfo": {
+            "type": "object",
+            "properties": {
+                "commit_id": {
+                    "type": "string",
+                    "x-agent": "docreader_commit_id"
+                },
+                "reachable": {
+                    "type": "boolean",
+                    "x-agent": true
+                },
+                "version": {
+                    "type": "string",
+                    "x-agent": "docreader_version"
+                }
+            }
+        },
+        "internal_handler.SystemComponentsResponse": {
+            "type": "object",
+            "properties": {
+                "app": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/internal_handler.SystemComponentsAppInfo"
+                        }
+                    ],
+                    "x-agent": true
+                },
+                "database": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/internal_handler.SystemComponentsDatabaseInfo"
+                        }
+                    ],
+                    "x-agent": true
+                },
+                "docreader": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/internal_handler.SystemComponentsDocReaderInfo"
+                        }
+                    ],
+                    "x-agent": true
+                },
+                "runtime": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/internal_handler.SystemComponentsRuntimeInfo"
+                        }
+                    ],
+                    "x-agent": true
+                }
+            }
+        },
+        "internal_handler.SystemComponentsRuntimeInfo": {
+            "type": "object",
+            "properties": {
+                "shape": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "uptime_seconds": {
+                    "description": "UptimeSeconds is omitted when the process entrypoint never marked its\nstart (the desktop app): zero would read as \"just started\".",
+                    "type": "integer",
+                    "x-agent": true
+                }
+            }
+        },
         "internal_handler.TagPageResult": {
             "type": "object",
             "properties": {
@@ -44284,6 +44597,17 @@
                 }
             }
         },
+        "internal_handler.forgotPasswordRequest": {
+            "type": "object",
+            "required": [
+                "email"
+            ],
+            "properties": {
+                "email": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_handler.imageListRequestBody": {
             "type": "object",
             "properties": {
@@ -44433,6 +44757,21 @@
                 }
             }
         },
+        "internal_handler.resetPasswordRequest": {
+            "type": "object",
+            "required": [
+                "new_password",
+                "token"
+            ],
+            "properties": {
+                "new_password": {
+                    "type": "string"
+                },
+                "token": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_handler.resolveAncestorsRequest": {
             "type": "object",
             "properties": {
@@ -44483,6 +44822,17 @@
                     "type": "string"
                 },
                 "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.sendTestMailRequest": {
+            "type": "object",
+            "required": [
+                "to"
+            ],
+            "properties": {
+                "to": {
                     "type": "string"
                 }
             }

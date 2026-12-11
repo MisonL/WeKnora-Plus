@@ -38,6 +38,10 @@ echo ""
 if [ "${SKIP_FRONTEND:-}" != "1" ]; then
     if [ -f frontend/package.json ]; then
         echo ">> Building frontend..."
+        # shellcheck source=/dev/null
+        eval "$("${ROOT_DIR}/scripts/get_version.sh" env)"
+        export VITE_FRONTEND_VERSION="${VITE_FRONTEND_VERSION:-${RELEASE_VERSION:-unknown}}"
+        export VITE_RELEASE_TAG="${VITE_RELEASE_TAG:-${RELEASE_TAG:-}}"
         (cd frontend && npm ci --prefer-offline && npm run build)
         rm -rf web
         cp -r frontend/dist web

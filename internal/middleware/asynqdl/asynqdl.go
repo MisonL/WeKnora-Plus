@@ -16,6 +16,8 @@ package asynqdl
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -38,22 +40,25 @@ import (
 //
 //   - Tasks that fail (handler returns non-nil) trigger an inspection of
 //     asynq's retry counters. We only record on the FINAL retry —
-//     i.e. when GetRetryCount(ctx) >= GetMaxRetry(ctx). Earlier failures
-//     are still reported up to asynq for backoff/retry but do not
-//     create dead-letter rows; otherwise we'd write one row per
-//     transient hiccup.
+//     i.e. when GetRetryCount(ctx) >= GetMaxRetry(ctx) — or as soon as
+//     the error wraps asynq.SkipRetry, which makes asynq archive the
+//     task on the spot. Earlier retryable failures are still reported
+//     up to asynq for backoff/retry but do not create dead-letter rows;
+//     otherwise we'd write one row per transient hiccup.
 //
 //   - Insert is best-effort: a DB error is logged and swallowed. The
 //     middleware never alters the task error returned to the caller.
 //
 // This middleware should be installed once on the asynq mux, BEFORE
 // other middlewares that may transform errors. See router/task.go.
-// OnDeadLetter is an optional callback invoked AFTER the dead-letter row has
-// been recorded. It exists so callers can flip user-visible state alongside
-// the bookkeeping row — e.g. mark a Knowledge as failed when its document
-// processing task is permanently archived. Without this hook the only signal
-// to the UI is the timestamp on the knowledge row going stale, which is what
-// produced "stuck in processing forever" reports.
+// OnDeadLetter is an optional callback invoked when the task is archived
+// permanently. The row write is dispatched asynchronously, so the callback
+// may run before, during, or after it; callers must not depend on the row
+// being visible yet. It exists so callers can flip user-visible state — e.g.
+// mark a Knowledge as failed when its document processing task is
+// permanently archived. Without this hook the only signal to the UI is the
+// timestamp on the knowledge row going stale, which is what produced
+// "stuck in processing forever" reports.
 //
 // The callback receives the raw asynq Task and the final error. It runs with
 // context.Background() (NOT the task ctx) so a cancelled task ctx during
@@ -70,7 +75,10 @@ func MiddlewareWithCallback(repo interfaces.TaskDeadLetterRepository, cb OnDeadL
 			if err == nil {
 				return nil
 			}
-			if !isFinalAttempt(ctx) {
+			// A SkipRetry error makes asynq archive the task immediately,
+			// regardless of the remaining retry budget, so the dead letter
+			// has to be recorded now — there is no "final attempt" later.
+			if !isFinalAttempt(ctx) && !errors.Is(err, asynq.SkipRetry) {
 				return err
 			}
 			attempts := 0
@@ -80,12 +88,7 @@ func MiddlewareWithCallback(repo interfaces.TaskDeadLetterRepository, cb OnDeadL
 			if repo != nil {
 				dl := buildDeadLetter(t, err, attempts)
 				if dl != nil {
-					if insertErr := repo.Insert(context.Background(), dl); insertErr != nil {
-						logger.Warnf(ctx,
-							"asynq dead-letter: failed to record %s task: %v (original task error: %v)",
-							t.Type(), insertErr, err,
-						)
-					}
+					insertDeadLetter(ctx, repo, t.Type(), dl, err)
 				}
 			}
 			if cb != nil {
@@ -122,12 +125,112 @@ func Middleware(repo interfaces.TaskDeadLetterRepository) asynq.MiddlewareFunc {
 // in that case we conservatively report "final" so test setups that
 // invoke the middleware directly still exercise the insert path.
 func isFinalAttempt(ctx context.Context) bool {
-	retried, retriedOK := asynq.GetRetryCount(ctx)
-	maxRetry, maxOK := asynq.GetMaxRetry(ctx)
+	retried, retriedOK := getRetryCount(ctx)
+	maxRetry, maxOK := getMaxRetry(ctx)
 	if !retriedOK || !maxOK {
 		return true
 	}
 	return retried >= maxRetry
+}
+
+// getRetryCount/getMaxRetry are seams over asynq's context readers:
+// asynq exposes no public way to plant retry counters into a context,
+// and the SkipRetry short-circuit in the middleware only changes
+// behaviour on a NON-final attempt, so tests need to fake the counters.
+var (
+	getRetryCount = asynq.GetRetryCount
+	getMaxRetry   = asynq.GetMaxRetry
+	// deadLetterInsertTimeout bounds the INSERT so a stalled database
+	// cannot hold the writer goroutine forever. The row is best-effort
+	// and is dropped on timeout.
+	deadLetterInsertTimeout = 3 * time.Second
+	// deadLetterWriteSlots bounds concurrent detached dead-letter writes:
+	// a burst of permanent failures against a stalled database must not
+	// pile up goroutines and connections on the shared main pool. When
+	// every slot is busy the row is dropped — the write is best-effort by
+	// contract.
+	deadLetterWriteSlots = make(chan struct{}, 4)
+	// deadLetterDropped counts rows dropped because every write slot was
+	// busy. The counter exists so the drop notice below can stay off the
+	// handler's return path.
+	deadLetterDropped atomic.Int64
+	// deadLetterAlerting keeps at most one drop-notice goroutine in
+	// flight: a log sink that blocks must not accumulate one waiter per
+	// sampled drop.
+	deadLetterAlerting atomic.Bool
+	// deadLetterWarn is a seam so tests can prove the notice never runs
+	// on the task return path. Atomic: alert goroutines from one test may
+	// still be running when the next test swaps it.
+	deadLetterWarn atomic.Pointer[func(ctx context.Context, format string, args ...interface{})]
+)
+
+// warnDeadLetter emits a drop notice through the seam (falling back to the
+// package logger).
+func warnDeadLetter(ctx context.Context, format string, args ...interface{}) {
+	if f := deadLetterWarn.Load(); f != nil {
+		(*f)(ctx, format, args...)
+		return
+	}
+	logger.Warnf(ctx, format, args...)
+}
+
+// insertDeadLetter records the row in a detached, bounded goroutine. The
+// write must never sit between the handler's return and asynq's archive/
+// retry decision: the task deadline and the broker lease expire on
+// independent timers, and a synchronous INSERT outliving either of them
+// turns a permanent SkipRetry error into an ordinary retry. The write is
+// detached from the task ctx (WithoutCancel) so it still lands when the
+// deadline that triggered the failure expires mid-write.
+func insertDeadLetter(
+	ctx context.Context,
+	repo interfaces.TaskDeadLetterRepository,
+	taskType string,
+	dl *types.TaskDeadLetter,
+	taskErr error,
+) {
+	// Captured once: the release defer must return the slot to the very
+	// channel the acquire took it from, even if tests (or a future
+	// reconfiguration) swap the package-level variable mid-flight.
+	slots := deadLetterWriteSlots
+	select {
+	case slots <- struct{}{}:
+	default:
+		// Logging is I/O and can block for as long as a stalled disk;
+		// doing it here would reintroduce exactly the return-path stall
+		// the detached writer exists to avoid. Count instead, and emit at
+		// most one notice per hundred drops from a detached goroutine.
+		if n := deadLetterDropped.Add(1); n == 1 || n%100 == 0 {
+			if deadLetterAlerting.CompareAndSwap(false, true) {
+				go func() {
+					defer deadLetterAlerting.Store(false)
+					defer func() { _ = recover() }()
+					warnDeadLetter(ctx,
+						"asynq dead-letter: write slots exhausted; %d record(s) dropped "+
+							"so far (last task %s, original error: %v)",
+						n, taskType, taskErr)
+				}()
+			}
+		}
+		return
+	}
+	insertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deadLetterInsertTimeout)
+	go func() {
+		defer cancel()
+		defer func() { <-slots }()
+		// The goroutine left asynq's own recover behind; an unrecovered
+		// panic in the repository or driver would kill the process.
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Warnf(insertCtx,
+					"asynq dead-letter: writer panicked for %s task: %v", taskType, r)
+			}
+		}()
+		if insertErr := repo.Insert(insertCtx, dl); insertErr != nil {
+			logger.Warnf(insertCtx,
+				"asynq dead-letter: failed to record %s task: %v (original task error: %v)",
+				taskType, insertErr, taskErr)
+		}
+	}()
 }
 
 // buildDeadLetter constructs a TaskDeadLetter from the task and the
@@ -151,8 +254,22 @@ func buildDeadLetter(t *asynq.Task, taskErr error, attempts int) *types.TaskDead
 	relatedID := probe.KnowledgeID
 
 	// asynq stores the payload as raw bytes; preserve it verbatim so a
-	// future requeue can reuse it directly.
+	// future requeue can reuse it directly — except for mail tasks, whose
+	// Vars carry bearer secrets (reset links, verification codes) that
+	// must not outlive their TTL inside a dead-letter row. Keep the
+	// template name for diagnosis and withhold everything else.
 	rawPayload := t.Payload()
+	if t.Type() == types.TypeMailSend {
+		var mailProbe struct {
+			Template string `json:"template"`
+		}
+		_ = json.Unmarshal(t.Payload(), &mailProbe)
+		rawPayload, _ = json.Marshal(map[string]any{
+			"redacted": true,
+			"template": mailProbe.Template,
+			"reason":   "mail payload withheld: carries bearer tokens",
+		})
+	}
 	if len(rawPayload) == 0 {
 		rawPayload = []byte("{}")
 	}

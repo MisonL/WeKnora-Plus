@@ -117,6 +117,19 @@ export default {
       saveAnnouncement: '{label} 已保存',
       badgeRequiresRestart: '需重启',
       badgeSecret: '敏感',
+      secretPlaceholder: '已设置，留空保持不变',
+      mailTest: {
+        title: '发送测试邮件',
+        description: '使用当前发信通道（SMTP 或企业微信应用邮箱）发送一封测试邮件。出站邮件开关关闭时也可用，便于先验证配置。',
+        placeholder: '收件人邮箱',
+        send: '发送测试',
+        success: '测试邮件已发送',
+        failure: '发送失败（分类：{category}）',
+        enabledOn: '出站邮件：已开启',
+        enabledOff: '出站邮件：已关闭',
+        lastSuccess: '最近成功 {value}',
+        lastFailure: '最近失败 {value}（{category}）'
+      },
       badgeHighRisk: '高风险',
       badgeOverride: '已覆盖',
       badgeOverrideTooltip: '该值已由管理员保存到数据库，覆盖了环境变量与默认值',
@@ -316,6 +329,19 @@ export default {
         bodySandboxDockerEnabled: '打开后，空间管理员可以把沙箱指到本机 Docker。本机 docker.sock 等同宿主机 root，只适合已挂载 daemon 或配了 TLS 远程 tcp:// 的私有化单机。'
       },
       enumLabels: {
+        mail: {
+          transport: {
+            smtp: 'SMTP',
+            wecom: '企业微信应用邮箱'
+          },
+          smtp: {
+            security: {
+              starttls: 'STARTTLS（推荐）',
+              ssl: '隐式 TLS（SSL）',
+              plain: '明文（仅可信中继）'
+            }
+          }
+        },
         auth: {
           default_tenant_mode: {
             create_personal: '自动创建个人空间',
@@ -329,6 +355,26 @@ export default {
         }
       },
       keyDescriptions: {
+        mail: {
+          transport: '出站邮件通道。smtp = 使用 SMTP 配置发送；wecom = 通过企业微信应用邮箱接口发送（需配置 mail.wecom.*，发件人为应用邮箱账号，无需 SMTP）。修改后立即生效。',
+          wecom: {
+            corp_id: '企业微信企业 ID（我的企业 → 企业信息中的 CorpID）。mail.transport=wecom 时必填。',
+            agent_secret: '企微自建应用 secret（该应用须已在管理端「协作 → 邮件」加入可调用接口的应用）。保存时使用 SYSTEM_AES_KEY 加密存储；接口、审计与日志均不回显。',
+            timeout_seconds: '企微邮件接口单次发送（含 token 刷新）的总超时（秒），范围 1-120。超时会计入失败分类 timeout。'
+          },
+          enabled: '是否启用邀请、验证码、密码重置等异步邮件。关闭时业务侧跳过发送并记录原因；管理员测试发送不受此开关限制。修改后立即生效。',
+          rate_limit_per_domain_hour: '同一收件域每小时最大发送量，防止部署被当作垃圾邮件中继。内存计数，多副本各自统计。',
+          smtp: {
+            host: 'SMTP 服务器主机名或 IP。留空表示未配置。',
+            port: 'STARTTLS 常用 587，隐式 TLS(SSL) 常用 465，明文常用 25。',
+            security: 'starttls = 明文连接后升级 TLS（推荐）；ssl = 一连接即 TLS；plain = 不加密，仅限可信内网中继。',
+            username: 'SMTP 认证用户名。留空表示不认证（仅适用于允许匿名投递的内网中继）。',
+            password: 'SMTP 认证口令。保存时使用 SYSTEM_AES_KEY 加密存储；接口、审计与日志均不回显。',
+            from: '发件人邮箱地址，同时用作 SMTP 信封 MAIL FROM。多数服务商要求与认证账号同域。',
+            from_name: '发件人显示名称，可留空。',
+            timeout_seconds: '单次 SMTP 连接与发送的总超时（秒），范围 1-120。'
+          }
+        },
         model: {
           max_concurrency: '后台任务（文档入库/富化）对单个模型的默认并发上限，按模型 ID 全副本共享。每次调用实时读取，修改后立即生效、无需重启。0 或负数表示关闭默认限制（各模型仍会尊重自身在模型管理里配置的上限）。仅影响后台任务，不影响交互式对话。'
         },
@@ -361,6 +407,26 @@ export default {
         }
       },
       keyLabels: {
+        mail: {
+          transport: '发信通道',
+          wecom: {
+            corp_id: '企业微信 CorpID',
+            agent_secret: '企业微信应用 Secret',
+            timeout_seconds: '企微接口超时（秒）'
+          },
+          enabled: '启用出站邮件',
+          rate_limit_per_domain_hour: '单收件域每小时限额',
+          smtp: {
+            host: 'SMTP 服务器',
+            port: 'SMTP 端口',
+            security: '连接安全模式',
+            username: 'SMTP 用户名',
+            password: 'SMTP 口令',
+            from: '发件人地址',
+            from_name: '发件人名称',
+            timeout_seconds: '发送超时（秒）'
+          }
+        },
         model: {
           max_concurrency: '模型默认并发上限'
         },
@@ -600,6 +666,10 @@ export default {
         }
       },
       sections: {
+        mail: {
+          title: '出站邮件',
+          description: '配置邀请、验证码与密码重置邮件的发送通道（SMTP 或企业微信应用邮箱）。口令加密存储，保存后不再回显。'
+        },
         other: {
           title: '其他配置',
           description: '当前部署中未归入标准分组的配置项。'

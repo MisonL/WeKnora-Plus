@@ -9,6 +9,14 @@ on:
       tag:
         description: "Release tag (e.g. weknora-plus-v0.9.1-r34)"
         required: true
+      overwrite_release_assets:
+        description: "Replace already-published release assets (default: only add missing)"
+        type: boolean
+        default: false
+      allow_migrations:
+        description: "Allow a migration diff since the previous release (the UPGRADE.md full-state gate is the release owner's responsibility)"
+        type: boolean
+        default: false
 
 concurrency:
   # Key by the effective release tag, not github.ref: a workflow_dispatch run
@@ -43,6 +51,10 @@ jobs:
       - name: Validate release identity
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
+          # A release that carries migrations must be dispatched with this
+          # input; the UPGRADE.md gate for it is the release owner's
+          # responsibility and is recorded in RELEASES.md.
+          ALLOW_MIGRATIONS: ${{ inputs.allow_migrations && '1' || '' }}
         run: bash scripts/validate-release.sh --tag "$TAG"
 
       # Tag pushes do not trigger the branch-only frontend/docreader gates.
@@ -88,14 +100,16 @@ jobs:
         working-directory: frontend
         run: |
           set -euo pipefail
-          RELEASE_VERSION="$(tr -d '\n\r' < ../RELEASE_TAG)"
-          RELEASE_VERSION="${RELEASE_VERSION#weknora-plus-v}"
+          RELEASE_TAG_FULL="$(tr -d '\n\r' < ../RELEASE_TAG)"
+          RELEASE_VERSION="${RELEASE_TAG_FULL#weknora-plus-v}"
           COMMIT_ID="$(git -C .. rev-parse HEAD)"
           VITE_FRONTEND_VERSION="${RELEASE_VERSION}" \
           VITE_FRONTEND_COMMIT="${COMMIT_ID}" \
+          VITE_RELEASE_TAG="${RELEASE_TAG_FULL}" \
             npm ci
           VITE_FRONTEND_VERSION="${RELEASE_VERSION}" \
           VITE_FRONTEND_COMMIT="${COMMIT_ID}" \
+          VITE_RELEASE_TAG="${RELEASE_TAG_FULL}" \
             npm run build
           grep -rq "${RELEASE_VERSION}" dist/assets || { echo "frontend version not injected" >&2; exit 1; }
 
@@ -217,17 +231,15 @@ jobs:
           - os: ubuntu-24.04-arm
             goos: linux
             goarch: arm64
-          # Spread the two darwin legs across distinct macOS image pools:
-          # the macos-latest (macOS 26 arm64) pool is heavily contended and
-          # jobs were repeatedly cancelled in the 15-minute runner
-          # acquisition window. The Intel leg builds natively on the x64
-          # image, the arm64 leg targets the macOS 15 arm64 image.
-          - os: macos-26-intel
+          # macOS hosted runners are capacity-constrained: jobs were repeatedly
+          # cancelled in the 15-minute acquisition window. Build both darwin
+          # Lite arches sequentially in ONE macos-latest job so a run needs two
+          # macOS runners (this job plus the desktop DMG), not three. amd64 is
+          # built with an explicit x86_64 target from the arm64 runner; the
+          # macos-26-intel label has no hosted runners behind it.
+          - os: macos-latest
             goos: darwin
-            goarch: amd64
-          - os: macos-15
-            goos: darwin
-            goarch: arm64
+            goarch: universal
     runs-on: ${{ matrix.os }}
     env:
       CGO_ENABLED: 1
@@ -262,42 +274,69 @@ jobs:
       - name: Build
         run: |
           export EDITION=lite
-          # The matrix pairs each target with a runner of the same native
-          # architecture, but set GOOS/GOARCH explicitly so the binary always
-          # matches the archive name (macos-latest is arm64; a missing override
-          # silently mislabels a darwin/amd64 archive built on it).
-          export GOOS="${{ matrix.goos }}"
-          export GOARCH="${{ matrix.goarch }}"
           eval "$(./scripts/get_version.sh env)"
           LDFLAGS="-w -s $(./scripts/get_version.sh ldflags)"
-          export CGO_CFLAGS="-Wno-deprecated-declarations"
-          if [ "${{ matrix.goos }}" = "darwin" ]; then
-            export CGO_LDFLAGS="-Wl,-no_warn_duplicate_libraries"
+          if [ "${{ matrix.goarch }}" = "universal" ]; then
+            arches="amd64 arm64"
+          else
+            arches="${{ matrix.goarch }}"
           fi
-          go build -tags "sqlite_fts5" -ldflags="${LDFLAGS}" \
-            -o WeKnora-lite ./cmd/server
+          for arch in $arches; do
+            export GOOS="${{ matrix.goos }}"
+            export GOARCH="$arch"
+            export CGO_ENABLED=1
+            export CGO_CFLAGS="-Wno-deprecated-declarations"
+            export CGO_LDFLAGS=""
+            if [ "${GOOS}" = "darwin" ]; then
+              export CGO_LDFLAGS="-Wl,-no_warn_duplicate_libraries"
+              # macos-latest is arm64; the amd64 artifact needs an explicit
+              # x86_64 target. Go's external linker derives it from GOARCH;
+              # keep the cgo compile consistent with the same flag.
+              if [ "$(uname -m)" != "x86_64" ] && [ "${arch}" = "amd64" ]; then
+                export CGO_CFLAGS="${CGO_CFLAGS} -arch x86_64"
+                export CGO_LDFLAGS="${CGO_LDFLAGS} -arch x86_64"
+              fi
+            fi
+            if [ "${arches}" = "${arch}" ]; then
+              out="WeKnora-lite"
+            else
+              out="WeKnora-lite-${arch}"
+            fi
+            go build -tags "sqlite_fts5" -ldflags="${LDFLAGS}" -o "${out}" ./cmd/server
+          done
 
       - name: Package tarball
         run: |
-          ARCHIVE="WeKnora-lite_${{ steps.ver.outputs.version }}_${{ matrix.goos }}_${{ matrix.goarch }}"
-          mkdir -p "${ARCHIVE}/web"
-          cp WeKnora-lite "${ARCHIVE}/"
-          bash ./scripts/copy-licenses.sh "${ARCHIVE}"
-          cp -r web/* "${ARCHIVE}/web/"
-          cp .env.lite.example "${ARCHIVE}/"
-          cp docs/LITE.md "${ARCHIVE}/README.md"
-          if [ -d config ]; then
-            cp -r config "${ARCHIVE}/config"
+          if [ "${{ matrix.goarch }}" = "universal" ]; then
+            arches="amd64 arm64"
+          else
+            arches="${{ matrix.goarch }}"
           fi
-          if [ -d migrations/sqlite ]; then
-            mkdir -p "${ARCHIVE}/migrations/sqlite"
-            cp -r migrations/sqlite/* "${ARCHIVE}/migrations/sqlite/"
-          fi
-          if [ -f deploy/weknora-lite.service ]; then
-            cp deploy/weknora-lite.service "${ARCHIVE}/"
-          fi
-          tar czf "${ARCHIVE}.tar.gz" "${ARCHIVE}"
-          shasum -a 256 "${ARCHIVE}.tar.gz" > "${ARCHIVE}.tar.gz.sha256"
+          for arch in $arches; do
+            ARCHIVE="WeKnora-lite_${{ steps.ver.outputs.version }}_${{ matrix.goos }}_${arch}"
+            mkdir -p "${ARCHIVE}/web"
+            if [ "${arches}" = "${arch}" ]; then
+              cp WeKnora-lite "${ARCHIVE}/"
+            else
+              cp "WeKnora-lite-${arch}" "${ARCHIVE}/WeKnora-lite"
+            fi
+            bash ./scripts/copy-licenses.sh "${ARCHIVE}"
+            cp -r web/* "${ARCHIVE}/web/"
+            cp .env.lite.example "${ARCHIVE}/"
+            cp docs/LITE.md "${ARCHIVE}/README.md"
+            if [ -d config ]; then
+              cp -r config "${ARCHIVE}/config"
+            fi
+            if [ -d migrations/sqlite ]; then
+              mkdir -p "${ARCHIVE}/migrations/sqlite"
+              cp -r migrations/sqlite/* "${ARCHIVE}/migrations/sqlite/"
+            fi
+            if [ -f deploy/weknora-lite.service ]; then
+              cp deploy/weknora-lite.service "${ARCHIVE}/"
+            fi
+            tar czf "${ARCHIVE}.tar.gz" "${ARCHIVE}"
+            shasum -a 256 "${ARCHIVE}.tar.gz" > "${ARCHIVE}.tar.gz.sha256"
+          done
 
       - uses: actions/upload-artifact@v7
         with:
@@ -393,8 +432,13 @@ jobs:
           go mod download github.com/mattn/go-sqlite3
           HDR_DIR="${RUNNER_TEMP}/sqlite-headers"
           mkdir -p "$HDR_DIR"
-          HDR="$(ls "$(go env GOMODCACHE)"/github.com/mattn/go-sqlite3@*/sqlite3-binding.h | head -1)"
-          cp "$HDR" "$HDR_DIR/sqlite3.h"
+          shopt -s nullglob
+          hdrs=("$(go env GOMODCACHE)"/github.com/mattn/go-sqlite3@*/sqlite3-binding.h)
+          if [ "${#hdrs[@]}" -ne 1 ]; then
+            echo "expected exactly one go-sqlite3 sqlite3-binding.h in the module cache, found ${#hdrs[@]}" >&2
+            exit 1
+          fi
+          cp "${hdrs[0]}" "$HDR_DIR/sqlite3.h"
           echo "SQLITE_INCLUDE_DIR=${HDR_DIR//\\//}" >> "$GITHUB_ENV"
 
       - name: Resolve version
@@ -425,6 +469,7 @@ jobs:
           npm ci
           VITE_FRONTEND_VERSION="${RELEASE_VERSION}" \
           VITE_FRONTEND_COMMIT="${COMMIT_ID}" \
+          VITE_RELEASE_TAG="${RELEASE_TAG}" \
             npm run build
 
       - name: Pre-compile Go packages (Windows)
@@ -462,6 +507,40 @@ jobs:
           fi
           if [ "${{ runner.os }}" = "Windows" ]; then
             NSIS_FLAG="-nsis"
+            # Feed the NSIS license page (project.nsi) from the tagged tree;
+            # the checked-in resources/eula.txt is only a local-build fallback.
+            # NSIS expects a BOM-marked file; emit UTF-8 BOM + CRLF and strip
+            # the LICENSE file's trailing spaces (git diff --check).
+            mkdir -p cmd/desktop/build/windows/installer/resources
+            {
+              echo "WeKnora-Plus Lite"
+              echo "Copyright (C) 2026 WeKnora-Plus contributors."
+              echo ""
+              echo "Distributed under the MIT License below. See NOTICE for the fork"
+              echo "statement and THIRD_PARTY_NOTICES.md for third-party components."
+              echo ""
+              sed 's/[[:space:]]*$//' NOTICE LICENSE
+            } | sed 's/$/\r/' | { printf '\xEF\xBB\xBF'; cat; } \
+              > cmd/desktop/build/windows/installer/resources/eula.txt
+            # The NSIS template installs licenses/sources next to the binaries
+            # (MPL-2.0 corresponding source), matching the macOS/Linux bundles
+            # that copy-licenses.sh assembles.
+            mkdir -p licenses/sources
+            module_cache="$(go env GOMODCACHE)"
+            # go env prints a native Windows path under Git Bash; normalize
+            # separators so the zip path stays a plain MSYS path.
+            module_cache="${module_cache//\\//}"
+            while read -r module_name module_version _checksum; do
+              module_name="${module_name%$'\r'}"
+              module_version="${module_version%$'\r'}"
+              go mod download "${module_name}@${module_version}"
+              source_zip="${module_cache}/cache/download/${module_name}/@v/${module_version}.zip"
+              if [ ! -f "${source_zip}" ]; then
+                echo "module source archive missing after go mod download: ${source_zip}" >&2
+                exit 1
+              fi
+              cp "${source_zip}" "licenses/sources/${module_name##*/}-${module_version}.zip"
+            done < licenses/sources/modules.tsv
           fi
 
           bash ./scripts/check-license-bundle.sh
@@ -548,7 +627,7 @@ jobs:
           # The NSIS output file name derives from the project name baked into
           # wails.json, which the fork renamed to "WeKnora-Plus Lite"; match by
           # suffix instead of a hard-coded product name.
-          INSTALLER="$(find cmd/desktop/build/bin -maxdepth 1 -name '*-amd64-installer.exe' | head -1)"
+          INSTALLER="$(find cmd/desktop/build/bin -maxdepth 1 -name '*-amd64-installer.exe' -print -quit)"
           # Do not publish a bare executable if NSIS was unavailable: the
           # installer also supports auto-update. Wails only warns when
           # makensis is missing, so fail loudly with the actual cause.
@@ -619,13 +698,14 @@ jobs:
       - name: Generate release notes
         id: notes
         run: |
-          cat > notes.md << 'NOTES'
+          { cat << 'NOTES'
           ## WeKnora-Plus Lite ${{ steps.ver.outputs.version }}
 
-          > This is a WeKnora-Plus release. Desktop clients older than r34 compare
-          > versions with plain semver and will not auto-detect r34; download this
-          > release once manually. Newer clients compare the upstream version and
-          > the rN sequence.
+          > This is a WeKnora-Plus release. Desktop clients built before the first
+          > WeKnora-Plus release compare versions with plain semver and will not
+          > auto-detect newer WeKnora-Plus tags; download one release manually to
+          > pick up the updater that understands the upstream version plus rN
+          > sequence.
 
           ### Web CLI 版（命令行 / 服务器部署）
 
@@ -666,18 +746,42 @@ jobs:
 
           | 文件 | 平台 |
           |------|------|
-          | `WeKnora-Lite-App_*_macOS_universal.dmg` | macOS (Intel + Apple Silicon) |
-          | `WeKnora-Lite-App_*_linux_amd64.tar.gz` | Linux x86_64 |
-          | `WeKnora-Lite-App_*_windows_amd64_setup.exe` | Windows x86_64 (安装包) |
+          NOTES
+            # Build the desktop table from the assets this run actually
+            # produced instead of claiming files a failed leg never uploaded.
+            desktop_rows=0
+            for f in WeKnora-Lite-App_*; do
+              case "$f" in
+                *macOS_universal.dmg)
+                  echo '| `WeKnora-Lite-App_*_macOS_universal.dmg` | macOS (Intel + Apple Silicon) |'
+                  desktop_rows=1
+                  ;;
+                *linux_amd64.tar.gz)
+                  echo '| `WeKnora-Lite-App_*_linux_amd64.tar.gz` | Linux x86_64 |'
+                  desktop_rows=1
+                  ;;
+                *windows_amd64_setup.exe)
+                  echo '| `WeKnora-Lite-App_*_windows_amd64_setup.exe` | Windows x86_64 (安装包) |'
+                  desktop_rows=1
+                  ;;
+              esac
+            done
+            if [ "${desktop_rows}" -eq 0 ]; then
+              echo '| （本次运行未产出桌面资产，以下方 Assets 列表为准） | - |'
+            fi
+            cat << 'NOTES2'
 
           详细文档见 [LITE.md](docs/LITE.md)。
-          NOTES
+          NOTES2
+          } > notes.md
 
       - name: Create or update release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.release_tag }}
+          TITLE: WeKnora-Plus Lite ${{ steps.ver.outputs.version }}
+          OVERWRITE: ${{ inputs.overwrite_release_assets }}
         run: |
-          TAG="${{ steps.ver.outputs.release_tag }}"
           assets=(
             WeKnora-lite_*.tar.gz
             WeKnora-lite_*.tar.gz.sha256
@@ -692,14 +796,41 @@ jobs:
           for f in WeKnora-Lite-App_*; do
             if [ -f "$f" ]; then assets+=("$f"); fi
           done
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "${assets[@]}" --clobber
-          else
+          if ! gh release view "${TAG}" >/dev/null 2>&1; then
             gh release create "${TAG}" \
-              --title "WeKnora-Plus Lite ${{ steps.ver.outputs.version }}" \
+              --title "${TITLE}" \
               --notes-file notes.md \
               "${assets[@]}"
+            exit 0
           fi
+          # A draft created by an earlier run was never published; assets
+          # attached to a draft are invisible on the public releases page.
+          # Refuse instead of silently piling more assets onto it.
+          if [ "$(gh release view "${TAG}" --json isDraft --jq '.isDraft')" = "true" ]; then
+            echo "::error::Release ${TAG} exists as a draft; publish or delete it, then re-run"
+            exit 1
+          fi
+          # --clobber deletes each old asset before re-uploading, so one failed
+          # upload would permanently lose a published artifact. Default to
+          # uploading only assets that are missing; full replacement requires
+          # the overwrite_release_assets dispatch input.
+          if [ "${OVERWRITE}" = "true" ]; then
+            upload=("${assets[@]}")
+          else
+            existing="$(gh release view "${TAG}" --json assets --jq '.assets[].name')"
+            upload=()
+            for f in "${assets[@]}"; do
+              if ! grep -Fxq "$f" <<< "${existing}"; then upload+=("$f"); fi
+            done
+          fi
+          if [ "${#upload[@]}" -gt 0 ]; then
+            gh release upload "${TAG}" "${upload[@]}"
+          else
+            echo "All expected assets are already published for ${TAG}"
+          fi
+          # gh release upload never refreshes notes or title; keep the published
+          # page in sync with the tag's tree (desktop table included).
+          gh release edit "${TAG}" --title "${TITLE}" --notes-file notes.md
 
   # ── 4. Update Homebrew Formula ──
   update-homebrew:

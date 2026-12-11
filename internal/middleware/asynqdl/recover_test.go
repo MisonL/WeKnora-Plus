@@ -25,5 +25,6 @@ func TestRecoverMiddleware_PanicReachesDeadLetterCallback(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "document:process panicked")
 	assert.Equal(t, err, callbackErr)
-	assert.Equal(t, 1, repo.rowCount())
+	// The dead-letter write is detached from the return path now.
+	waitRows(t, repo, 1)
 }

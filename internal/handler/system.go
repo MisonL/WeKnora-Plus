@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -46,7 +48,13 @@ type SystemHandler struct {
 	userSvc          interfaces.UserService
 	modelCatalogSvc  *service.ModelCatalogService
 	systemSettingSvc interfaces.SystemSettingService
+	mailSvc          interfaces.MailService
 	apiKeySvc        interfaces.TenantAPIKeyService
+	// docReaderVersion caches the identity probed from the docreader so
+	// /system/info, /system/components and the anonymous /health/components
+	// probe do not turn every request into a gRPC call.
+	docReaderVersionMu sync.Mutex
+	docReaderVersion   docReaderVersionSnapshot
 	// auditSvc is optional — when nil, emitAdminAudit no-ops so unit
 	// tests that wire a partial container still compile. In production
 	// the dig graph always provides one.
@@ -85,6 +93,7 @@ func NewSystemHandler(cfg *config.Config,
 	storageBackendRepo interfaces.StorageBackendRepository,
 	sandboxConfigSvc *service.TenantSandboxConfigService,
 	documentProgress *service.DocumentProgressService,
+	mailSvc interfaces.MailService,
 ) *SystemHandler {
 	return &SystemHandler{
 		documentProgress:   documentProgress,
@@ -101,6 +110,7 @@ func NewSystemHandler(cfg *config.Config,
 		knowledgeSvc:       knowledgeSvc,
 		storageBackendRepo: storageBackendRepo,
 		sandboxConfigSvc:   sandboxConfigSvc,
+		mailSvc:            mailSvc,
 	}
 }
 
@@ -373,17 +383,8 @@ func (h *SystemHandler) GetSystemInfo(c *gin.Context) {
 	}
 
 	var docReaderVersion, docReaderCommitID string
-	if reader, ok := h.documentReader.(interface {
-		GetVersionInfo(context.Context) (string, string, error)
-	}); ok {
-		// A disconnected or older docreader must not fail system/info.
-		versionCtx, cancel := context.WithTimeout(ctx, time.Second)
-		version, commitID, err := reader.GetVersionInfo(versionCtx)
-		cancel()
-		if err == nil {
-			docReaderVersion, docReaderCommitID = version, commitID
-		}
-	}
+	// A disconnected or older docreader must not fail system/info.
+	docReaderVersion, docReaderCommitID, _ = h.docReaderVersionInfo(ctx)
 
 	response := GetSystemInfoResponse{
 		Version:             Version,
@@ -413,6 +414,262 @@ func (h *SystemHandler) GetSystemInfo(c *gin.Context) {
 		"msg":  "success",
 		"data": response,
 	})
+}
+
+// docReaderVersionCacheTTL bounds how often the docreader is asked for its
+// build identity. The identity cannot change without a reconnect, and the
+// anonymous component probe must not fan out to the docreader on every
+// request.
+const docReaderVersionCacheTTL = 5 * time.Second
+
+// docReaderVersionSnapshot caches one docreader identity probe.
+type docReaderVersionSnapshot struct {
+	version   string
+	commitID  string
+	reachable bool
+	at        time.Time
+}
+
+// readerOrNil returns the wired document reader, or nil for both a nil
+// interface and a typed-nil pointer stored inside it. Calling a method on the
+// latter would panic; the type assertion alone cannot catch it.
+func (h *SystemHandler) readerOrNil() interfaces.DocumentReader {
+	if h.documentReader == nil {
+		return nil
+	}
+	value := reflect.ValueOf(h.documentReader)
+	switch value.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		if value.IsNil() {
+			return nil
+		}
+	}
+	return h.documentReader
+}
+
+// invalidateDocReaderVersion drops the cached identity so the next request
+// probes the reader again (used after a reconnect).
+func (h *SystemHandler) invalidateDocReaderVersion() {
+	h.docReaderVersionMu.Lock()
+	h.docReaderVersion = docReaderVersionSnapshot{}
+	h.docReaderVersionMu.Unlock()
+}
+
+// docReaderVersionInfo probes the running docreader for the build identity
+// embedded in its image. reachable reports whether the docreader answered:
+// transports without identity support (HTTP) cannot be probed and stay
+// reachable, and an Unimplemented answer proves an old docreader is alive;
+// a probe that gets no answer at all reports unreachable while the last known
+// identity stays available for diagnostics. It is not an error for callers,
+// which must render the row as unavailable rather than fail.
+func (h *SystemHandler) docReaderVersionInfo(ctx context.Context) (version, commitID string, reachable bool) {
+	reader := h.readerOrNil()
+	if reader == nil || !reader.IsConnected() {
+		return "", "", false
+	}
+	versionReader, ok := reader.(interface {
+		GetVersionInfo(context.Context) (string, string, error)
+	})
+	if !ok {
+		// The HTTP transport speaks documents, not build metadata.
+		return "", "", true
+	}
+
+	h.docReaderVersionMu.Lock()
+	defer h.docReaderVersionMu.Unlock()
+	if !h.docReaderVersion.at.IsZero() && time.Since(h.docReaderVersion.at) < docReaderVersionCacheTTL {
+		return h.docReaderVersion.version, h.docReaderVersion.commitID, h.docReaderVersion.reachable
+	}
+
+	versionCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	version, commitID, err := versionReader.GetVersionInfo(versionCtx)
+	if err != nil {
+		// Cache failures for the TTL as well, or a flapping docreader
+		// serializes every request behind the probe timeout.
+		snapshot := docReaderVersionSnapshot{reachable: true, at: time.Now()}
+		if !docparser.IsVersionProbeUnsupported(err) {
+			// The docreader did not answer. Keep the identity that only a
+			// reconnect can change, but report reachability honestly: a
+			// deploy gate that trusts this flag must fail closed once the
+			// service stops responding.
+			snapshot.version = h.docReaderVersion.version
+			snapshot.commitID = h.docReaderVersion.commitID
+			snapshot.reachable = false
+		}
+		h.docReaderVersion = snapshot
+		return snapshot.version, snapshot.commitID, snapshot.reachable
+	}
+	h.docReaderVersion = docReaderVersionSnapshot{
+		version: version, commitID: commitID, reachable: true, at: time.Now(),
+	}
+	return version, commitID, true
+}
+
+// SystemComponentsAppInfo is the backend build identity embedded by ldflags.
+type SystemComponentsAppInfo struct {
+	Version         string `json:"version" extensions:"x-agent"`
+	ReleaseTag      string `json:"release_tag" extensions:"x-agent"`
+	UpstreamVersion string `json:"upstream_version" extensions:"x-agent"`
+	CommitID        string `json:"commit_id" extensions:"x-agent"`
+	BuildTime       string `json:"build_time" extensions:"x-agent"`
+	GoVersion       string `json:"go_version" extensions:"x-agent"`
+	Edition         string `json:"edition" extensions:"x-agent"`
+}
+
+// SystemComponentsDatabaseInfo is the schema state captured at startup.
+type SystemComponentsDatabaseInfo struct {
+	Dialect string `json:"dialect" extensions:"x-agent"`
+	// MigrationVersion is null when the version was never captured: the
+	// process runs with AUTO_MIGRATE=false (migrations handled outside the
+	// app), or the database could not be opened at startup.
+	MigrationVersion *int64 `json:"migration_version" extensions:"x-agent"`
+	Dirty            bool   `json:"dirty" extensions:"x-agent"`
+	MigrationFailed  bool   `json:"migration_failed" extensions:"x-agent"`
+}
+
+// SystemComponentsDocReaderInfo is the docreader build identity; fields are
+// omitted when the service is unreachable. The aliases keep the flattened
+// agent projection free of duplicate keys (app.version / app.commit_id).
+type SystemComponentsDocReaderInfo struct {
+	Reachable bool   `json:"reachable" extensions:"x-agent"`
+	Version   string `json:"version,omitempty" extensions:"x-agent=docreader_version"`
+	CommitID  string `json:"commit_id,omitempty" extensions:"x-agent=docreader_commit_id"`
+}
+
+// SystemComponentsRuntimeInfo describes where this process runs.
+type SystemComponentsRuntimeInfo struct {
+	Shape string `json:"shape" extensions:"x-agent"`
+	// UptimeSeconds is omitted when the process entrypoint never marked its
+	// start (the desktop app): zero would read as "just started".
+	UptimeSeconds *int64 `json:"uptime_seconds,omitempty" extensions:"x-agent"`
+}
+
+// SystemComponentsResponse aggregates everything this deployment can report
+// about its component versions without parsing images or binaries.
+type SystemComponentsResponse struct {
+	App       SystemComponentsAppInfo       `json:"app" extensions:"x-agent"`
+	Database  SystemComponentsDatabaseInfo  `json:"database" extensions:"x-agent"`
+	DocReader SystemComponentsDocReaderInfo `json:"docreader" extensions:"x-agent"`
+	Runtime   SystemComponentsRuntimeInfo   `json:"runtime" extensions:"x-agent"`
+}
+
+func (h *SystemHandler) buildComponentsResponse(ctx context.Context) SystemComponentsResponse {
+	resp := SystemComponentsResponse{
+		App: SystemComponentsAppInfo{
+			Version:         Version,
+			ReleaseTag:      ReleaseTag,
+			UpstreamVersion: UpstreamVersion,
+			CommitID:        CommitID,
+			BuildTime:       BuildTime,
+			GoVersion:       GoVersion,
+			Edition:         Edition,
+		},
+		Database: SystemComponentsDatabaseInfo{
+			Dialect:         relationalDBDialect(),
+			MigrationFailed: database.CachedMigrationError() != "",
+		},
+		Runtime: SystemComponentsRuntimeInfo{
+			Shape: runtime.DeploymentShape(),
+		},
+	}
+	if boot := runtime.ServerStartedAt(); !boot.IsZero() {
+		uptime := int64(runtime.ServerUptime().Seconds())
+		resp.Runtime.UptimeSeconds = &uptime
+	}
+	if ver, dirty, ok := database.CachedMigrationVersion(); ok {
+		v := int64(ver)
+		resp.Database.MigrationVersion = &v
+		resp.Database.Dirty = dirty
+	}
+	version, commitID, reachable := h.docReaderVersionInfo(ctx)
+	resp.DocReader = SystemComponentsDocReaderInfo{
+		Reachable: reachable,
+		Version:   version,
+		CommitID:  commitID,
+	}
+	return resp
+}
+
+// GetSystemComponents godoc
+// @Summary      获取组件版本清单
+// @Description  聚合后端构建身份、数据库迁移版本与方言、docreader 构建身份（可达时）以及部署形态，供部署验收脚本比对期望 tag
+// @Tags         系统
+// @Accept       json
+// @Produce      json
+// @Success      200  {object}  DataResponse{data=SystemComponentsResponse}  "组件版本清单"
+// @Security     Bearer
+// @Security     ApiKeyAuth
+// @x-agent {"id":"system.get_components","risk":"read"}
+// @x-agent-hint "Returns app (release_tag, version, commit_id), database (dialect, migration_version, dirty, migration_failed), docreader (reachable, docreader_version, docreader_commit_id) and runtime (shape, uptime_seconds; the uptime key is omitted when the process does not know its start time). reachable is false when the docreader did not answer; a running docreader without an embedded identity reports true with an empty version. Fields are flattened into one row; the docreader identity keys carry the docreader_ prefix to keep them distinct from the app. Compare release_tag with the expected release, not version strings alone. Frontend build identity is served separately at /version.json."
+// @Router       /system/components [get]
+func (h *SystemHandler) GetSystemComponents(c *gin.Context) {
+	ctx := logger.CloneContext(c.Request.Context())
+	resp := h.buildComponentsResponse(ctx)
+	logger.Info(ctx, "System components retrieved successfully")
+	// The payload reflects process state (uptime) and can expose version
+	// information; never let a proxy or CDN store it.
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{
+		"code": 0,
+		"msg":  "success",
+		"data": resp,
+	})
+}
+
+// componentsAnonymousEnabled reports whether the anonymous /health/components
+// probe may answer (SYSTEM_COMPONENTS_ANONYMOUS=true). Off by default so a
+// stock deployment exposes no version information without credentials.
+func componentsAnonymousEnabled() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("SYSTEM_COMPONENTS_ANONYMOUS")), "true")
+}
+
+// GetAnonymousComponents serves component versions plus the migration and
+// deployment state — no commit hashes, no build time, no tenant data — for
+// load balancers and jump hosts that need to verify what is running without
+// credentials. Registry routes it under /health/components; it answers 404
+// unless SYSTEM_COMPONENTS_ANONYMOUS=true (issue #3).
+func (h *SystemHandler) GetAnonymousComponents(c *gin.Context) {
+	// The gate can flip at any time; an intermediary must never replay a 200
+	// after it is closed.
+	c.Header("Cache-Control", "no-store")
+	if !componentsAnonymousEnabled() {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+		return
+	}
+	ctx := logger.CloneContext(c.Request.Context())
+	resp := h.buildComponentsResponse(ctx)
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data": gin.H{
+			"app": gin.H{
+				"version":     resp.App.Version,
+				"release_tag": resp.App.ReleaseTag,
+			},
+			"database": gin.H{
+				"dialect":           resp.Database.Dialect,
+				"migration_version": resp.Database.MigrationVersion,
+				"dirty":             resp.Database.Dirty,
+				// Kept: without it an anonymous check reads a failed migration
+				// as clean whenever dirty is false or the version is unknown.
+				"migration_failed": resp.Database.MigrationFailed,
+			},
+			"docreader": gin.H{
+				"reachable": resp.DocReader.Reachable,
+				"version":   resp.DocReader.Version,
+			},
+			"runtime": gin.H{"shape": resp.Runtime.Shape},
+		},
+	})
+}
+
+// relationalDBDialect reports the relational database the process migrated
+// against; the container selects the engine from DB_DRIVER the same way.
+func relationalDBDialect() string {
+	if os.Getenv("DB_DRIVER") == "sqlite" {
+		return "sqlite"
+	}
+	return "postgres"
 }
 
 func (h *SystemHandler) getDocReaderConnInfo() (addr, transport string) {
@@ -516,18 +773,22 @@ func (h *SystemHandler) ReconnectDocReader(c *gin.Context) {
 		return
 	}
 
-	if h.documentReader == nil {
+	reader := h.readerOrNil()
+	if reader == nil {
 		c.JSON(500, gin.H{"code": 1, "msg": "document converter not initialized"})
 		return
 	}
 
 	prevAddr, _ := h.getDocReaderConnInfo()
-	if err := h.documentReader.Reconnect(addr); err != nil {
+	if err := reader.Reconnect(addr); err != nil {
 		logger.Errorf(ctx, "Failed to reconnect docreader to %s: %v",
 			docparser.RedactDocReaderAddr(addr), err)
 		c.JSON(200, gin.H{"code": 1, "msg": fmt.Sprintf("连接失败: %v", err)})
 		return
 	}
+	// The cached identity belonged to the previous docreader; probe the new
+	// one instead of serving the old answer for up to the TTL.
+	h.invalidateDocReaderVersion()
 
 	activeAddr, docreaderTransport := h.getDocReaderConnInfo()
 	if activeAddr == "" {
@@ -549,7 +810,7 @@ func (h *SystemHandler) ReconnectDocReader(c *gin.Context) {
 			}
 		}
 	}
-	remoteEngines := h.fetchRemoteEngines(ctx, h.documentReader, overrides)
+	remoteEngines := h.fetchRemoteEngines(ctx, reader, overrides)
 	engines := docparser.ListAllEngines(true, overrides, remoteEngines)
 
 	c.JSON(200, gin.H{
@@ -2429,8 +2690,28 @@ func (h *SystemHandler) ListSystemSettings(c *gin.Context) {
 		// is safer.
 		rows = []*types.SystemSetting{}
 	}
+	rows = redactSecretSettings(rows)
 	h.enrichSettingsModifiedBy(ctx, rows)
 	c.JSON(http.StatusOK, rows)
+}
+
+// redactSecretSettings returns shallow copies with the value stripped from
+// secret rows so the management API never echoes plaintext or ciphertext.
+// The originals can be shared with the settings cache, so they must not be
+// mutated in place. The is_secret flag stays visible so the UI can render a
+// password field instead of a value input.
+func redactSecretSettings(rows []*types.SystemSetting) []*types.SystemSetting {
+	out := make([]*types.SystemSetting, len(rows))
+	for i, row := range rows {
+		if row == nil || !row.IsSecret {
+			out[i] = row
+			continue
+		}
+		masked := *row
+		masked.Value = types.JSON(`null`)
+		out[i] = &masked
+	}
+	return out
 }
 
 // enrichSettingsModifiedBy resolves LastModifiedBy (UUID) → display name
@@ -2506,7 +2787,7 @@ func (h *SystemHandler) GetSystemSetting(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "setting not yet persisted"})
 		return
 	}
-	c.JSON(http.StatusOK, row)
+	c.JSON(http.StatusOK, redactSecretSettings([]*types.SystemSetting{row})[0])
 }
 
 // UpdateSystemSettingRequest is the body for PUT /system/admin/settings/:key.
@@ -2558,7 +2839,7 @@ func (h *SystemHandler) UpdateSystemSetting(c *gin.Context) {
 		return
 	}
 	h.enrichSettingsModifiedBy(ctx, []*types.SystemSetting{row})
-	c.JSON(http.StatusOK, row)
+	c.JSON(http.StatusOK, redactSecretSettings([]*types.SystemSetting{row})[0])
 }
 
 // ApplyDefaultStorageQuotaToAllTenants godoc

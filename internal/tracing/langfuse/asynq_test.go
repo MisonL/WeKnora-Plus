@@ -121,3 +121,64 @@ func TestAsynqMiddleware_StandaloneTrace(t *testing.T) {
 		t.Error("standalone run should open a worker span")
 	}
 }
+
+// The Langfuse span input for a mail task must never carry the recipient
+// or template variables; only the template name is exposed.
+func TestMailSpanInputRedactsPayload(t *testing.T) {
+	payload := []byte(`{"to":"invitee@example.com","template":"invitation",` +
+		`"vars":{"InviteURL":"https://x/login","TenantName":"秘密空间"}}`)
+	got := mailSpanInput(payload)
+	m := got.(map[string]interface{})
+	if m["redacted"] != true || m["template"] != "invitation" {
+		t.Fatalf("unexpected summary: %#v", m)
+	}
+	blob, _ := json.Marshal(m)
+	for _, secret := range []string{"invitee@example.com", "秘密空间", "https://x/login"} {
+		if strings.Contains(string(blob), secret) {
+			t.Fatalf("span input must not contain %q: %s", secret, blob)
+		}
+	}
+}
+
+// The wiring itself must be covered: deleting the mail branch in
+// AsynqMiddleware would leave every span input unredacted, yet the
+// unit test above (calling mailSpanInput directly) would stay green.
+func TestAsynqMiddleware_RedactsMailSpanInput(t *testing.T) {
+	_, exp := newTestManager(t)
+
+	payload := []byte(`{"to":"invitee@example.com","template":"password_reset","locale":"zh",` +
+		`"vars":{"ResetURL":"https://nora.example.com/reset?t=bearer-secret","ExpiresMinutes":"30"}}`)
+	mw := AsynqMiddleware()(asynq.HandlerFunc(func(context.Context, *asynq.Task) error { return nil }))
+	if err := mw.ProcessTask(
+		context.Background(), asynq.NewTask(types.TypeMailSend, payload),
+	); err != nil {
+		t.Fatalf("handler err: %v", err)
+	}
+
+	var withInput int
+	for _, s := range exp.GetSpans() {
+		if s.Name != "asynq."+types.TypeMailSend {
+			continue
+		}
+		input := spanAttr(s.Attributes, attrObsInput)
+		if input == "" {
+			continue
+		}
+		withInput++
+		for _, secret := range []string{"invitee@example.com", "@example.com", "bearer-secret"} {
+			if strings.Contains(input, secret) {
+				t.Fatalf("mail span input must not contain %q: %s", secret, input)
+			}
+		}
+		var summary map[string]interface{}
+		if err := json.Unmarshal([]byte(input), &summary); err != nil {
+			t.Fatalf("span input must be a JSON object: %v (%s)", err, input)
+		}
+		if len(summary) != 2 || summary["redacted"] != true || summary["template"] != "password_reset" {
+			t.Fatalf("mail span input must carry exactly {redacted, template}: %#v", summary)
+		}
+	}
+	if withInput == 0 {
+		t.Fatal("asynq mail span with an input attribute was not exported")
+	}
+}

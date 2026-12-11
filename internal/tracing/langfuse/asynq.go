@@ -123,9 +123,16 @@ func AsynqMiddleware() asynq.MiddlewareFunc {
 				shouldFinishTrace = true
 			}
 
+			input := spanInputFromPayload(task.Payload())
+			if task.Type() == types.TypeMailSend {
+				// Mail payloads carry the recipient and template variables
+				// (bearer links/codes once reset and verification mail is
+				// wired); the telemetry backend lives off-host by default.
+				input = mailSpanInput(task.Payload())
+			}
 			ctx, span := mgr.StartSpan(ctx, SpanOptions{
 				Name:     "asynq." + task.Type(),
-				Input:    spanInputFromPayload(task.Payload()),
+				Input:    input,
 				Metadata: meta,
 			})
 
@@ -171,6 +178,19 @@ func spanInputFromPayload(payload []byte) interface{} {
 	return map[string]interface{}{
 		"preview": string(payload[:preview]) + "...",
 		"bytes":   len(payload),
+	}
+}
+
+// mailSpanInput replaces the raw payload for mail tasks with a summary
+// that cannot leak the recipient or template variables into telemetry.
+func mailSpanInput(payload []byte) interface{} {
+	var probe struct {
+		Template string `json:"template"`
+	}
+	_ = json.Unmarshal(payload, &probe)
+	return map[string]interface{}{
+		"redacted": true,
+		"template": probe.Template,
 	}
 }
 

@@ -21,3 +21,16 @@ export function isSettingValueDirty(current: unknown, original: unknown): boolea
   }
   return current !== original
 }
+
+// Secret rows are redacted to value=null by the API while the password
+// input is seeded with ''. A raw strict comparison would treat that seed
+// (and a cleared field) as an edit and PUT "", wiping the stored
+// credential on an innocent focus/blur. Blank means "keep unchanged";
+// only a non-empty typed value counts as a change. Clearing a stored
+// override is the Reset button's job, not the input's.
+export function isSettingEditDirty(current: unknown, original: unknown, isSecret: boolean): boolean {
+  if (isSecret) {
+    return typeof current === 'string' && current !== '' && current !== original
+  }
+  return isSettingValueDirty(current, original)
+}

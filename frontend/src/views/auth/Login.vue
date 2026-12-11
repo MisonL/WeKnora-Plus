@@ -211,6 +211,12 @@
                   autocomplete="current-password" size="large" :disabled="loading" @enter="handleLogin" />
               </t-form-item>
 
+              <div class="forgot-password-row">
+                <router-link to="/forgot-password" class="forgot-password-link">
+                  {{ $t('auth.forgotPasswordLink') }}
+                </router-link>
+              </div>
+
               <t-button type="submit" theme="primary" size="large" block :loading="loading" class="submit-button">
                 {{ loading ? $t('auth.loggingIn') : $t('auth.login') }}
               </t-button>
@@ -1823,6 +1829,22 @@ onMounted(async () => {
   .animated-bg {
     display: none;
   }
+}
+
+.forgot-password-row {
+  display: flex;
+  justify-content: flex-end;
+  margin: -8px 0 12px;
+}
+
+.forgot-password-link {
+  font-size: var(--app-text-md);
+  color: var(--td-brand-color);
+  text-decoration: none;
+}
+
+.forgot-password-link:hover {
+  text-decoration: underline;
 }
 </style>
 

@@ -41,220 +41,220 @@ export default {
     },
     settingsPages: {
       fallback: {
-        description: 'I can explain what this settings page does, what a change affects, and what to configure first.',
-        q1: 'What is this settings page for?',
-        q2: 'What will change if I edit these options?',
-        q3: 'Which settings should I configure first?'
+        description: '이 설정 페이지가 무엇을 하는지, 변경하면 어떤 영향이 있는지, 무엇을 먼저 설정해야 하는지 설명해 드릴 수 있습니다.',
+        q1: '이 설정 페이지는 무엇에 쓰나요?',
+        q2: '이 옵션을 수정하면 무엇이 바뀌나요?',
+        q3: '어떤 설정을 먼저 구성해야 하나요?'
       },
       general: {
-        description: 'I can explain language, theme and other personal preferences, and where they apply.',
-        q1: 'Which parts of the UI do these preferences affect?',
-        q2: 'How do I change the language or theme?',
-        q3: 'Which personal settings should I set up first?'
+        description: '언어, 테마 등 개인 환경설정과 적용 범위를 설명해 드릴 수 있습니다.',
+        q1: '이 환경설정은 UI의 어느 부분에 적용되나요?',
+        q2: '언어나 테마는 어떻게 변경하나요?',
+        q3: '어떤 개인 설정을 먼저 해 두면 좋나요?'
       },
       userprofile: {
-        description: 'I can help review and update your account profile, and explain what happens after a change.',
-        q1: 'Where do I change my account details?',
-        q2: 'How do I change my avatar, name or password?',
-        q3: 'Do I need to sign in again after updating my account?'
+        description: '계정 프로필을 확인하고 업데이트하는 방법과 변경 후 어떤 일이 일어나는지 안내해 드릴 수 있습니다.',
+        q1: '계정 정보는 어디에서 변경하나요?',
+        q2: '아바타, 이름, 비밀번호는 어떻게 변경하나요?',
+        q3: '계정을 업데이트한 뒤 다시 로그인해야 하나요?'
       },
       assistant: {
-        description: 'I can explain the assistant entry points, permission levels, and what it may or may not do for you.',
-        q1: 'What does each assistant permission level mean?',
-        q2: 'How do I put the assistant in the sidebar or the corner?',
-        q3: 'Can the assistant change settings or delete things for me?'
+        description: '어시스턴트의 진입점, 권한 수준, 할 수 있는 일과 없는 일을 설명해 드릴 수 있습니다.',
+        q1: '어시스턴트의 각 권한 수준은 무슨 뜻인가요?',
+        q2: '어시스턴트를 사이드바나 모서리에 배치하려면 어떻게 하나요?',
+        q3: '어시스턴트가 대신 설정을 바꾸거나 삭제할 수 있나요?'
       },
       mymemory: {
-        description: 'I can show your personal memories, where they are used, and how to add or delete them.',
-        q1: 'Which personal memories are saved here?',
-        q2: 'How do I add or delete a memory?',
-        q3: 'Which conversations use these memories?'
+        description: '개인 메모리가 무엇인지, 어디에서 사용되는지, 추가하거나 삭제하는 방법을 보여 드릴 수 있습니다.',
+        q1: '여기에는 어떤 개인 메모리가 저장되나요?',
+        q2: '메모리는 어떻게 추가하거나 삭제하나요?',
+        q3: '어떤 대화에서 이 메모리들을 사용하나요?'
       },
       envvars: {
-        description: 'I can explain where these environment variables are used, and how personal values differ from workspace ones.',
-        q1: 'Which skills or agents use these environment variables?',
-        q2: 'How do I fill in my own secrets safely?',
-        q3: 'What is the difference between workspace and personal variables?'
+        description: '이 환경 변수가 어디에서 사용되는지, 개인 값과 공간 값이 어떻게 다른지 설명해 드릴 수 있습니다.',
+        q1: '어떤 스킬이나 에이전트가 이 환경 변수를 사용하나요?',
+        q2: '내 비밀 값은 안전하게 어떻게 입력하나요?',
+        q3: '공간 변수와 개인 변수의 차이는 무엇인가요?'
       },
       tenant: {
-        description: 'I can show this workspace’s name, quota and basic info, and what you can edit.',
-        q1: 'What is this workspace’s name and storage quota?',
-        q2: 'How do I change the workspace name or description?',
-        q3: 'What happens when storage is almost full?'
+        description: '이 공간의 이름, 할당량, 기본 정보와 수정할 수 있는 항목을 보여 드릴 수 있습니다.',
+        q1: '이 공간의 이름과 저장소 할당량은 어떻게 되나요?',
+        q2: '공간 이름이나 설명은 어떻게 변경하나요?',
+        q3: '저장소가 거의 가득 차면 어떻게 되나요?'
       },
       members: {
-        description: 'I can list members and roles, explain invites, and what each role can do.',
-        q1: 'Who is in this workspace, and what are their roles?',
-        q2: 'How do I invite a new member?',
-        q3: 'What can an admin do that a regular member cannot?'
+        description: '멤버와 역할을 나열하고, 초대 방법과 각 역할이 할 수 있는 일을 설명해 드릴 수 있습니다.',
+        q1: '이 공간에는 누가 있고 각자의 역할은 무엇인가요?',
+        q2: '새 멤버는 어떻게 초대하나요?',
+        q3: '관리자는 일반 멤버와 무엇이 다른가요?'
       },
       chathistory: {
-        description: 'I can tell you whether chat-history search is on, what it can find, and how to build the index.',
-        q1: 'Is chat-history search turned on?',
-        q2: 'What past conversations can it search after I turn it on?',
-        q3: 'How do I index past conversations?'
+        description: '채팅 기록 검색이 켜져 있는지, 무엇을 찾을 수 있는지, 인덱스를 어떻게 만드는지 알려 드릴 수 있습니다.',
+        q1: '채팅 기록 검색이 켜져 있나요?',
+        q2: '켜면 어떤 지난 대화를 검색할 수 있나요?',
+        q3: '지난 대화를 어떻게 인덱싱하나요?'
       },
       memory: {
-        description: 'I can tell workspace memory apart from personal memory, and how to keep workspace conventions.',
-        q1: 'How is workspace memory different from my personal memory?',
-        q2: 'Which memory rules are enabled now?',
-        q3: 'How do I make agents remember this workspace’s conventions?'
+        description: '공간 메모리와 개인 메모리의 차이, 공간 규칙을 유지하는 방법을 설명해 드릴 수 있습니다.',
+        q1: '공간 메모리는 개인 메모리와 어떻게 다른가요?',
+        q2: '지금 어떤 메모리 규칙이 활성화되어 있나요?',
+        q3: '에이전트가 이 공간의 규칙을 기억하게 하려면 어떻게 하나요?'
       },
       ollama: {
-        description: 'I can walk you through connecting local Ollama and adding its models to this workspace.',
-        q1: 'How do I connect a local Ollama instance?',
-        q2: 'How do I add its models to this workspace after connecting?',
-        q3: 'What should I check if Ollama will not connect?'
+        description: '로컬 Ollama 연결과 그 모델을 이 공간에 추가하는 방법을 안내해 드릴 수 있습니다.',
+        q1: '로컬 Ollama 인스턴스는 어떻게 연결하나요?',
+        q2: '연결 후 모델을 이 공간에 어떻게 추가하나요?',
+        q3: 'Ollama가 연결되지 않으면 무엇을 확인해야 하나요?'
       },
       weknoracloud: {
-        description: 'I can explain which models WeKnora Cloud offers, and how to bind and choose them.',
-        q1: 'Which models does WeKnora Cloud provide?',
-        q2: 'How do I enable or bind a Cloud account?',
-        q3: 'When should I use Cloud models versus ones I connect myself?'
+        description: 'WeKnora Cloud에서 제공하는 모델과 연결·선택 방법을 설명해 드릴 수 있습니다.',
+        q1: 'WeKnora Cloud는 어떤 모델을 제공하나요?',
+        q2: 'Cloud 계정은 어떻게 활성화하거나 연결하나요?',
+        q3: 'Cloud 모델과 직접 연결한 모델은 언제 각각 쓰나요?'
       },
       vectorstore: {
-        description: 'I can explain the current vector engine, what changing it does, and how to check it.',
-        q1: 'Which vector search engine is in use now?',
-        q2: 'Will changing the engine affect existing knowledge bases?',
-        q3: 'How do I check that the search engine is working?'
+        description: '현재 벡터 엔진, 엔진을 바꾸면 생기는 일, 상태 확인 방법을 설명해 드릴 수 있습니다.',
+        q1: '지금 어떤 벡터 검색 엔진을 사용하나요?',
+        q2: '엔진을 바꾸면 기존 지식 베이스에 영향이 있나요?',
+        q3: '검색 엔진이 정상 동작하는지 어떻게 확인하나요?'
       },
       parser: {
-        description: 'I can show the default document parser, which formats need another engine, and what to change after a failure.',
-        q1: 'Which document parser is the default?',
-        q2: 'Which file formats need a different parser?',
-        q3: 'What should I change when document parsing fails?'
+        description: '기본 문서 파서, 다른 엔진이 필요한 형식, 파싱 실패 후 조정할 항목을 보여 드릴 수 있습니다.',
+        q1: '기본 문서 파서는 무엇인가요?',
+        q2: '어떤 파일 형식이 다른 파서를 필요로 하나요?',
+        q3: '문서 파싱이 실패하면 무엇을 바꿔야 하나요?'
       },
       storage: {
-        description: 'I can explain where files are stored, how to switch to object storage, and what happens at quota.',
-        q1: 'Where are uploaded files stored right now?',
-        q2: 'How do I switch to object storage?',
-        q3: 'What happens when the storage quota is used up?'
+        description: '파일이 어디에 저장되는지, 오브젝트 스토리지로 전환하는 방법, 할당량에 도달하면 어떻게 되는지 설명해 드릴 수 있습니다.',
+        q1: '업로드한 파일은 지금 어디에 저장되나요?',
+        q2: '오브젝트 스토리지로 어떻게 전환하나요?',
+        q3: '저장소 할당량이 다 차면 어떻게 되나요?'
       },
       sandbox: {
-        description: 'I can explain what the sandbox runs, how to add a config, and what to check when scripts fail.',
-        q1: 'What is the sandbox used for?',
-        q2: 'How do I add a sandbox configuration?',
-        q3: 'Which sandbox settings should I check when an agent script fails?'
+        description: '샌드박스가 무엇을 실행하는지, 구성을 추가하는 방법, 스크립트 실패 시 확인할 항목을 설명해 드릴 수 있습니다.',
+        q1: '샌드박스는 무엇에 사용하나요?',
+        q2: '샌드박스 구성을 어떻게 추가하나요?',
+        q3: '에이전트 스크립트가 실패하면 어떤 샌드박스 설정을 확인해야 하나요?'
       },
       websearch: {
-        description: 'I can show configured web-search providers and how to let agents search the web.',
-        q1: 'Which web search services are configured?',
-        q2: 'How do I give agents web search?',
-        q3: 'Where do I put the search API key?'
+        description: '구성된 웹 검색 제공자와 에이전트에 웹 검색을 허용하는 방법을 보여 드릴 수 있습니다.',
+        q1: '어떤 웹 검색 서비스가 구성되어 있나요?',
+        q2: '에이전트에 웹 검색을 어떻게 부여하나요?',
+        q3: '검색 API 키는 어디에 입력하나요?'
       },
       system: {
-        description: 'I can tell you the current version, component status, and what to check before an upgrade.',
-        q1: 'What version is this, and what changed recently?',
-        q2: 'How do I check the status of this deployment’s components?',
-        q3: 'What should I review or back up before upgrading?'
+        description: '현재 버전, 구성 요소 상태, 업그레이드 전에 확인할 항목을 알려 드릴 수 있습니다.',
+        q1: '지금 버전은 무엇이고 최근에 무엇이 바뀌었나요?',
+        q2: '이 배포의 구성 요소 상태는 어떻게 확인하나요?',
+        q3: '업그레이드 전에 무엇을 검토하거나 백업해야 하나요?'
       },
       'system-global': {
-        description: 'I can walk through this deployment’s global settings, users and workspaces, and security switches.',
-        q1: 'Which global settings does this deployment have?',
-        q2: 'How do I manage users and workspaces on the platform?',
-        q3: 'What do the security switches control?'
+        description: '이 배포의 전역 설정, 사용자와 공간, 보안 스위치를 안내해 드릴 수 있습니다.',
+        q1: '이 배포에는 어떤 전역 설정이 있나요?',
+        q2: '플랫폼에서 사용자와 공간은 어떻게 관리하나요?',
+        q3: '보안 스위치는 무엇을 제어하나요?'
       },
       'system-global-access': {
-        description: 'I can explain the login, signup and access-control switches.',
-        q1: 'What does each access-control switch restrict?',
-        q2: 'How do I turn off open signup or limit sign-in methods?',
-        q3: 'Do I need to restart the service after changing these?'
+        description: '로그인, 가입, 접근 제어 스위치를 설명해 드릴 수 있습니다.',
+        q1: '각 접근 제어 스위치는 무엇을 제한하나요?',
+        q2: '공개 가입을 끄거나 로그인 방식을 제한하려면 어떻게 하나요?',
+        q3: '이 값을 바꾼 뒤 서비스를 재시작해야 하나요?'
       },
       'system-global-users': {
-        description: 'I can list platform users, explain roles, and how to disable or adjust an account.',
-        q1: 'Which users are on this platform?',
-        q2: 'How do I disable a user or change their permissions?',
-        q3: 'How is a system admin different from a regular user?'
+        description: '플랫폼 사용자를 나열하고, 역할과 계정 비활성화·조정 방법을 안내해 드릴 수 있습니다.',
+        q1: '이 플랫폼에는 어떤 사용자가 있나요?',
+        q2: '사용자를 비활성화하거나 권한을 변경하려면 어떻게 하나요?',
+        q3: '시스템 관리자는 일반 사용자와 어떻게 다른가요?'
       },
       'system-global-tenant': {
-        description: 'I can explain workspace policy, default quotas, and what a new workspace inherits.',
-        q1: 'What defaults apply when someone creates a workspace?',
-        q2: 'How do I limit how many workspaces one person can create?',
-        q3: 'What is the default storage quota for a workspace?'
+        description: '공간 정책, 기본 할당량, 새 공간이 물려받는 값을 설명해 드릴 수 있습니다.',
+        q1: '누군가 공간을 만들면 어떤 기본값이 적용되나요?',
+        q2: '한 사람이 만들 수 있는 공간 수를 제한하려면 어떻게 하나요?',
+        q3: '공간의 기본 저장소 할당량은 얼마인가요?'
       },
       'system-global-runtime': {
-        description: 'I can explain how runtime, task and resource options affect background work.',
-        q1: 'Which background tasks do these runtime settings affect?',
-        q2: 'How do I limit concurrency or timeouts?',
-        q3: 'When do runtime changes take effect?'
+        description: '런타임, 작업, 리소스 옵션이 백그라운드 작업에 어떤 영향을 주는지 설명해 드릴 수 있습니다.',
+        q1: '이 런타임 설정은 어떤 백그라운드 작업에 영향을 주나요?',
+        q2: '동시 실행 수나 시간 제한은 어떻게 제한하나요?',
+        q3: '런타임 변경은 언제 적용되나요?'
       },
       'system-global-security': {
-        description: 'I can explain security policy, keys and session switches, and the risk of changing them.',
-        q1: 'What does each security switch protect?',
-        q2: 'How do I rotate or revoke a platform-level key?',
-        q3: 'Which security changes affect users who are already signed in?'
+        description: '보안 정책, 키, 세션 스위치와 변경 시의 위험을 설명해 드릴 수 있습니다.',
+        q1: '각 보안 스위치는 무엇을 보호하나요?',
+        q2: '플랫폼 수준 키는 어떻게 교체하거나 폐기하나요?',
+        q3: '어떤 보안 변경이 이미 로그인한 사용자에게 영향을 주나요?'
       },
       'system-global-other': {
-        description: 'I can explain uncategorized global settings and what to watch before changing them.',
-        q1: 'What are these uncategorized settings for?',
-        q2: 'What does changing one of them affect?',
-        q3: 'Which of these should I avoid changing in production?'
+        description: '분류되지 않은 전역 설정과 변경 전에 유의할 점을 설명해 드릴 수 있습니다.',
+        q1: '이 분류되지 않은 설정은 무엇에 쓰나요?',
+        q2: '이 중 하나를 바꾸면 무엇에 영향이 있나요?',
+        q3: '운영 환경에서 바꾸지 말아야 할 항목은 무엇인가요?'
       },
       'model-catalog': {
-        description: 'I can browse the model catalog and explain how to add a vendor model to this workspace.',
-        q1: 'Which vendors and models can I connect from the catalog?',
-        q2: 'How do I add a catalog model to this workspace?',
-        q3: 'What is still missing before I can use a vendor?'
+        description: '모델 카탈로그를 살펴보고 벤더 모델을 이 공간에 추가하는 방법을 설명해 드릴 수 있습니다.',
+        q1: '카탈로그에서 어떤 벤더와 모델을 연결할 수 있나요?',
+        q2: '카탈로그 모델을 이 공간에 어떻게 추가하나요?',
+        q3: '벤더를 사용하려면 아직 무엇이 필요한가요?'
       },
       'runtime-queues': {
-        description: 'I can show stuck task queues and how to retry failed parse or index jobs.',
-        q1: 'Which task queues are stuck right now?',
-        q2: 'How do I retry a failed parse or index job?',
-        q3: 'How do I see the jobs running in a queue?'
+        description: '막힌 작업 큐를 보여 드리고, 실패한 파싱·인덱싱 작업을 재시도하는 방법을 안내해 드릴 수 있습니다.',
+        q1: '지금 어떤 작업 큐가 막혀 있나요?',
+        q2: '실패한 파싱·인덱싱 작업은 어떻게 재시도하나요?',
+        q3: '큐에서 실행 중인 작업은 어떻게 확인하나요?'
       },
       'platform-api-keys': {
-        description: 'I can tell platform keys from workspace keys, and how to create or revoke them.',
-        q1: 'What is the difference between a platform API key and a workspace key?',
-        q2: 'How do I create a key that can only access one workspace?',
-        q3: 'How do I revoke a leaked key immediately?'
+        description: '플랫폼 키와 공간 키의 차이, 생성·폐기 방법을 설명해 드릴 수 있습니다.',
+        q1: '플랫폼 API 키와 공간 키의 차이는 무엇인가요?',
+        q2: '한 공간에만 접근할 수 있는 키는 어떻게 만드나요?',
+        q3: '유출된 키는 즉시 어떻게 폐기하나요?'
       },
       'system-audit-log': {
-        description: 'I can filter audit events, find risky actions, and say how long logs are kept.',
-        q1: 'What high-risk actions happened recently?',
-        q2: 'How do I filter audit records by person or workspace?',
-        q3: 'How long are these logs kept?'
+        description: '감사 이벤트를 필터링하고, 위험한 작업을 찾고, 로그 보존 기간을 알려 드릴 수 있습니다.',
+        q1: '최근에 어떤 고위험 작업이 있었나요?',
+        q2: '감사 기록을 사람이나 공간별로 필터링하려면 어떻게 하나요?',
+        q3: '이 로그는 얼마나 보관되나요?'
       },
       'integration-im': {
-        description: 'I can walk you through connecting Feishu or WeCom, and what to check when the bot is silent.',
-        q1: 'How do I connect Feishu or WeCom to this workspace?',
-        q2: 'How do people use an agent from the IM chat?',
-        q3: 'What should I check if the bot is not receiving messages?'
+        description: 'Feishu 또는 WeCom 연결과 봇이 응답하지 않을 때 확인할 항목을 안내해 드릴 수 있습니다.',
+        q1: 'Feishu나 WeCom을 이 공간에 어떻게 연결하나요?',
+        q2: '사람들은 IM 채팅에서 에이전트를 어떻게 사용하나요?',
+        q3: '봇이 메시지를 받지 못하면 무엇을 확인해야 하나요?'
       },
       'integration-embed': {
-        description: 'I can explain how to embed the chat widget, and which knowledge bases visitors can use.',
-        q1: 'How do I embed the chat widget on my website?',
-        q2: 'Which knowledge bases or agents can visitors use?',
-        q3: 'Which parameters do I need to change in the embed code?'
+        description: '채팅 위젯을 삽입하는 방법과 방문자가 사용할 수 있는 지식 베이스를 설명해 드릴 수 있습니다.',
+        q1: '웹사이트에 채팅 위젯을 어떻게 삽입하나요?',
+        q2: '방문자는 어떤 지식 베이스나 에이전트를 사용할 수 있나요?',
+        q3: '삽입 코드에서 어떤 매개변수를 바꿔야 하나요?'
       },
       'integration-api': {
-        description: 'I can explain how to start a chat over the API, which auth to send, and show an example.',
-        q1: 'How do I start a conversation through the API?',
-        q2: 'What authentication does a request need?',
-        q3: 'Is there a ready-made request example?'
+        description: 'API로 대화를 시작하는 방법, 필요한 인증, 예제를 설명해 드릴 수 있습니다.',
+        q1: 'API로 대화를 시작하려면 어떻게 하나요?',
+        q2: '요청에 어떤 인증이 필요한가요?',
+        q3: '바로 쓸 수 있는 요청 예제가 있나요?'
       },
       'integration-mcpserver': {
-        description: 'I can explain how to expose WeKnora-Plus as an MCP server, and which tools it offers.',
-        q1: 'How do I offer WeKnora-Plus as an MCP server?',
-        q2: 'How does an external client connect?',
-        q3: 'Which tools does this server expose?'
+        description: 'WeKnora-Plus를 MCP 서버로 제공하는 방법과 제공되는 도구를 설명해 드릴 수 있습니다.',
+        q1: 'WeKnora-Plus를 MCP 서버로 제공하려면 어떻게 하나요?',
+        q2: '외부 클라이언트는 어떻게 연결하나요?',
+        q3: '이 서버는 어떤 도구를 제공하나요?'
       },
       'integration-cli': {
-        description: 'I can walk you through installing and signing in to the CLI, and the common commands.',
-        q1: 'How do I install and sign in to the WeKnora-Plus CLI?',
-        q2: 'What knowledge-base and chat operations can the CLI do?',
-        q3: 'What are the most useful commands?'
+        description: 'CLI 설치와 로그인, 주요 명령을 안내해 드릴 수 있습니다.',
+        q1: 'WeKnora-Plus CLI는 어떻게 설치하고 로그인하나요?',
+        q2: 'CLI로 어떤 지식 베이스·채팅 작업을 할 수 있나요?',
+        q3: '가장 유용한 명령은 무엇인가요?'
       },
       'integration-chrome': {
-        description: 'I can explain what the browser extension does, how to install it, and where selected text goes.',
-        q1: 'What can the browser extension do?',
-        q2: 'How do I install and sign in to the extension?',
-        q3: 'Where does text I select in the extension get sent?'
+        description: '브라우저 확장의 기능, 설치 방법, 선택한 텍스트가 전송되는 위치를 설명해 드릴 수 있습니다.',
+        q1: '브라우저 확장은 무엇을 할 수 있나요?',
+        q2: '확장은 어떻게 설치하고 로그인하나요?',
+        q3: '확장에서 선택한 텍스트는 어디로 전송되나요?'
       },
       'integration-claw': {
-        description: 'I can explain how to connect WeKnora-Plus to Claw, and which skill to install.',
-        q1: 'How do I connect WeKnora-Plus to Claw?',
-        q2: 'Which skill do I need to install?',
-        q3: 'What can I do in Claw after it is connected?'
+        description: 'WeKnora-Plus를 Claw에 연결하는 방법과 설치할 스킬을 설명해 드릴 수 있습니다.',
+        q1: 'WeKnora-Plus를 Claw에 어떻게 연결하나요?',
+        q2: '어떤 스킬을 설치해야 하나요?',
+        q3: '연결 후 Claw에서 무엇을 할 수 있나요?'
       }
     },
     startFailed: '어시스턴트를 시작하지 못했습니다. 다시 시도해 주세요.',
@@ -1433,7 +1433,8 @@ export default {
           list_members: '현재 워크스페이스 구성원 조회'
         },
         system: {
-          get_info: '버전 및 시스템 정보 조회'
+          get_info: '버전 및 시스템 정보 조회',
+          get_components: '구성 요소 버전 조회'
         },
         web_search_provider: {
           list: '웹 검색 서비스 목록 조회',

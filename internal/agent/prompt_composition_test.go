@@ -220,3 +220,27 @@ func fmtBool(value bool) string {
 	}
 	return "off"
 }
+
+func TestWebSearchStatusFallsBackToExplicitFlagWithoutToolList(t *testing.T) {
+	// A caller that supplies options without a tool list (diagnostics,
+	// previews, non-tool flows) has no registry to consult; the explicit
+	// webSearchEnabled flag is then the only truth. Overriding it to false
+	// made custom base templates render "Disabled" for deployments whose
+	// web search was on (issue #6).
+	prompt := BuildSystemPromptWithOptions(
+		nil, true, &BuildSystemPromptOptions{}, "Web: {{web_search_status}}")
+	require.Contains(t, prompt, "Web: Enabled")
+
+	// A registry that supplied an empty list speaks for itself: web search
+	// is not registered for this turn, whatever the flag says.
+	prompt = BuildSystemPromptWithOptions(
+		nil, true, &BuildSystemPromptOptions{SelectedTools: []string{}}, "Web: {{web_search_status}}")
+	require.Contains(t, prompt, "Web: Disabled")
+
+	// The registry stays authoritative when it does list the tool.
+	prompt = BuildSystemPromptWithOptions(
+		nil, true,
+		&BuildSystemPromptOptions{SelectedTools: []string{tools.ToolWebSearch}},
+		"Web: {{web_search_status}}")
+	require.Contains(t, prompt, "Web: Enabled")
+}

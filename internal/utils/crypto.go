@@ -4,6 +4,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -99,6 +100,34 @@ func EncryptAESGCM(plaintext string, key []byte) (string, error) {
 // SYSTEM_AES_KEY) and must propagate so the system fails loudly instead of
 // silently using ciphertext as a credential.
 var ErrEncryptedDataMissingKey = errors.New("encrypted data found but SYSTEM_AES_KEY is not set or has wrong length")
+
+// TaskPayloadSealKey returns the AES-256 key used to seal task payloads
+// that carry bearer secrets (reset links, invitation links) before they
+// are stored in Redis. Queues, their RDB snapshots and any monitoring
+// that reads Redis would otherwise hold live credentials next to the
+// ciphertext-at-rest the database keeps.
+//
+// Preference order mirrors the deployment model:
+//  1. SYSTEM_AES_KEY — the deployment's long-lived encryption key;
+//  2. a domain-separated SHA-256 of JWT_SECRET — deployments that never
+//     configured AES still share a stable secret across replicas, and a
+//     random no-secret fallback would make tokens minted by one replica
+//     undecryptable on another (the same assumption JWT issuance already
+//     makes).
+//
+// Returns nil when neither secret is configured; callers must fail
+// closed rather than fall back to plaintext.
+func TaskPayloadSealKey() []byte {
+	if key := GetAESKey(); key != nil {
+		return key
+	}
+	secret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
+	if secret == "" || secret == "weknora-jwt-secret" || secret == "CHANGE-ME-jwt-secret" {
+		return nil
+	}
+	sum := sha256.Sum256([]byte("weknora:task-payload-seal:v1:" + secret))
+	return sum[:]
+}
 
 // DecryptAESGCM decrypts an AES-256-GCM encrypted string.
 // If the string lacks the enc:v1: prefix, it's treated as legacy plaintext and returned as-is.

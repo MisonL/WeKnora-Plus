@@ -311,7 +311,7 @@ func requestOrigin(req *http.Request) string {
 		return ""
 	}
 	scheme := "http"
-	if req.TLS != nil || strings.EqualFold(req.Header.Get("X-Forwarded-Proto"), "https") {
+	if secutils.TrustedProxyHTTPS(req) {
 		scheme = "https"
 	}
 	return scheme + "://" + req.Host
@@ -445,7 +445,7 @@ func setOIDCNonceCookie(c *gin.Context, nonce string) {
 	if nonce == "" {
 		return
 	}
-	secure := c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+	secure := secutils.TrustedProxyHTTPS(c.Request)
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(oidcNonceCookieName, nonce, oidcNonceCookieMaxAge, "/", "", secure, true)
 }
@@ -454,7 +454,7 @@ func setOIDCPKCECookie(c *gin.Context, verifier string) {
 	if verifier == "" {
 		return
 	}
-	secure := c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+	secure := secutils.TrustedProxyHTTPS(c.Request)
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(oidcPKCECookieName, verifier, oidcNonceCookieMaxAge, "/", "", secure, true)
 }
@@ -958,10 +958,20 @@ func (h *AuthHandler) GetAuthConfig(c *gin.Context) {
 		h.configInfo,
 		h.systemSettingSvc,
 	)
+	// mail_enabled lets the forgot-password page warn that no email can be
+	// delivered. It must not gate anything else: the request endpoint stays
+	// indistinguishable for known and unknown addresses.
+	mailEnabled := false
+	if h.systemSettingSvc != nil {
+		mailEnabled = h.systemSettingSvc.GetBool(
+			c.Request.Context(), "mail.enabled", "WEKNORA_MAIL_ENABLED", false,
+		)
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success":                  true,
 		"registration_mode":        mode,
 		"complex_password_enabled": complexPasswordEnabled,
+		"mail_enabled":             mailEnabled,
 	})
 }
 

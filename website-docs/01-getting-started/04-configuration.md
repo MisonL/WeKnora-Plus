@@ -149,6 +149,8 @@ flowchart LR
 | `AUTO_MIGRATE` | true | 启动时自动执行数据库迁移。PostgreSQL 下也控制按维度后台建 HNSW 索引，设为 `false` 时两者都不做（见[检索引擎](../03-features/05-retrieval-engines.md)） |
 | `AUTO_RECOVER_DIRTY` | true | 自动修复 golang-migrate 的 dirty 状态（上次迁移中断留下的）。手工排查迁移问题时应临时设为 false，否则启动会自动改写迁移版本记录，见[数据库与迁移](../06-development/02-database-schema.md) |
 | `WEKNORA_TRUSTED_PROXIES` | 空 | gin 信任代理 CIDR（逗号分隔） |
+| `SYSTEM_COMPONENTS_ANONYMOUS` | false | 设为 `true` 时开放匿名 `GET /health/components`：返回 app 版本与 release tag、数据库方言/迁移版本/dirty/迁移是否失败、docreader 可达性与版本、部署形态（不含 commit 哈希、构建时间与租户数据），供跳板机/监控无凭据核验部署版本；关闭时该路径返回 404。响应带 `Cache-Control: no-store`。`/health` 需由前端 nginx 或 Ingress 转发到 app（仓库自带配置已包含）。`reachable` 表示探测是否得到 docreader 的应答（无应答即 `false`，验收脚本据此失败）；docreader 版本仅 gRPC 传输、且 docreader 镜像带 build identity 时提供；HTTP 传输或上游旧版 docreader 会报可达但版本为空 |
+| `WEKNORA_MAIL_ENABLED` / `WEKNORA_SMTP_*` | 关闭 | 出站邮件（邀请注册、验证码、密码重置；系统设置页「邮件」分组亦可配置，数据库值优先）。`WEKNORA_SMTP_HOST/PORT/SECURITY/USERNAME/PASSWORD/FROM/FROM_NAME/TIMEOUT_SECONDS`；`SECURITY` 取 `starttls`（默认）/`ssl`/`plain`。口令在设置页保存时用 `SYSTEM_AES_KEY` 加密，任何接口与日志均不回显；经环境变量提供时为明文。`WEKNORA_MAIL_RATE_LIMIT_PER_DOMAIN_HOUR` 限制单收件域每小时发送量（默认 60，内存计数、多副本各自统计）。设置页提供「发送测试邮件」并显示本副本最近发送结果 |
 | `MAX_SKILL_BUNDLE_SIZE_MB` | 256 MiB（默认不小于 MAX_FILE_SIZE_MB，上限 512 MiB） | 技能 ZIP 上传与来源下载上限；反向代理请求体限制也需足够大 |
 | `MAX_FILE_SIZE_MB` | 50 | 上传文件大小限制（app/frontend/docreader 三处共用）；Helm 部署使用 `global.maxFileSizeMB` |
 | `UPLOAD_MAX_CONCURRENCY` | 2 | 同时接受的知识库文档上传请求数；超出返回 429（带 `Retry-After`），客户端稍后重试 |

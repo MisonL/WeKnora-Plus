@@ -1,7 +1,7 @@
 # 桌面客户端（WeKnora Lite Desktop）
 
-::: warning 尚未正式发布
-桌面应用目前没有随 Release 提供安装包，需按[安装部署](../01-getting-started/02-installation.md)自行构建。
+::: warning 发布状态
+r35 起 GitHub Release 提供 Linux amd64 与 Windows x64 桌面安装包；macOS universal DMG 依赖 GitHub 托管的 macOS runner，容量不足时在同一个 Release 上补传。r34 及更早的 Release 不含桌面产物，需按[安装部署](../01-getting-started/02-installation.md)自行构建。
 :::
 
 WeKnora Lite 桌面应用基于 [Wails v2](https://wails.io)，在桌面进程中运行 Go 后端，使用 SQLite 和本地文件存储。启动后可管理知识库并进行检索问答，无需 Docker 或外部数据库。源码位于 `cmd/desktop/`，基础能力与[单二进制 Lite](../01-getting-started/02-installation.md)一致；桌面版另外提供免登录启动，以及在 macOS 上运行智能体命令的[本机沙箱](../03-features/22-skills-sandbox.md#lite-host)。
@@ -40,15 +40,16 @@ flowchart LR
 - 若偏好项 `http_bind_public` 为 `true`，则改为监听 `0.0.0.0`，并通过 `desktopPreferredLANIPv4()` 探测一个非回环 IPv4（优先私网地址），拼出 `http://<LAN-IP>:<port>/api/v1` 供局域网内其他设备调用。
 - 反向代理与 WebView 的 API 调用始终走回环地址 `http://127.0.0.1:<port>`，不会以 `0.0.0.0` 作为拨号目标。
 
-### 数据存储位置（macOS .app 运行时）
+### 数据存储位置（打包运行时）
 
-`main.go` 的 `configureDesktopStorage()` 在检测到从 `.app/Contents/MacOS` 运行时：
+`main.go` 的 `configureDesktopStorage()` 在安装目录不可写的平台上把数据目录移出安装目录：
 
-- 数据目录定为 `~/Library/Application Support/WeKnora Lite/`（名称取自 .app bundle 名）。
-- SQLite 数据库：`.../data/weknora.db`（通过设置 `DB_PATH` 环境变量注入）。
-- 本地文件存储：`.../data/files`（`LOCAL_STORAGE_BASE_DIR`）。
-- `migrateLegacyDesktopData()` 会把旧版存放在 `.app/Contents/Resources/data` 里的数据一次性迁移到 Application Support。
-- 工作目录会切到 `.app/Contents/Resources`，以便读取打包进去的 `config/config.yaml`、`.env`、`migrations/sqlite` 与 `web/` 前端资源。
+- macOS（从 `.app/Contents/MacOS` 运行）：`~/Library/Application Support/WeKnora-Plus Lite/`（名称优先取自 .app bundle 名）。
+- Windows（默认安装到 Program Files，标准用户不可写）：`%LOCALAPPDATA%\WeKnora-Plus\WeKnora-Plus Lite\`；`LOCALAPPDATA` 缺失时退回用户配置目录。
+- SQLite 数据库：`<数据目录>/data/weknora.db`（通过设置 `DB_PATH` 环境变量注入）。
+- 本地文件存储：`~/.weknora/data/files`（`LOCAL_STORAGE_BASE_DIR`，各平台一致）。
+- `migrateLegacyDesktopData()` 会把旧版留在安装目录 `data/` 下的数据一次性迁移到上述目录；跨卷无法重命名时按复制回退，并保留只读的原始目录。
+- 工作目录会切到安装目录（macOS 为 `.app/Contents/Resources`），以便读取打包进去的 `config/config.yaml`、`.env`、`migrations/sqlite` 与 `web/` 前端资源。
 
 ## 主要源码文件 {#_2-主要源码文件}
 

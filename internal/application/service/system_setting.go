@@ -93,6 +93,11 @@ type settingSpec struct {
 	// (e.g. asynq worker pool size). The UI shows a restart badge; the
 	// service persists the flag on first write.
 	RequiresRestart bool
+	// Secret marks values that must never leave the process in plaintext:
+	// Update encrypts them with SYSTEM_AES_KEY before persisting, rows carry
+	// is_secret=true from the first write, Summarize hides them, and the
+	// audit trail records "***" instead of old/new values.
+	Secret bool
 }
 
 // registry pins the set of legal keys. Expanding it is a deliberate,
@@ -143,6 +148,115 @@ var registry = map[string]settingSpec{
 		Category: "auth",
 		Description: "注册模式。self_serve = 开放注册；invite_register = 仅持有效邀请链接的新用户可注册；" +
 			"invite_only = 禁止注册，邀请仅供已有账号加入空间。保存后立即生效。",
+	},
+	// Outbound mail (issue #14). Values are read on every send, so edits
+	// take effect immediately. The password is a registry-declared secret:
+	// it is encrypted with SYSTEM_AES_KEY before it ever reaches the DB.
+	"mail.enabled": {
+		Type:        "bool",
+		EnvName:     "WEKNORA_MAIL_ENABLED",
+		Default:     false,
+		Category:    "mail",
+		Description: "是否启用出站邮件（邀请、验证码、密码重置等异步发送）。关闭时业务侧跳过发送并记录原因；管理员测试发送不受此开关限制，便于配置阶段自检。修改后立即生效。",
+	},
+	"mail.transport": {
+		Type:     "string",
+		EnvName:  "WEKNORA_MAIL_TRANSPORT",
+		Default:  "smtp",
+		Enum:     []string{"smtp", "wecom"},
+		Category: "mail",
+		Description: "出站邮件通道。smtp = 使用下方 SMTP 配置发送；" +
+			"wecom = 通过企业微信应用邮箱接口发送（需配置 mail.wecom.*，" +
+			"发件人为应用邮箱账号，无需 SMTP）。修改后立即生效。",
+	},
+	"mail.smtp.host": {
+		Type:        "string",
+		EnvName:     "WEKNORA_SMTP_HOST",
+		Default:     "",
+		Category:    "mail",
+		Description: "SMTP 服务器主机名或 IP。留空表示未配置，发送时会明确报错。",
+	},
+	"mail.smtp.port": {
+		Type:        "int",
+		EnvName:     "WEKNORA_SMTP_PORT",
+		Default:     int64(587),
+		Category:    "mail",
+		Description: "SMTP 端口。STARTTLS 常用 587，隐式 TLS(SSL) 常用 465，明文常用 25。范围 1-65535。",
+	},
+	"mail.smtp.security": {
+		Type:        "string",
+		EnvName:     "WEKNORA_SMTP_SECURITY",
+		Default:     "starttls",
+		Enum:        []string{"starttls", "ssl", "plain"},
+		Category:    "mail",
+		Description: "连接安全模式。starttls = 明文连接后升级 TLS（推荐）；ssl = 一连接即 TLS（隐式 TLS）；plain = 不加密，仅限可信内网自建中继。",
+	},
+	"mail.smtp.username": {
+		Type:        "string",
+		EnvName:     "WEKNORA_SMTP_USERNAME",
+		Default:     "",
+		Category:    "mail",
+		Description: "SMTP 认证用户名。留空表示不认证（仅适用于允许匿名投递的内网中继）。",
+	},
+	"mail.smtp.password": {
+		Type:        "string",
+		EnvName:     "WEKNORA_SMTP_PASSWORD",
+		Default:     "",
+		Category:    "mail",
+		Secret:      true,
+		Description: "SMTP 认证口令。保存时使用 SYSTEM_AES_KEY 加密存储；接口、审计与日志均不回显。未配置 SYSTEM_AES_KEY 时拒绝保存非空口令。",
+	},
+	"mail.smtp.from": {
+		Type:        "string",
+		EnvName:     "WEKNORA_SMTP_FROM",
+		Default:     "",
+		Category:    "mail",
+		Description: "发件人邮箱地址，同时用作 SMTP 信封 MAIL FROM。多数服务商要求与认证账号同域。",
+	},
+	"mail.smtp.from_name": {
+		Type:        "string",
+		EnvName:     "WEKNORA_SMTP_FROM_NAME",
+		Default:     "",
+		Category:    "mail",
+		Description: "发件人显示名称（可留空）。",
+	},
+	"mail.smtp.timeout_seconds": {
+		Type:        "int",
+		EnvName:     "WEKNORA_SMTP_TIMEOUT_SECONDS",
+		Default:     int64(15),
+		Category:    "mail",
+		Description: "单次 SMTP 连接与发送的总超时（秒），范围 1-120。超时会计入失败分类 timeout。",
+	},
+	"mail.rate_limit_per_domain_hour": {
+		Type:        "int",
+		EnvName:     "WEKNORA_MAIL_RATE_LIMIT_PER_DOMAIN_HOUR",
+		Default:     int64(60),
+		Category:    "mail",
+		Description: "同一收件域每小时最大发送量，防止部署被当作垃圾邮件中继。内存计数，多副本各自统计；每副本最多跟踪 4096 个不同收件域，超出后新域直接返回 rate_limited。范围 1-10000。",
+	},
+	// 企业微信应用邮箱通道（mail.transport=wecom）。发件人固定为应用
+	// 邮箱账号，由企业微信分配给应用；无需配置 From。
+	"mail.wecom.corp_id": {
+		Type:        "string",
+		EnvName:     "WEKNORA_WECOM_CORP_ID",
+		Default:     "",
+		Category:    "mail",
+		Description: "企业微信企业 ID（我的企业 → 企业信息中的 CorpID）。mail.transport=wecom 时必填。",
+	},
+	"mail.wecom.agent_secret": {
+		Type:        "string",
+		EnvName:     "WEKNORA_WECOM_AGENT_SECRET",
+		Default:     "",
+		Category:    "mail",
+		Secret:      true,
+		Description: "企微自建应用 secret（该应用须已在管理端「协作 → 邮件」加入可调用接口的应用）。保存时使用 SYSTEM_AES_KEY 加密存储；接口、审计与日志均不回显。",
+	},
+	"mail.wecom.timeout_seconds": {
+		Type:        "int",
+		EnvName:     "WEKNORA_WECOM_TIMEOUT_SECONDS",
+		Default:     int64(15),
+		Category:    "mail",
+		Description: "企微邮件接口单次发送（含 token 刷新）的总超时（秒），范围 1-120。超时会计入失败分类 timeout。",
 	},
 	"auth.default_tenant_mode": {
 		Type:     "string",
@@ -670,7 +784,7 @@ func (s *systemSettingService) GetInt(ctx context.Context, key string, envName s
 				return v
 			}
 		}
-		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as int, falling back", key, string(raw))
+		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as int, falling back", key, rawForLog(key, raw))
 	}
 	if envName != "" {
 		if v := os.Getenv(envName); v != "" {
@@ -682,6 +796,16 @@ func (s *systemSettingService) GetInt(ctx context.Context, key string, envName s
 	return def
 }
 
+// rawForLog redacts a raw setting value whose key the registry declares
+// secret. Parse-failure warnings must not echo credentials (plaintext or
+// ciphertext) into the log sink when a row is malformed.
+func rawForLog(key string, raw types.JSON) string {
+	if spec, ok := registry[key]; ok && spec.Secret {
+		return "<redacted>"
+	}
+	return string(raw)
+}
+
 // GetString resolves a string setting. Same priority + degradation as GetInt.
 func (s *systemSettingService) GetString(ctx context.Context, key string, envName string, def string) string {
 	if raw, ok := s.resolveRaw(ctx, key); ok {
@@ -689,7 +813,7 @@ func (s *systemSettingService) GetString(ctx context.Context, key string, envNam
 		if err := json.Unmarshal(raw, &v); err == nil {
 			return v
 		}
-		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as string, falling back", key, string(raw))
+		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as string, falling back", key, rawForLog(key, raw))
 	}
 	if envName != "" {
 		if v := os.Getenv(envName); v != "" {
@@ -707,7 +831,7 @@ func (s *systemSettingService) GetBool(ctx context.Context, key string, envName 
 		if err := json.Unmarshal(raw, &v); err == nil {
 			return v
 		}
-		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as bool, falling back", key, string(raw))
+		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as bool, falling back", key, rawForLog(key, raw))
 	}
 	if envName != "" {
 		if v := os.Getenv(envName); v != "" {
@@ -739,7 +863,8 @@ func (s *systemSettingService) GetStringList(ctx context.Context, key string, en
 			}
 			return v
 		}
-		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as string_list, falling back", key, string(raw))
+		safeRaw := rawForLog(key, raw)
+		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as string_list, falling back", key, safeRaw)
 	}
 	if envName != "" {
 		if raw := os.Getenv(envName); raw != "" {
@@ -831,6 +956,7 @@ func (s *systemSettingService) List(ctx context.Context) ([]*types.SystemSetting
 		spec := registry[key]
 		if row := byKey[key]; row != nil {
 			row.Enum = spec.Enum
+			row.IsSecret = row.IsSecret || spec.Secret
 			if isBootstrapDefaultRow(row, spec) {
 				row.Value = s.fallbackJSONForSpec(key, spec)
 			}
@@ -871,6 +997,7 @@ func (s *systemSettingService) Get(ctx context.Context, key string) (*types.Syst
 	}
 	if row != nil {
 		row.Enum = spec.Enum
+		row.IsSecret = row.IsSecret || spec.Secret
 		if isBootstrapDefaultRow(row, spec) {
 			row.Value = s.fallbackJSONForSpec(key, spec)
 		}
@@ -885,12 +1012,15 @@ func (s *systemSettingService) virtualSetting(key string, spec settingSpec) *typ
 		category = "general"
 	}
 	return &types.SystemSetting{
-		Key:             key,
-		Value:           s.fallbackJSONForSpec(key, spec),
-		ValueType:       spec.Type,
-		Category:        category,
-		Description:     spec.Description,
-		IsSecret:        false,
+		Key:         key,
+		Value:       s.fallbackJSONForSpec(key, spec),
+		ValueType:   spec.Type,
+		Category:    category,
+		Description: spec.Description,
+		// Env/default-backed rows carry the registry's secret flag too;
+		// otherwise a value supplied through WEKNORA_SMTP_PASSWORD would be
+		// listed to the management UI in plaintext.
+		IsSecret:        spec.Secret,
 		RequiresRestart: spec.RequiresRestart,
 		LastModifiedBy:  "",
 		Enum:            spec.Enum,
@@ -1031,6 +1161,33 @@ func (s *systemSettingService) Update(ctx context.Context, key string, rawValue 
 		return nil, fmt.Errorf("invalid value for %q: %w", key, err)
 	}
 
+	// Secret settings are encrypted before they touch the DB. Fail closed
+	// when a non-empty plaintext arrives without SYSTEM_AES_KEY: storing it
+	// verbatim would silently downgrade the deployment's secret handling.
+	// Values that already carry the enc:v1: prefix pass through unchanged so
+	// resubmitting a stored ciphertext cannot double-encrypt it.
+	if spec.Secret {
+		plain, ok := rawValue.(string)
+		if !ok {
+			return nil, fmt.Errorf("invalid value for %q (expected string)", key)
+		}
+		if plain != "" && !strings.HasPrefix(plain, utils.EncPrefix) {
+			aesKey := utils.GetAESKey()
+			if aesKey == nil {
+				return nil, fmt.Errorf(
+					"cannot store secret setting %q: SYSTEM_AES_KEY is not configured", key)
+			}
+			encrypted, err := utils.EncryptAESGCM(plain, aesKey)
+			if err != nil {
+				return nil, fmt.Errorf("encrypt secret setting %q: %w", key, err)
+			}
+			encoded, err = encodeForType(spec.Type, encrypted)
+			if err != nil {
+				return nil, fmt.Errorf("invalid value for %q (expected %s): %w", key, spec.Type, err)
+			}
+		}
+	}
+
 	// Capture pre-image for the audit log — pulled fresh, not from
 	// any cache, so concurrent admin edits race-fairly (last writer
 	// wins, audit reflects what was actually replaced).
@@ -1042,7 +1199,11 @@ func (s *systemSettingService) Update(ctx context.Context, key string, rawValue 
 		oldValue = prev.Value
 		category = prev.Category
 		description = prev.Description
-		isSecret = prev.IsSecret
+		// Merge rather than inherit: a row written before the registry
+		// declared the key secret (hand-inserted or pre-registry) must pick
+		// the flag up on its next Update, or the post-Update response would
+		// hand back the new ciphertext.
+		isSecret = prev.IsSecret || spec.Secret
 		requiresRestart = prev.RequiresRestart
 	} else {
 		// First-write path: derive category/description from registry
@@ -1054,6 +1215,10 @@ func (s *systemSettingService) Update(ctx context.Context, key string, rawValue 
 		}
 		description = spec.Description
 		requiresRestart = spec.RequiresRestart
+		// Registry-declared secrets must be is_secret from the very first
+		// write; waiting for a seeded row would expose the value through
+		// the management API until someone noticed.
+		isSecret = spec.Secret
 	}
 
 	row := &types.SystemSetting{
@@ -1098,7 +1263,13 @@ func (s *systemSettingService) Update(ctx context.Context, key string, rawValue 
 	s.dispatchSideEffects(ctx, key)
 
 	s.publishChange(ctx, key)
-	s.emitChangeAudit(ctx, key, spec.Type, oldValue, encoded)
+	auditOldValue, auditNewValue := oldValue, encoded
+	if spec.Secret {
+		// Never let a secret's plaintext or ciphertext reach the audit trail.
+		auditOldValue = types.JSON(`"***"`)
+		auditNewValue = types.JSON(`"***"`)
+	}
+	s.emitChangeAudit(ctx, key, spec.Type, auditOldValue, auditNewValue)
 	return persisted, nil
 }
 
@@ -1143,7 +1314,11 @@ func (s *systemSettingService) Reset(ctx context.Context, key string) error {
 	// is intentionally null to flag this as a reset (vs an Update
 	// which always writes a concrete new_value).
 	if deleted && prev != nil {
-		s.emitChangeAudit(ctx, key, spec.Type, prev.Value, nil)
+		auditOldValue := prev.Value
+		if spec.Secret {
+			auditOldValue = types.JSON(`"***"`)
+		}
+		s.emitChangeAudit(ctx, key, spec.Type, auditOldValue, nil)
 	}
 	return nil
 }
@@ -1388,6 +1563,38 @@ func validateRegistryEntry(key string, rawValue any) error {
 		}
 		if n < 1 {
 			return errors.New("concurrency must be at least 1")
+		}
+	case "mail.smtp.port":
+		n, err := coerceToPositiveInt64(rawValue)
+		if err != nil {
+			return err
+		}
+		if n < 1 || n > 65535 {
+			return errors.New("SMTP port must be between 1 and 65535")
+		}
+	case "mail.smtp.timeout_seconds":
+		n, err := coerceToPositiveInt64(rawValue)
+		if err != nil {
+			return err
+		}
+		if n < 1 || n > 120 {
+			return errors.New("SMTP timeout must be between 1 and 120 seconds")
+		}
+	case "mail.wecom.timeout_seconds":
+		n, err := coerceToPositiveInt64(rawValue)
+		if err != nil {
+			return err
+		}
+		if n < 1 || n > 120 {
+			return errors.New("WeCom timeout must be between 1 and 120 seconds")
+		}
+	case "mail.rate_limit_per_domain_hour":
+		n, err := coerceToPositiveInt64(rawValue)
+		if err != nil {
+			return err
+		}
+		if n < 1 || n > 10000 {
+			return errors.New("mail rate limit must be between 1 and 10000 per hour")
 		}
 	case "ssrf.whitelist":
 		// Coerce into the same shape encodeForType produced. We don't

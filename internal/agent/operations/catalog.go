@@ -358,7 +358,7 @@ var readOnlyRouteAreas = map[string]bool{
 	"sessions":  true,
 	"messages":  true,
 	"artifacts": true,
-	"system":    true, // Only info and parser-engines are reachable; see parseRoute.
+	"system":    true, // Only info, components and parser-engines are reachable; see parseRoute.
 }
 
 // forbiddenRouteSegments are refused anywhere inside an allowed area:
@@ -757,7 +757,7 @@ func parseRoute(route string) (map[string]bool, string, error) {
 	area, _, _ := strings.Cut(rest, "/")
 	currentWorkspace := rest == "tenants/current" || rest == "tenants/current/members"
 	allowed := allowedRouteAreas[area] || rest == "system/parser-engines" || rest == "system/info" ||
-		currentWorkspace || systemAdminReadRoute(rest)
+		rest == "system/components" || currentWorkspace || systemAdminReadRoute(rest)
 	if !allowed || (area == "sandbox-configs" && !sandboxSkillsRoute(rest)) {
 		return nil, "", fmt.Errorf("route %q is outside the areas an agent may reach", route)
 	}

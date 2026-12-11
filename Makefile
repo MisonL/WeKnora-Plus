@@ -171,6 +171,7 @@ docker-build-frontend:
 		--build-context root=. \
 		--build-arg VITE_FRONTEND_VERSION="$$RELEASE_VERSION" \
 		--build-arg VITE_FRONTEND_COMMIT="$$COMMIT_ID" \
+		--build-arg VITE_RELEASE_TAG="$$RELEASE_TAG" \
 		--build-arg RELEASE_TAG_ARG="$$RELEASE_TAG" \
 		--build-arg RELEASE_VERSION_ARG="$$RELEASE_VERSION" \
 		--build-arg UPSTREAM_VERSION_ARG="$$UPSTREAM_VERSION" \
@@ -323,7 +324,11 @@ build-prod:
 build-lite:
 	@if [ -f frontend/package.json ] && [ "$${SKIP_FRONTEND:-}" != "1" ]; then \
 		echo ">> Building frontend for Lite..."; \
-		(cd frontend && npm ci --prefer-offline && npm run build) && \
+		eval "$$(./scripts/get_version.sh env)"; \
+		( export VITE_FRONTEND_VERSION="$$RELEASE_VERSION" \
+		         VITE_FRONTEND_COMMIT="$$COMMIT_ID" \
+		         VITE_RELEASE_TAG="$$RELEASE_TAG"; \
+		  cd frontend && npm ci --prefer-offline && npm run build ) && \
 		rm -rf web && cp -r frontend/dist web; \
 	elif [ "$${SKIP_FRONTEND:-}" = "1" ]; then \
 		echo ">> Skipping frontend (SKIP_FRONTEND=1)"; \

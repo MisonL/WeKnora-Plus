@@ -17,6 +17,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/ratelimit"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	secutils "github.com/Tencent/WeKnora/internal/utils"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 )
@@ -272,7 +273,7 @@ func embedRequestOriginAllowed(c *gin.Context, origin string, allowed []string) 
 	// HTTP deployments and older webviews may omit Fetch Metadata. Compare with
 	// the transport origin; the frontend proxy preserves Host including its port.
 	scheme := "http"
-	if c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https" {
+	if secutils.TrustedProxyHTTPS(c.Request) {
 		scheme = "https"
 	}
 	if expected, err := embedpolicy.NormalizeOrigin(scheme + "://" + c.Request.Host); err == nil {

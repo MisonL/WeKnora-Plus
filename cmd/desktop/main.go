@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -402,7 +404,19 @@ func main() {
 		Width:         1280,
 		Height:        800,
 		DisableResize: false,
-		Menu:          AppMenu,
+		// A second launch would open the same SQLite database from a second
+		// process; focus the existing window instead.
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId: "com.misonl.weknora-plus-lite",
+			OnSecondInstanceLaunch: func(_ options.SecondInstanceData) {
+				if app.ctx == nil {
+					return
+				}
+				wailsruntime.WindowShow(app.ctx)
+				wailsruntime.WindowUnminimise(app.ctx)
+			},
+		},
+		Menu: AppMenu,
 		AssetServer: &assetserver.Options{
 			Handler: proxy,
 		},
@@ -438,28 +452,60 @@ func main() {
 	}
 }
 
+// configureDesktopStorage points DB_PATH at a per-user writable directory on
+// platforms whose install location is read-only: the app bundle's Resources
+// on macOS, Program Files on Windows. Without it a standard Windows user
+// cannot create the SQLite file and the app fails to start.
 func configureDesktopStorage(execPath string) {
-	if execPath == "" || !strings.Contains(execPath, ".app/Contents/MacOS") {
+	dataRoot, legacyResourcesDir, ok := desktopWritableDataRoot(goruntime.GOOS, execPath, os.Getenv("LOCALAPPDATA"))
+	if !ok {
 		return
 	}
 
-	appSupportDir, err := defaultMacAppSupportDir(execPath)
-	if err != nil {
-		logger.Warnf(context.Background(), "Failed to resolve app support dir: %v", err)
-		return
-	}
-
-	legacyResourcesDir := filepath.Join(filepath.Dir(filepath.Dir(execPath)), "Resources")
-	targetDataDir := filepath.Join(appSupportDir, "data")
+	targetDataDir := filepath.Join(dataRoot, "data")
 	migrateLegacyDesktopData(legacyResourcesDir, targetDataDir)
 
-	dbPath := resolveDesktopDataPath(os.Getenv("DB_PATH"), filepath.Join("data", "weknora.db"), appSupportDir)
+	dbPath := resolveDesktopDataPath(os.Getenv("DB_PATH"), filepath.Join("data", "weknora.db"), dataRoot)
 
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		logger.Warnf(context.Background(), "Failed to create desktop DB directory %s: %v", filepath.Dir(dbPath), err)
 	}
 
 	_ = os.Setenv("DB_PATH", dbPath)
+}
+
+// desktopWritableDataRoot returns the per-user directory that should hold
+// desktop data, plus the legacy directory whose data/ child may need to move
+// (the .app Resources dir on macOS, the install dir on Windows).
+func desktopWritableDataRoot(goos, execPath, localAppData string) (string, string, bool) {
+	switch goos {
+	case "darwin":
+		if execPath == "" || !strings.Contains(execPath, ".app/Contents/MacOS") {
+			return "", "", false
+		}
+		appSupportDir, err := defaultMacAppSupportDir(execPath)
+		if err != nil {
+			logger.Warnf(context.Background(), "Failed to resolve app support dir: %v", err)
+			return "", "", false
+		}
+		legacyResourcesDir := filepath.Join(filepath.Dir(filepath.Dir(execPath)), "Resources")
+		return appSupportDir, legacyResourcesDir, true
+	case "windows":
+		base := strings.TrimSpace(localAppData)
+		if base == "" {
+			dir, err := os.UserConfigDir()
+			if err != nil {
+				logger.Warnf(context.Background(), "Failed to resolve per-user app data dir: %v", err)
+				return "", "", false
+			}
+			base = dir
+		}
+		// Early builds kept data next to the executable in Program Files
+		// (writable only for administrators); migrate it when present.
+		return filepath.Join(base, "WeKnora-Plus", "WeKnora-Plus Lite"), filepath.Dir(execPath), true
+	default:
+		return "", "", false
+	}
 }
 
 // configureDesktopFileStorage points Lite file uploads at ~/.weknora/data/files.
@@ -478,14 +524,34 @@ func configureDesktopFileStorage(execPath string) {
 	if !useDesktopFilesDir(raw) {
 		return
 	}
-	if appSupport, err := defaultMacAppSupportDir(execPath); err == nil {
-		migrateDesktopFiles(legacyDesktopFilesDir(raw, appSupport), filesPath)
+	for _, legacy := range desktopLegacyFilesDirs(goruntime.GOOS, execPath, raw) {
+		migrateDesktopFiles(legacy, filesPath)
 	}
 	if err := os.MkdirAll(filesPath, 0o755); err != nil {
 		logger.Warnf(context.Background(), "Failed to create desktop files directory %s: %v", filesPath, err)
 		return
 	}
 	_ = os.Setenv("LOCAL_STORAGE_BASE_DIR", filesPath)
+}
+
+// desktopLegacyFilesDirs lists where earlier builds of this platform stored
+// uploads when the relative default applied: next to the executable
+// (Program Files) on Windows; under the bundle's Application Support layout
+// on macOS (and wails dev on any platform, which keeps the previous
+// behavior).
+func desktopLegacyFilesDirs(goos, execPath, raw string) []string {
+	if goos == "windows" {
+		if execPath != "" {
+			// The previous build resolved the relative default against the
+			// working directory it chdir'd to: the install dir.
+			return []string{legacyDesktopFilesDir(raw, filepath.Dir(execPath))}
+		}
+		return nil
+	}
+	if appSupport, err := defaultMacAppSupportDir(execPath); err == nil {
+		return []string{legacyDesktopFilesDir(raw, appSupport)}
+	}
+	return nil
 }
 
 func desktopLocalFilesDir(home string) string {
@@ -534,7 +600,15 @@ func migrateDesktopFiles(oldDir, newDir string) {
 		return
 	}
 	if err := os.Rename(oldDir, newDir); err != nil {
-		logger.Warnf(context.Background(), "Failed to migrate desktop files from %s to %s: %v", oldDir, newDir, err)
+		// The legacy directory may sit on another volume or a read-only
+		// install location (Program Files); copy instead.
+		if copyErr := copyMigrationTree(oldDir, newDir); copyErr != nil {
+			logger.Warnf(context.Background(),
+				"Failed to migrate desktop files from %s to %s: %v (copy: %v)",
+				oldDir, newDir, err, copyErr)
+			return
+		}
+		logger.Infof(context.Background(), "Copied desktop files to %s (original kept)", newDir)
 	}
 }
 
@@ -673,10 +747,69 @@ func migrateLegacyDesktopData(resourcesDir, targetDataDir string) {
 		return
 	}
 	if err := os.Rename(legacyDataDir, targetDataDir); err != nil {
-		logger.Warnf(context.Background(), "Failed to migrate legacy desktop data from %s to %s: %v", legacyDataDir, targetDataDir, err)
+		// Program Files and the per-user data root may sit on different
+		// volumes, where rename cannot move the tree.
+		if copyErr := copyMigrationTree(legacyDataDir, targetDataDir); copyErr != nil {
+			logger.Warnf(context.Background(),
+				"Failed to migrate legacy desktop data from %s to %s: %v (copy: %v)",
+				legacyDataDir, targetDataDir, err, copyErr)
+			return
+		}
+		logger.Infof(context.Background(), "Copied legacy desktop data to %s (original kept)", targetDataDir)
 		return
 	}
 	logger.Infof(context.Background(), "Migrated legacy desktop data to %s", targetDataDir)
+}
+
+// copyMigrationTree copies into a sibling .partial directory and renames it
+// into place, so an interrupted copy never leaves a half-populated
+// destination that a later startup would mistake for a finished migration.
+func copyMigrationTree(src, dst string) error {
+	partial := dst + ".partial"
+	if err := os.RemoveAll(partial); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	if err := copyTree(src, partial); err != nil {
+		_ = os.RemoveAll(partial)
+		return err
+	}
+	if err := os.Rename(partial, dst); err != nil {
+		_ = os.RemoveAll(partial)
+		return err
+	}
+	return nil
+}
+
+// copyTree copies a directory tree for cases where os.Rename cannot move it.
+func copyTree(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, info.Mode().Perm())
+	})
 }
 
 func listenWithRetry(addr string, maxRetries int, baseDelay time.Duration) (net.Listener, error) {

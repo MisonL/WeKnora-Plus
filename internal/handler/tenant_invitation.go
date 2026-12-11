@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -13,11 +15,17 @@ import (
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/config"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
+	"github.com/Tencent/WeKnora/internal/infrastructure/mailer"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 )
+
+// invitationEmailTimeout bounds the detached notification goroutine: the
+// invitee notification is best-effort and must never hold a lookup or an
+// asynq client call indefinitely.
+const invitationEmailTimeout = 30 * time.Second
 
 // TenantInvitationHandler exposes the tenant-scoped CRUD on the
 // `tenant_invitations` table plus the user-self-service inbox endpoints
@@ -30,6 +38,7 @@ type TenantInvitationHandler struct {
 	tenantService     interfaces.TenantService
 	memberService     interfaces.TenantMemberService
 	systemSettingSvc  interfaces.SystemSettingService
+	mailSvc           interfaces.MailService
 	configInfo        *config.Config
 }
 
@@ -44,6 +53,7 @@ func NewTenantInvitationHandler(
 	tenantService interfaces.TenantService,
 	memberService interfaces.TenantMemberService,
 	systemSettingSvc interfaces.SystemSettingService,
+	mailSvc interfaces.MailService,
 	configInfo *config.Config,
 ) *TenantInvitationHandler {
 	return &TenantInvitationHandler{
@@ -52,6 +62,7 @@ func NewTenantInvitationHandler(
 		tenantService:     tenantService,
 		memberService:     memberService,
 		systemSettingSvc:  systemSettingSvc,
+		mailSvc:           mailSvc,
 		configInfo:        configInfo,
 	}
 }
@@ -338,6 +349,13 @@ func (h *TenantInvitationHandler) CreateInvitation(c *gin.Context) {
 			usersByID[u.ID] = u
 		}
 	}
+	inviterName := ""
+	if invitedBy != nil {
+		if u := usersByID[*invitedBy]; u != nil {
+			inviterName = u.Username
+		}
+	}
+	h.enqueueInvitationEmail(ctx, inv, user, inviterName)
 	resp := projectInvitation(inv, usersByID, nil)
 	c.JSON(http.StatusCreated, gin.H{
 		"success": true,
@@ -381,6 +399,86 @@ func (h *TenantInvitationHandler) autoAcceptInvitationAndRespond(
 		}
 	}
 	writeAddMemberSuccess(c, user, member)
+}
+
+// enqueueInvitationEmail notifies the invitee that a pending invitation
+// exists. Best-effort by design: the invitation row is the source of
+// truth, and a mail outage must never fail the API call that created it.
+// The message carries only the login entry point — per-user invitation
+// rows have no share token, so acceptance happens in the in-app inbox.
+func (h *TenantInvitationHandler) enqueueInvitationEmail(
+	ctx context.Context,
+	inv *types.TenantInvitation,
+	invitee *types.User,
+	inviterName string,
+) {
+	if h.mailSvc == nil || inv == nil || invitee == nil || invitee.Email == "" {
+		return
+	}
+	// The default mail.enabled is false. Avoid hydrating tenant/inviter and
+	// building Vars for an enqueue that would be a no-op anyway.
+	if h.systemSettingSvc != nil &&
+		!h.systemSettingSvc.GetBool(ctx, "mail.enabled", "WEKNORA_MAIL_ENABLED", false) {
+		return
+	}
+	base := frontendBaseURLFor(h.configInfo)
+	parsedBase, err := url.Parse(base)
+	if err != nil || parsedBase.Scheme == "" || parsedBase.Host == "" {
+		// A host-relative /login is useless in a mail client. The share-link
+		// flow tolerates it only because the owner copies the link in-app;
+		// email must not send a broken URL, and guessing the origin from the
+		// request Host would trust a possibly spoofed header.
+		logger.Warnf(ctx,
+			"invitation %d: no absolute FRONTEND_BASE_URL; skipping notification email", inv.ID)
+		return
+	}
+	// Everything left is slow and best-effort: a tenant-name lookup and an
+	// asynq enqueue (a Redis round-trip). Run it on a detached goroutine so
+	// a stalled Redis or tenant row never delays the 201 the creator is
+	// waiting on; the request context dies with the response, hence
+	// WithoutCancel + an explicit budget.
+	notifyCtx, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx), invitationEmailTimeout)
+	go func() {
+		defer cancel()
+		// Recovery middleware never sees this goroutine; an unrecovered
+		// panic here would kill the whole process.
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Warnf(notifyCtx,
+					"invitation %d: notification goroutine panicked: %v", inv.ID, r)
+			}
+		}()
+		tenantName := ""
+		if h.tenantService != nil {
+			tenant, tenantErr := h.tenantService.GetTenantByID(notifyCtx, inv.TenantID)
+			if tenantErr != nil {
+				logger.Warnf(notifyCtx, "invitation %d: tenant name lookup failed: %v", inv.ID, tenantErr)
+			} else if tenant != nil {
+				tenantName = tenant.Name
+			}
+		}
+		if tenantName == "" {
+			tenantName = "WeKnora-Plus"
+		}
+		if inviterName == "" {
+			inviterName = "管理员"
+		}
+		vars := map[string]string{
+			"TenantName":  tenantName,
+			"InviterName": inviterName,
+			"InviteURL":   strings.TrimRight(base, "/") + "/login",
+			"ExpiresAt":   inv.ExpiresAt.Format("2006-01-02 15:04 MST"),
+		}
+		if err := h.mailSvc.EnqueueAsync(notifyCtx, interfaces.MailMessage{
+			To: invitee.Email, Template: mailer.TemplateInvitation, Locale: "zh", Vars: vars,
+			// No SealVars: this template only points at the login page and
+			// carries no bearer secret, and sealing would make invitation
+			// mail depend on an encryption key the deployment may not set.
+		}); err != nil {
+			logger.Warnf(notifyCtx, "invitation %d: enqueue notification email failed: %v", inv.ID, err)
+		}
+	}()
 }
 
 // RevokeInvitation godoc

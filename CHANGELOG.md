@@ -2,45 +2,70 @@
 
 All notable changes to this project will be documented in this file.
 
-## [WeKnora-Plus r35] - 2026-12-07
+## [Unreleased]
+
+## [WeKnora-Plus r38] - 2026-12-11
+
+### Added
+
+- **Outbound mail can go through the WeCom app-mailbox API** — `mail.transport` now selects `smtp` (the r37 SMTP path) or `wecom`, which delivers through the 企业微信邮件 `compose_send` API from the mailbox WeCom assigns to the calling application, so deployments with 企业微信邮箱 need only the corp id and the secret of a self-built app listed under 「协作 → 邮件 → 可调用接口的应用」 — no SMTP credentials and no From address. The access token is fetched lazily through `gettoken`, cached in-process until shortly before expiry, refreshed once when a send comes back with a stale-token errcode, and never logged; the app secret is stored with the same `SYSTEM_AES_KEY` encryption as the SMTP password, every error text is scrubbed of the secret, the token and the recipient, and WeCom errcodes map onto the existing config/connect/auth/protocol/timeout/rate_limited categories so the test-send action, the per-domain rate cap and the queue's retry policy behave identically on both channels. The send-test template now names the active channel instead of assuming SMTP.
 
 ### Fixed
 
-- **IM 并发在途状态** — 同一用户的并发请求不再互相覆盖在途 QA 状态：entry 的 session/message 字段走互斥读写，清理用 `sync.Map.CompareAndDelete` 只删自己的条目，Redis 映射清理用 Lua compare-and-delete，per-user/全局 gate 释放只对正值 DECR（TTL 过期后不会重建出 -1 的永久超额）。消息去重按聊天作用域，Slack 消息保留原始时间戳；Telegram 孤儿流按最后活动时间判定，TTL 15 分钟覆盖 10 分钟回合上限。
-- **生成问题的元数据写入按 revision 栅栏** — 生成/删除/重生成分块问题只写 metadata 列并以 `content_revision` 做 CAS；并发修改时返回 409 且零副作用（删除路径先 CAS 再动向量）。此前全行写入会把并发更新一起覆盖。
-- **创建失败的行保持可见的失败态** — 知识创建过程中 tag 挂接失败时，行被标记为 failed 并记录失败步骤、结束上传工作，接口返回同样的失败而不是悬挂的 pending。
-- **队列与探针错误不再被吞** — asynq 队列探针区分"队列不存在"（合法 no-match）与其他错误并向上传播，housekeeping 在探测失败时推迟而非误删；不可读的任务 payload 不再被当作成功 ACK；文档解析任务携带请求 ID，Lite executor 任务带可关联的任务 ID。
-- **release 模式路由计数** — Gin 只在 debug 模式回调路由注册，生产日志此前恒为 "registered 0 routes"；现在从构建完成的引擎统计真实路由数。
+- **Permanent delivery failures skip the queue retry budget** — an SMTP 5xx reply (sender, recipient or message rejected) and an upstream WeCom 4xx answering the same payload are now marked permanent and archived on the first attempt instead of consuming all five retries; SMTP 4xx replies (greylisting), timeouts, connection failures, rate limits and configuration/auth failures keep the normal retry schedule, and scrubbing preserves the flag so a hostile relay reply cannot demote a permanent failure back into a retried one. The send-test action surfaces the same classification it always did.
+- **The forgot-password page warns before the first submit** — the page already fetched `/auth/config` on load but only rendered the mail-not-configured warning after a submit, so a user on a deployment without a mail channel filled the form before learning a reset email could never arrive. The warning alert now appears as soon as the config reports `mail_enabled=false`; the optimistic default is kept, so an unreadable config still cannot turn a working deployment into a warning banner.
+
+## [WeKnora-Plus r37] - 2026-12-10
+
+### Added
+
+- **Self-service password reset** — a "forgot password" link on the login page sends a single-use, short-TTL reset link (rate-limited per address) and a reset page that enforces the current password policy. The pages ship in all six locales; the reset token is read once and stripped from the address bar, the route is served with `Referrer-Policy: no-referrer`, and the log format omits query strings so the token never lands in access logs or history. `POST /auth/forgot-password` answers 200 for every well-formed input (no account enumeration), and `GET /auth/config` now reports `mail_enabled` so the UI explains when mail is not configured instead of claiming the mail was sent. Reset links leave the process only as sealed queue payloads: the recipient and template are bound inside the AES-GCM envelope, so a party who can write to the queue cannot redirect a sealed message, and a payload that is not a recognizable envelope is archived instead of burning its retry budget.
+- **Outbound mail (SMTP) foundation** — system settings gain a `mail.*` group (host / port / `starttls|ssl|plain` security / username / password / sender address and name / timeout / per-recipient-domain hourly cap), editable on the platform settings page and overridable via `WEKNORA_SMTP_*`. The password is encrypted with `SYSTEM_AES_KEY` before it reaches the database; every read path returns it masked (secret rows come back with `value: null`, env-backed rows carry `is_secret` too), and the audit trail records `***` for old/new values. A dependency-free mailer (stdlib `net/smtp` + `crypto/tls`) delivers plain-text localized (zh/en) templates for test, invitation, password-reset, verification-code and notice emails, classifies failures as config/connect/tls/auth/protocol/timeout, and runs asynchronous deliveries on the maintenance queue (`mail:send`, five retries with backoff) under a per-domain hourly send cap. The settings page adds a "Send test email" action with the classified result and a per-replica last-delivery status line. Workspace invitations now enqueue the localized invitation email (pointing at the login page; per-user invitations carry no share token, so acceptance stays in the in-app inbox) as a best-effort side effect that never fails the invitation API; password-reset wiring lands in this release, verification-code wiring remains open (issue #14).
 
 ### Changed
 
-- **安装器 `--upgrade`** — bash 与 PowerShell 安装器现在检测已装版本：同版本跳过二进制下载但仍刷新 bundled skills（损坏/缺失的 skills 会被修复）；不同版本升级后刷新。`install.ps1` 此前只打印 "upgrading" 而从不检查版本。
-- **桌面更新器（安全）** — 只接受 `WeKnora-Lite-App_` 前缀资产并校验同名 `.sha256`（缺失或不符则删除文件并拒绝安装）；资产名拒绝空名、`.`、`..`、路径分隔符与控制字符；下载 10 分钟、校验 30 秒超时；失败路径清理残留文件。
-- **发布流水线** — release job 不再被桌面矩阵阻塞（`always()` + 仅 validate/build-binary 门禁，桌面产物 optional）；桌面矩阵在 CI 内构建前端产物；release-lite 按实际发布 tag 串行（`inputs.tag || github.ref_name`，不取消进行中的发布）；docker-image 在未配置 Docker Hub 凭据时跳过 build/push 但仍强制执行 tag 身份校验——fork 的 tag 流水线不再必然变红。
-- **发布校验** — `--promote` 断言候选镜像已携带最终身份 labels；`--rollback` 在 `RELEASE_TAG` 不可解析时 fail-closed（不再静默对比 HEAD）；`--tag` 要求上一发布 tag 存在且为 HEAD 祖先；镜像变量只设一部分会被拒绝；镜像身份检查断言 `io.weknora.release.version`。
-- **工具链固定** — app 镜像固定 golang-migrate v4.20.1 与 rustc 1.100.1（两个 stage 各自 ARG），helm CI 固定 PyYAML 6.0.2，消除重建漂移。
-- **UI 安全头** — SPA 文档新增最小 CSP（`frame-ancestors 'self'; object-src 'none'; base-uri 'self'`），embed 页保持 per-channel CSP 不受影响。
-- **许可证门禁** — 对 MPL 标题后接 GNU 家族正文等混合文本 fail-closed，EbookLib 要求附带许可文本，AGPL-3.0 例外 token 带版本尾。
+- **Password reset, admin disable and logout invalidate every existing session** — users carry a session generation; a bulk revoke bumps it in the same transaction that revokes the token rows, and validation rejects any token minted before the current generation, including refresh pairs that a racing rotation inserts after the revoke's snapshot. A refresh token presented after its family was swept is rejected as swept (no second teardown); a same-generation recurrence is treated as a replay and tears every session down through a conditional update that re-checks the generation atomically — a concurrent bulk revoke makes it a no-op, so sessions established afterwards survive. Login, rotation and replay teardown all fail closed: if the generation cannot be re-read after minting, the new pair is revoked and the login is rejected.
 
-### Upgrade Notes
+### Fixed
 
-- r35 无数据库迁移（仍为 142）；r34→r35 回滚只需旧镜像与 `.env` tag。
-- 早于 r34 的桌面客户端按 semver 比较，需手动升级一次；r34 及以后由 rN 比较器接管，可直接自动更新到 r35。
+- **`{{web_search_status}}` no longer misreports when the caller has no tool list** — the placeholder was forced to `Disabled` whenever `BuildSystemPromptWithOptions` received options without `SelectedTools` (diagnostics, previews, non-tool flows), so deployments whose custom base template relied on it said web search was off while the flag said on. The registry now overrides the explicit flag only when it actually supplied a list; a nil list keeps the caller's `webSearchEnabled`. The registry path itself was already correct and stays covered by its own test (issue #6).
+- **Component version reporting stops misdescribing healthy deployments** — `/system/components` treated a connected docreader without `GetVersionInfo` (the HTTP transport) as unreachable, probed the docreader once per request, and panicked on a typed-nil reader; a non-allowlisted `WEKNORA_DEPLOYMENT_SHAPE` was echoed back verbatim, and the desktop app reported `uptime_seconds: 0`. Reachability now follows `IsConnected()`, the identity probe is cached for five seconds, typed-nil readers are rejected, only the three known shapes are accepted as an override, and uptime is omitted when the process never marked its start. The anonymous `/health/components` answer now carries `migration_failed` (an anonymous check could otherwise read a failed migration as clean) and `Cache-Control: no-store`, so closing `SYSTEM_COMPONENTS_ANONYMOUS` takes effect immediately behind a proxy.
 
-## [WeKnora-Plus r34] - 2026-12-04
+### Release Engineering
+
+- **App image builds retry the DuckDB extension download** — `extensions.duckdb.org` intermittently reset long downloads ("Failed to read connection") and DuckDB's client does not retry, so one reset failed the whole image build on an otherwise healthy network. `cmd/download/duckdb` now retries `INSTALL` up to three times with exponential backoff; `INSTALL` is idempotent, so a retry after a partial download is safe (issue #18). Each attempt now has a five-minute deadline and the backoff is cancelable, so a stalled CDN connection cannot hang the build, and each failed attempt logs itself.
+- **`verify-deploy.sh` now accepts the deployments it shipped for** — the docreader row compared the full release tag with the `DOCREADER_VERSION` the image embeds (the tag without the `weknora-plus-v` prefix), so a correct fork docreader always mismatched, while an upstream v0.9.0 docreader (no `GetInfo`) was reported unreachable with no way to exempt it. The default now matches `DOCREADER_VERSION`, `VERIFY_DOCREADER_VERSION=skip` accepts upstream/HTTP docreaders, rejected credentials fail the run instead of silently falling back to anonymous, `VERIFY_TENANT_ID` covers multi-tenant JWT users, and a missing `python3`/`curl` or a non-object JSON row is diagnosed instead of misreported. The UI nginx and Helm ingress now route `/health` to the app, so anonymous checks can run on the same origin that serves `/version.json`.
+- **Every release build path bakes the same identity into `/version.json`** — the desktop workflow exported `VITE_RELEASE_TAG` after the frontend bundle it was meant to label had already been built, and the Makefile, Compose, `build_frontend_dist.sh` and the Lite/macOS packagers never passed it at all, so `release_tag` was empty in those artifacts while the image labels carried the tag. All paths now inject `VITE_RELEASE_TAG` (`build_frontend_dist.sh` also passes the version), and `build_id` hashes the emitted content instead of only sorted file names.
+
+## [WeKnora-Plus r36] - 2026-12-08
+
+### Fixed
+
+- **Citation web tags no longer carry arbitrary URL schemes** — `<web url="..."/>` tags now require an absolute http(s) URL before they become an anchor. The URL is written to both `href` and `data-url`; DOMPurify only protocol-checks known URI attributes, so `data-url` previously survived with a `javascript:` value and the citation float bound it back into `href`, and click handlers passed it to `window.open`/`location.assign`. The render-time filter also covers previously stored messages, and the popover, float link, and activation handler re-check the scheme.
+- **Windows desktop data moves out of Program Files** — the desktop app resolves SQLite via `DB_PATH` from the install directory, which a standard user cannot write; the first Windows release would have failed to start under the default machine-wide install. Windows now keeps data in `%LOCALAPPDATA%\WeKnora-Plus\WeKnora-Plus Lite\` (config dir fallback), migrating any data an older build left next to the executable (copy fallback for cross-volume moves).
+- **macOS auto-update preserves a user-edited `.env`** — the bundle replacement copied the new release's `.env.lite.example` over `Contents/Resources/.env`, resetting `SYSTEM_AES_KEY`, `JWT_SECRET` and model endpoints on every update. The update script now carries the existing file across the swap (matching the Windows installer's behavior).
+- **Attachment failure text is escaped** — the failure summary is rendered with `v-html` and embedded the user-supplied filename and raw parser error unescaped.
 
 ### Changed
 
-- **Fork renamed to WeKnora-Plus** — the public fork, repository links, UI/desktop titles, CLI help, Helm metadata, cloud-image default source and package metadata now use WeKnora-Plus. Nora remains the internal deployment name (`/opt/nora`, `nora.qdama.cn`, compose project `nora`, `NORA_IMAGE_TAG`); the Go module, `weknora` command, chart name, image repository names and database/container names are unchanged.
-- **Single release identity** — `VERSION` stays the upstream baseline, `UPSTREAM_COMMIT` records the baseline commit, and `RELEASE_TAG` records the fork tag. Builds inject the full `weknora-plus-v0.9.1-r34` tag, the `0.9.1-r34` release version, the upstream version/commit and the full 40-character commit SHA into `/system/info`, OCI labels and frontend version display. `scripts/validate-release.sh` checks tag grammar, rN monotonicity, `RELEASE_TAG`/`VERSION` consistency, the release ledger and migration diffs.
-- **Release automation** — Docker image and Lite/desktop workflows trigger on `weknora-plus-v*`; release tags produce the matching image tag and `latest`, while rc tags only produce candidates and real tags publish GitHub Releases. The desktop updater reads fork releases and compares upstream `X.Y.Z` plus the rN sequence, so `0.9.1` upgrades to `0.9.1-r34`; clients older than r34 need one manual download.
-- **License bundle** — added the root `NOTICE` (WeKnora-Plus contributors), included it in app/Lite/desktop bundles, copied the bundle into the UI (`/licenses/`) and docreader (`/app/licenses/`) images, and added OCI `licenses=MIT`. npm and docreader Python dependency licenses are checked against allowlists; jszip uses its MIT option.
-- **Deployment defaults** — `deploy/nora` defaults to `weknora-plus-v0.9.1-r34`; Helm keeps upstream defaults and ships `helm/values-weknora-plus.yaml.example` for fork images; cloud-image downloads the fork source. r34 has no database migrations.
-- **CLI skills default directory** — `weknora skills install` now writes to `~/.agents/skills` by default (was `~/.claude/skills`); pass `--dir` to keep the old target. `cli/README.md` and the CLI docs page are updated.
+- **Desktop single-instance lock** — a second launch focuses the existing window instead of racing on the same SQLite database or failing after port retries.
+- **`EMBED_BASE_URL` works as documented in containers** — the entrypoint now injects it into the runtime config (same http(s) whitelist as `MCP_BASE_URL`); previously only the build-time `VITE_EMBED_BASE_URL` had an effect.
+- **Lite static server headers match the container image** — `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin` are now sent alongside the existing frame guards.
 
-## [Unreleased]
+### Release Engineering
+
+- **Release re-runs now add missing assets only** — the release job refuses to touch a draft release, uploads just the assets absent from a published release by default (full replacement requires the `overwrite_release_assets` dispatch input), and refreshes the release title and notes from the tagged tree after uploading. `gh release upload --clobber` deletes each old asset before re-uploading, so a failed upload previously lost a published artifact.
+- **Release notes list the desktop assets the run actually produced** — the desktop table is generated from collected assets instead of claiming files a failed leg never uploaded, and the manual-upgrade note no longer hard-codes a release number.
+- **Windows installer licensing and upgrades** — the NSIS license page input is regenerated as UTF-8 BOM + CRLF with trailing spaces stripped, the installer now ships the Go module source archives (`licenses/sources/`) to match the macOS/Linux bundles, and an existing user-edited `.env` survives upgrades instead of being overwritten by the template.
+- **CI reliability fixes** — the darwin CLI legs cross-compile on Ubuntu (`CGO_ENABLED=0`), the macOS desktop frontend build gets a 4 GiB Node heap, license manifests are normalized to LF on Windows checkouts (with eol=lf attributes and CR trimming in the bundle scripts), the NSIS toolchain is asserted and put on `PATH`, Linux staging directories are deleted before asset collection, only regular files are uploaded, and the Homebrew formula update is gated on the tag being an ancestor of `main`. The desktop matrix now builds only the universal macOS DMG.
+- **Reverse-proxy scheme forwarding** — the UI nginx forwards `X-Forwarded-Proto` from an upstream TLS terminator (restricted to `https`) instead of the container-local `$scheme`, so same-origin checks behind host-level HTTPS termination see `https`.
+- **Pinned Redis and reproducible MCP image** — Compose and Helm pin `redis:7.4.6-alpine` (the version staging already runs), and the MCP server image installs dependencies from the committed `uv.lock` via `uv export --frozen` instead of the hand-maintained requirements list.
+- **Release-status docs and repository hygiene** — installation/desktop docs, README badges, the Homebrew formula note and the third-party notice inventory wording reflect the r35 asset layout; dead `.gitattributes` rules are gone and `.gitignore` covers `docker-compose.override.yml` and `.env.lite.example`.
 
 ### Known Issues
+
+- **Tokens live in `localStorage` and the SPA CSP has no `script-src`.** Access and refresh tokens are stored under `weknora_token`/`weknora_refresh_token`, so any future DOM XSS would yield long-lived credentials; the main SPA CSP only restricts framing/objects/base-uri to avoid breaking the Vite runtime. Moving tokens to `HttpOnly; Secure; SameSite` cookies and adding `script-src 'self'` is an auth-flow change (refresh rotation, embed and desktop origins) planned as its own change; the citation and attachment fixes above remove the known XSS paths in the meantime.
+- **`ko-KR`/`ja-JP`/`ru-RU` assistant-settings copy is still English.** The `assistant.settingsPages.*` block (~140 strings per locale) was never translated; these locales show English descriptions there until the translations land.
 
 - **A bare-bones `{{web_search_status}}` prompt template misreports web search.** The per-agent system prompt template cannot see the runtime tool list; it renders `Disabled` unless the template names the tool itself. The built-in prompt and the grounding section read the tools actually registered for the turn, so this only affects deployments that replaced the base template wholesale.
 
@@ -247,6 +272,45 @@ All notable changes to this project will be documented in this file.
 - **The upload-work handoff sweep no longer blocks reservations on a queue scan** — the sweep consulted the queue probe under the reservation lock on every reservation, even when no claim had expired, and the probe's three-second budget could hold up every upload, release and worker claim behind it. The probe now runs outside the lock and only when there is a candidate row, and the queue scan honours the caller's deadline instead of leaving it unused.
 - **SDK: `ExportFAQEntries` returned error bodies as data** — a refused export (404/429/500) came back as the response body with no error, so a caller could save the server's JSON error as an FAQ snapshot. Non-2xx responses now return `*client.APIError` with `Retry-After` parsed, and the code parser reads both the top-level and the nested `error.code` envelope.
 - **Web upload panel respected only the first backoff hint** — admission 429s from the upload queue share one retry timer; it re-arms to the longest `Retry-After` seen rather than the first, the queue's own `add`/`retry` paths wait for it instead of sending early, `clear()` cancels a pending timer, and the panel starts only one upload at or above the server's 32 MiB "big" threshold at a time instead of collecting a predictable 429.
+
+## [WeKnora-Plus r35] - 2026-12-07
+
+### Fixed
+
+- **IM 并发在途状态** — 同一用户的并发请求不再互相覆盖在途 QA 状态：entry 的 session/message 字段走互斥读写，清理用 `sync.Map.CompareAndDelete` 只删自己的条目，Redis 映射清理用 Lua compare-and-delete，per-user/全局 gate 释放只对正值 DECR（TTL 过期后不会重建出 -1 的永久超额）。消息去重按聊天作用域，Slack 消息保留原始时间戳；Telegram 孤儿流按最后活动时间判定，TTL 15 分钟覆盖 10 分钟回合上限。
+- **生成问题的元数据写入按 revision 栅栏** — 生成/删除/重生成分块问题只写 metadata 列并以 `content_revision` 做 CAS；并发修改时返回 409 且零副作用（删除路径先 CAS 再动向量）。此前全行写入会把并发更新一起覆盖。
+- **创建失败的行保持可见的失败态** — 知识创建过程中 tag 挂接失败时，行被标记为 failed 并记录失败步骤、结束上传工作，接口返回同样的失败而不是悬挂的 pending。
+- **队列与探针错误不再被吞** — asynq 队列探针区分"队列不存在"（合法 no-match）与其他错误并向上传播，housekeeping 在探测失败时推迟而非误删；不可读的任务 payload 不再被当作成功 ACK；文档解析任务携带请求 ID，Lite executor 任务带可关联的任务 ID。
+- **release 模式路由计数** — Gin 只在 debug 模式回调路由注册，生产日志此前恒为 "registered 0 routes"；现在从构建完成的引擎统计真实路由数。
+
+### Changed
+
+- **安装器 `--upgrade`** — bash 与 PowerShell 安装器现在检测已装版本：同版本跳过二进制下载但仍刷新 bundled skills（损坏/缺失的 skills 会被修复）；不同版本升级后刷新。`install.ps1` 此前只打印 "upgrading" 而从不检查版本。
+- **桌面更新器（安全）** — 只接受 `WeKnora-Lite-App_` 前缀资产并校验同名 `.sha256`（缺失或不符则删除文件并拒绝安装）；资产名拒绝空名、`.`、`..`、路径分隔符与控制字符；下载 10 分钟、校验 30 秒超时；失败路径清理残留文件。
+- **发布流水线** — release job 不再被桌面矩阵阻塞（`always()` + 仅 validate/build-binary 门禁，桌面产物 optional）；桌面矩阵在 CI 内构建前端产物；release-lite 按实际发布 tag 串行（`inputs.tag || github.ref_name`，不取消进行中的发布）；docker-image 在未配置 Docker Hub 凭据时跳过 build/push 但仍强制执行 tag 身份校验——fork 的 tag 流水线不再必然变红。
+- **发布校验** — `--promote` 断言候选镜像已携带最终身份 labels；`--rollback` 在 `RELEASE_TAG` 不可解析时 fail-closed（不再静默对比 HEAD）；`--tag` 要求上一发布 tag 存在且为 HEAD 祖先；镜像变量只设一部分会被拒绝；镜像身份检查断言 `io.weknora.release.version`。
+- **工具链固定** — app 镜像固定 golang-migrate v4.20.1 与 rustc 1.100.1（两个 stage 各自 ARG），helm CI 固定 PyYAML 6.0.2，消除重建漂移。
+- **UI 安全头** — SPA 文档新增最小 CSP（`frame-ancestors 'self'; object-src 'none'; base-uri 'self'`），embed 页保持 per-channel CSP 不受影响。
+- **许可证门禁** — 对 MPL 标题后接 GNU 家族正文等混合文本 fail-closed，EbookLib 要求附带许可文本，AGPL-3.0 例外 token 带版本尾。
+
+### Upgrade Notes
+
+- r35 无数据库迁移（仍为 142）；r34→r35 回滚只需旧镜像与 `.env` tag。
+- 早于 r34 的桌面客户端按 semver 比较，需手动升级一次；r34 及以后由 rN 比较器接管，可直接自动更新到 r35。
+
+## [WeKnora-Plus r34] - 2026-12-04
+
+### Changed
+
+- **Fork renamed to WeKnora-Plus** — the public fork, repository links, UI/desktop titles, CLI help, Helm metadata, cloud-image default source and package metadata now use WeKnora-Plus. Nora remains the internal deployment name (`/opt/nora`, `nora.qdama.cn`, compose project `nora`, `NORA_IMAGE_TAG`); the Go module, `weknora` command, chart name, image repository names and database/container names are unchanged.
+- **Single release identity** — `VERSION` stays the upstream baseline, `UPSTREAM_COMMIT` records the baseline commit, and `RELEASE_TAG` records the fork tag. Builds inject the full `weknora-plus-v0.9.1-r34` tag, the `0.9.1-r34` release version, the upstream version/commit and the full 40-character commit SHA into `/system/info`, OCI labels and frontend version display. `scripts/validate-release.sh` checks tag grammar, rN monotonicity, `RELEASE_TAG`/`VERSION` consistency, the release ledger and migration diffs.
+- **Release automation** — Docker image and Lite/desktop workflows trigger on `weknora-plus-v*`; release tags produce the matching image tag and `latest`, while rc tags only produce candidates and real tags publish GitHub Releases. The desktop updater reads fork releases and compares upstream `X.Y.Z` plus the rN sequence, so `0.9.1` upgrades to `0.9.1-r34`; clients older than r34 need one manual download.
+- **License bundle** — added the root `NOTICE` (WeKnora-Plus contributors), included it in app/Lite/desktop bundles, copied the bundle into the UI (`/licenses/`) and docreader (`/app/licenses/`) images, and added OCI `licenses=MIT`. npm and docreader Python dependency licenses are checked against allowlists; jszip uses its MIT option.
+- **Deployment defaults** — `deploy/nora` defaults to `weknora-plus-v0.9.1-r34`; Helm keeps upstream defaults and ships `helm/values-weknora-plus.yaml.example` for fork images; cloud-image downloads the fork source. r34 has no database migrations.
+- **CLI skills default directory** — `weknora skills install` now writes to `~/.agents/skills` by default (was `~/.claude/skills`); pass `--dir` to keep the old target. `cli/README.md` and the CLI docs page are updated.
+
+## [Unreleased]
+
 ## [0.9.1] - Unreleased
 
 Changes since v0.9.0. [Release and upgrade guide](./website-docs/07-releases/v0.9.1.md)

@@ -629,7 +629,15 @@ func BuildSystemPromptSections(
 	language := ""
 	if options != nil {
 		language = options.Language
-		webSearchEnabled = slices.Contains(options.SelectedTools, "web_search")
+		// The registry is authoritative only when it supplied a tool list for
+		// this turn. A nil list means the caller had no registry to consult
+		// (diagnostics, previews, non-tool flows), so the explicit
+		// webSearchEnabled flag remains the only truth and must not be
+		// overridden to false (issue #6: custom base templates misreported
+		// web search as Disabled).
+		if options.SelectedTools != nil {
+			webSearchEnabled = slices.Contains(options.SelectedTools, "web_search")
+		}
 	}
 	sections := []SystemPromptSection{
 		{"base", renderPromptPlaceholdersWithStatus(template, knowledgeBases, webSearchEnabled, currentTime, language)},

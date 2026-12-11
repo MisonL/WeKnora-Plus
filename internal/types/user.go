@@ -125,6 +125,13 @@ type User struct {
 	CanAccessAllTenants bool `json:"can_access_all_tenants" gorm:"default:false"`
 	// Whether the user is a system administrator (independent of workspace roles)
 	IsSystemAdmin bool `json:"is_system_admin" gorm:"default:false;index"`
+	// SessionsGeneration is the user-level credential generation. Each
+	// token row records the generation current at issuance; validation
+	// rejects a token whose generation is older. Bulk revocation (password
+	// reset, disable, logout) bumps it atomically with revoking rows, so a
+	// refresh rotation that raced the revoke and inserted its pair after
+	// the revoke statement's snapshot is still rejected.
+	SessionsGeneration int64 `json:"-" gorm:"column:sessions_generation;not null;default:0"`
 	// OIDCIssuer / OIDCSubject bind this account to exactly one external
 	// OIDC identity. They are nullable: locally-registered accounts and
 	// accounts provisioned before OIDC binding existed have no binding.
@@ -166,9 +173,13 @@ type AuthToken struct {
 	IsRevoked bool `json:"is_revoked" gorm:"default:false"`
 	// ReuseMarked is set when this refresh token is presented again after a
 	// rotation consumed it. The rotation that won the consume re-checks the
-	// flag after minting its replacement pair, so a bulk revoke that raced
-	// ahead of those inserts cannot leave the winner's session alive.
+	// flag after minting its replacement pair.
 	ReuseMarked bool `json:"-" gorm:"column:reuse_marked;not null;default:false"`
+	// Generation is the user's sessions_generation at issuance. Validation
+	// rejects the token when it is older than the user's current
+	// generation, which is what makes a revoke that raced the mint still
+	// effective.
+	Generation int64 `json:"-" gorm:"column:generation;not null;default:0"`
 	// Creation time of the token
 	CreatedAt time.Time `json:"created_at"`
 	// Last updated time of the token

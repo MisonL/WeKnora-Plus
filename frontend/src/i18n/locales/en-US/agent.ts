@@ -1435,7 +1435,8 @@ export default {
           list_members: 'List current workspace members'
         },
         system: {
-          get_info: 'Get version and system information'
+          get_info: 'Get version and system information',
+          get_components: 'Get component versions'
         },
         web_search_provider: {
           list: 'List web search providers',

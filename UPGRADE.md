@@ -72,3 +72,44 @@ schema stays at 142.
 - Gate check: `scripts/validate-release.sh --rollback weknora-plus-v0.9.1-r34`
   must report no migration diff. If it reports a diff, stop and use the full
   state-restore procedure above.
+
+## r36 (round-ten review fixes) — image-only rollback
+
+r36 carries the post-r35 review fixes (X-Forwarded-Proto trust restricted to
+loopback/private proxy peers, http(s)-only web citation URLs, escaped
+attachment failure text, desktop data/path/updater hardening, release-pipeline
+fixes). It does not add migrations or change database write semantics; the
+schema stays at 142.
+
+- Before deploy: back up `/opt/nora/.env` and record the current r35 image
+  tags/digests.
+- Upgrade: change `NORA_IMAGE_TAG` and `NORA_UI_IMAGE_TAG`, then
+  `bin/nora-up.sh up -d --no-deps app frontend`. `DOCREADER_IMAGE` stays
+  pinned unless a separate docreader rebuild is authorized.
+- Rollback: restore the two tag variables, run the same command, and verify
+  `/system/info` reports r35 and the DB version is still 142.
+- Gate check: `scripts/validate-release.sh --rollback weknora-plus-v0.9.1-r35`
+  must report no migration diff. If it reports a diff, stop and use the full
+  state-restore procedure above.
+
+## r37 (self-service password reset) — additive migrations; image-only rollback
+
+r37 adds migrations 000143 (`password_reset_tokens`) and 000144
+(`session_generation`). Both are additive: a new table and a new column with a
+default. The r36 image never references either, so it runs unchanged on the
+migrated schema.
+
+- Before deploy: back up `/opt/nora/.env`, record the current r36 image
+  tags/digests, and take a database dump (the app applies migrations on start;
+  the dump is the cheap insurance for the first r37 boot).
+- Upgrade: change `NORA_IMAGE_TAG` and `NORA_UI_IMAGE_TAG`, then
+  `bin/nora-up.sh up -d --no-deps app frontend`. Watch the app log for
+  migrations 143/144 to apply; `/system/info` must report r37 and DB 144.
+- Rollback: restore the two tag variables, run the same command, and verify
+  `/system/info` reports r36. The old image ignores the new table and column,
+  so no database restore is needed; the down migrations exist but are not part
+  of the rollback path.
+- Gate check: `scripts/validate-release.sh --rollback weknora-plus-v0.9.1-r36`
+  reports the migration diff; this release deliberately allows it because both
+  migrations are additive. If a future migration in the same window is not
+  backward-compatible, stop and use the full state-restore procedure above.

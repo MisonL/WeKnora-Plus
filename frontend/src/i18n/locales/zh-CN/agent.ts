@@ -1433,7 +1433,8 @@ export default {
           list_members: '查询当前空间成员'
         },
         system: {
-          get_info: '查询版本与系统信息'
+          get_info: '查询版本与系统信息',
+          get_components: '查询各组件版本'
         },
         web_search_provider: {
           list: '获取网络搜索服务列表',

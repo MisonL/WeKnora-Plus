@@ -2,12 +2,14 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 
+	apprepo "github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -125,6 +127,167 @@ func TestValidateTokenRejectsNonHS256(t *testing.T) {
 	_, _, err = svc.ValidateToken(ctx, hs512)
 	require.Error(t, err)
 	require.Equal(t, "invalid token", err.Error())
+}
+
+// A token minted before a bulk revocation carries an older generation and
+// must be rejected even though its own row was never revoked (the revoke
+// statement's snapshot can miss rows inserted concurrently).
+func TestRefreshTokenRejectsStaleGeneration(t *testing.T) {
+	ctx := context.Background()
+	svc, tokenRepo, user, refresh := activeRefreshFixture(t)
+	user.SessionsGeneration = 1 // bumped by a reset after the token was minted
+
+	_, _, err := svc.RefreshToken(ctx, refresh)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "revoked")
+	require.False(t, tokenRepo.tokens[refresh].IsRevoked,
+		"a stale token is rejected without being consumed")
+}
+
+// A bulk revoke that commits while this rotation is minting bumps the
+// generation; the winner must tear down the pair it just minted instead of
+// handing out a session that validation will reject anyway.
+func TestRefreshTokenRevokesMintedPairWhenGenerationBumpsMidRotation(t *testing.T) {
+	ctx := context.Background()
+	svc, tokenRepo, user, refresh := activeRefreshFixture(t)
+	tokenRepo.onCreate = func() { user.SessionsGeneration++ }
+
+	access, fresh, err := svc.RefreshToken(ctx, refresh)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "invalidated")
+	require.Empty(t, access)
+	require.Empty(t, fresh)
+	require.Empty(t, tokenRepo.revokedUserIDs,
+		"the bump must tear down the minted pair, not every session of the user")
+	minted := 0
+	for value, tok := range tokenRepo.tokens {
+		if value == refresh {
+			continue
+		}
+		minted++
+		require.True(t, tok.IsRevoked, "minted token must be revoked")
+	}
+	require.Equal(t, 2, minted, "rotation mints exactly one access/refresh pair")
+}
+
+// A bulk revoke that commits before the rotation's CAS makes the CAS match
+// zero rows; the conditional teardown then finds the generation already
+// advanced, so the late replay report must not touch the sessions the bulk
+// revoke left behind.
+func TestRefreshTokenCASLossAfterBulkRevokeSkipsTeardown(t *testing.T) {
+	ctx := context.Background()
+	svc, tokenRepo, _, refresh := activeRefreshFixture(t)
+	tokenRepo.revokeIfActiveFails = true // the bulk revoke swept the row first
+	tokenRepo.generationMovedOn = true   // and it already advanced the generation
+
+	access, fresh, err := svc.RefreshToken(ctx, refresh)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "reuse detected")
+	require.Empty(t, access)
+	require.Empty(t, fresh)
+	require.Equal(t, 1, tokenRepo.markCalls,
+		"the mark is still written before the teardown (a racing winner may need it)")
+	require.Equal(t, []int64{0}, tokenRepo.conditionalCalls,
+		"the teardown must be attempted with the rotation's generation")
+	require.Empty(t, tokenRepo.revokedUserIDs,
+		"a bulk revoke that moved the generation makes the account teardown a no-op")
+}
+
+// The conditional teardown must carry the rotation's real generation. The
+// fixture above pins everything to zero, so an implementation that dropped
+// or hardcoded the argument would still match its assertion; a non-zero
+// generation makes the threaded value observable.
+func TestRefreshTokenCASLossTeardownCarriesRealGeneration(t *testing.T) {
+	ctx := context.Background()
+	svc, tokenRepo, user, refresh := activeRefreshFixture(t)
+	user.SessionsGeneration = 3
+	tokenRepo.tokens[refresh].Generation = 3
+	tokenRepo.revokeIfActiveFails = true
+	tokenRepo.generationMovedOn = true
+
+	_, _, err := svc.RefreshToken(ctx, refresh)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "reuse detected")
+	require.Equal(t, []int64{3}, tokenRepo.conditionalCalls,
+		"the teardown must receive the rotation's generation, not a zero value")
+	require.Empty(t, tokenRepo.revokedUserIDs)
+}
+
+// A token swept by a bulk revoke is presented again: its generation is
+// older than the account's, so it is rejected as revoked without being
+// marked as replay evidence and without touching other sessions.
+func TestRefreshTokenStaleRevokedTokenRejectedWithoutTeardown(t *testing.T) {
+	ctx := context.Background()
+	svc, tokenRepo, user, refresh := activeRefreshFixture(t)
+	tokenRepo.tokens[refresh].IsRevoked = true
+	user.SessionsGeneration = 1 // bumped by the bulk revoke that swept it
+
+	_, _, err := svc.RefreshToken(ctx, refresh)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "revoked")
+	require.Zero(t, tokenRepo.markCalls, "a bulk-revoked token is not replay evidence")
+	require.Empty(t, tokenRepo.conditionalCalls)
+	require.Empty(t, tokenRepo.revokedUserIDs)
+}
+
+// A failed generation read must not skip the teardown: the conditional
+// update re-checks the generation atomically inside its transaction, so
+// proceeding is safe, and a transient read failure must not become a way
+// to keep a replayed token in circulation.
+func TestRefreshTokenGenerationReadFailureStillTearsDown(t *testing.T) {
+	ctx := context.Background()
+	svc, tokenRepo, _, refresh := activeRefreshFixture(t)
+	tokenRepo.tokens[refresh].IsRevoked = true
+	svc.userRepo.(*stubUserRepoForAuth).getUserByIDErr = errors.New("db down")
+
+	_, _, err := svc.RefreshToken(ctx, refresh)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "revoked")
+	require.Equal(t, 1, tokenRepo.markCalls)
+	require.Equal(t, []int64{0}, tokenRepo.conditionalCalls,
+		"the teardown must be attempted even when the pre-check read failed")
+	require.Equal(t, []string{"user-1"}, tokenRepo.revokedUserIDs)
+}
+
+// A token for an account that no longer exists is rejected without replay
+// bookkeeping: there is no live session to tear down, and the conditional
+// update would be a guaranteed no-op, so marking and logging on every
+// presentation would only pollute the audit trail.
+func TestRefreshTokenDeletedUserSkipsTeardown(t *testing.T) {
+	ctx := context.Background()
+	svc, tokenRepo, _, refresh := activeRefreshFixture(t)
+	tokenRepo.tokens[refresh].IsRevoked = true
+	svc.userRepo.(*stubUserRepoForAuth).getUserByIDErr = apprepo.ErrUserNotFound
+
+	_, _, err := svc.RefreshToken(ctx, refresh)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "revoked")
+	require.Zero(t, tokenRepo.markCalls)
+	require.Empty(t, tokenRepo.conditionalCalls)
+	require.Empty(t, tokenRepo.revokedUserIDs)
+}
+
+// An access token older than the user's current generation is rejected by
+// ValidateToken even when its row still looks active.
+func TestValidateTokenRejectsStaleGeneration(t *testing.T) {
+	ctx := context.Background()
+	tokenRepo := &stubAuthTokenRepo{tokens: map[string]*types.AuthToken{}}
+	svc := newAuthTestUserService(tokenRepo)
+	svc.userRepo.(*stubUserRepoForAuth).users["user-1"].SessionsGeneration = 1
+
+	access := signTestJWT(jwt.MapClaims{
+		"user_id": "user-1",
+		"type":    "access",
+		"exp":     time.Now().Add(time.Hour).Unix(),
+	})
+	tokenRepo.tokens[access] = &types.AuthToken{
+		ID: "tok-access", UserID: "user-1", Token: access, TokenType: "access_token",
+		ExpiresAt: time.Now().Add(time.Hour),
+	}
+
+	_, _, err := svc.ValidateToken(ctx, access)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "revoked")
 }
 
 func TestRefreshTokenRejectsMissingExpiration(t *testing.T) {

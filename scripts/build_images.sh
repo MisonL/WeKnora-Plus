@@ -198,6 +198,7 @@ build_frontend_image() {
         --build-context root=. \
         --build-arg VITE_FRONTEND_VERSION="$RELEASE_VERSION" \
         --build-arg VITE_FRONTEND_COMMIT="$COMMIT_ID" \
+        --build-arg VITE_RELEASE_TAG="$RELEASE_TAG" \
         --build-arg RELEASE_TAG_ARG="$RELEASE_TAG" \
         --build-arg RELEASE_VERSION_ARG="$RELEASE_VERSION" \
         --build-arg UPSTREAM_VERSION_ARG="$UPSTREAM_VERSION" \

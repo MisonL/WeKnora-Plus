@@ -12,6 +12,7 @@ services:
       args:
         VITE_FRONTEND_VERSION: ${VITE_FRONTEND_VERSION:-unknown}
         VITE_FRONTEND_COMMIT: ${VITE_FRONTEND_COMMIT:-unknown}
+        VITE_RELEASE_TAG: ${VITE_RELEASE_TAG:-}
         RELEASE_TAG_ARG: ${RELEASE_TAG_ARG:-unknown}
         RELEASE_VERSION_ARG: ${RELEASE_VERSION_ARG:-unknown}
         UPSTREAM_VERSION_ARG: ${UPSTREAM_VERSION_ARG:-unknown}
@@ -647,7 +648,7 @@ services:
     stop_grace_period: 1m
 
   redis:
-    image: redis:7.0-alpine
+    image: redis:7.4.6-alpine
     container_name: WeKnora-redis
     command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
     restart: always

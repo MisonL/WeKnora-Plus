@@ -2,9 +2,11 @@ package router
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/hibiken/asynq"
+	"github.com/redis/go-redis/v9"
 	"go.uber.org/dig"
 )
 
@@ -48,6 +51,7 @@ type AsynqTaskParams struct {
 	WikiIngest           interfaces.TaskHandler `name:"wikiIngest"`
 	TemporaryDocument    interfaces.TemporaryDocumentService
 	MemoryService        interfaces.MemoryService
+	MailService          interfaces.MailService
 	DeadLetterRepo       interfaces.TaskDeadLetterRepository
 	SpanTracker          service.SpanTracker
 }
@@ -70,7 +74,59 @@ func readRedisOpTimeoutMs() int {
 	return defaultRedisOpTimeoutMs
 }
 
-func getAsynqRedisClientOpt() *asynq.RedisClientOpt {
+// contextAwareRedisOpt is an asynq RedisConnOpt whose go-redis client
+// honours per-call context deadlines. asynq's own RedisClientOpt builds
+// redis.Options without ContextTimeoutEnabled, so a cancelled enqueue
+// deadline only stops queueing, while socket reads/writes keep running on
+// their own timeouts; with this flag, EnqueueContext callers' budgets
+// bound the entire round-trip.
+type contextAwareRedisOpt struct {
+	asynq.RedisClientOpt
+}
+
+func (o contextAwareRedisOpt) MakeRedisClient() interface{} {
+	opts := &redis.Options{
+		Network:      o.Network,
+		Addr:         o.Addr,
+		Username:     o.Username,
+		Password:     o.Password,
+		DB:           o.DB,
+		DialTimeout:  o.DialTimeout,
+		ReadTimeout:  o.ReadTimeout,
+		WriteTimeout: o.WriteTimeout,
+		PoolSize:     o.PoolSize,
+		// The first deviation from asynq's default construction.
+		ContextTimeoutEnabled: true,
+	}
+	if o.TLSConfig != nil {
+		// Second deviation: go-redis's stock dialer hands the TLS
+		// handshake to tls.DialWithDialer, which ignores the caller's
+		// context and can outlive an enqueue deadline by the whole dial
+		// timeout. Mirror the default dialer, but run socket dial and
+		// handshake under the caller's context.
+		dialTimeout := o.DialTimeout
+		if dialTimeout == 0 {
+			dialTimeout = 5 * time.Second // go-redis default
+		}
+		// tls.Dialer runs the handshake under the caller's context, lets
+		// net.Dialer.Timeout bound connect+handshake as a whole, and
+		// infers ServerName from the address — a hand-built tls.Client
+		// skips that inference and breaks default certificate
+		// verification.
+		tlsDialer := &tls.Dialer{
+			NetDialer: &net.Dialer{Timeout: dialTimeout, KeepAlive: 5 * time.Minute},
+			Config:    o.TLSConfig,
+		}
+		opts.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return tlsDialer.DialContext(ctx, network, addr)
+		}
+	} else {
+		opts.TLSConfig = o.TLSConfig
+	}
+	return redis.NewClient(opts)
+}
+
+func getAsynqRedisClientOpt() contextAwareRedisOpt {
 	db := 0
 	if dbStr := os.Getenv("REDIS_DB"); dbStr != "" {
 		if parsed, err := strconv.Atoi(dbStr); err == nil {
@@ -78,7 +134,7 @@ func getAsynqRedisClientOpt() *asynq.RedisClientOpt {
 		}
 	}
 	timeoutMs := readRedisOpTimeoutMs()
-	opt := &asynq.RedisClientOpt{
+	return contextAwareRedisOpt{RedisClientOpt: asynq.RedisClientOpt{
 		Addr:        os.Getenv("REDIS_ADDR"),
 		Username:    os.Getenv("REDIS_USERNAME"),
 		Password:    os.Getenv("REDIS_PASSWORD"),
@@ -89,8 +145,7 @@ func getAsynqRedisClientOpt() *asynq.RedisClientOpt {
 		WriteTimeout: time.Duration(timeoutMs*2) * time.Millisecond,
 		DB:           db,
 		TLSConfig:    common.RedisTLSConfig(),
-	}
-	return opt
+	}}
 }
 
 func NewAsyncqClient() (*asynq.Client, error) {
@@ -322,6 +377,7 @@ func RunAsynqServer(params AsynqTaskParams) *asynq.ServeMux {
 
 	// Register data source sync handler
 	mux.HandleFunc(types.TypeDataSourceSync, params.DataSourceService.ProcessSync)
+	mux.HandleFunc(types.TypeMailSend, params.MailService.HandleSend)
 
 	// Register wiki ingest handler + the debounced KB-global finalize handler.
 	// Both route to the same dispatch (WikiIngest.Handle switches on task type)

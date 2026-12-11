@@ -13780,6 +13780,92 @@ definitions:
     - event_type
     - suggestion_set_id
     type: object
+  internal_handler.SystemComponentsAppInfo:
+    properties:
+      build_time:
+        type: string
+        x-agent: true
+      commit_id:
+        type: string
+        x-agent: true
+      edition:
+        type: string
+        x-agent: true
+      go_version:
+        type: string
+        x-agent: true
+      release_tag:
+        type: string
+        x-agent: true
+      upstream_version:
+        type: string
+        x-agent: true
+      version:
+        type: string
+        x-agent: true
+    type: object
+  internal_handler.SystemComponentsDatabaseInfo:
+    properties:
+      dialect:
+        type: string
+        x-agent: true
+      dirty:
+        type: boolean
+        x-agent: true
+      migration_failed:
+        type: boolean
+        x-agent: true
+      migration_version:
+        description: |-
+          MigrationVersion is null when the version was never captured: the
+          process runs with AUTO_MIGRATE=false (migrations handled outside the
+          app), or the database could not be opened at startup.
+        type: integer
+        x-agent: true
+    type: object
+  internal_handler.SystemComponentsDocReaderInfo:
+    properties:
+      commit_id:
+        type: string
+        x-agent: docreader_commit_id
+      reachable:
+        type: boolean
+        x-agent: true
+      version:
+        type: string
+        x-agent: docreader_version
+    type: object
+  internal_handler.SystemComponentsResponse:
+    properties:
+      app:
+        allOf:
+        - $ref: '#/definitions/internal_handler.SystemComponentsAppInfo'
+        x-agent: true
+      database:
+        allOf:
+        - $ref: '#/definitions/internal_handler.SystemComponentsDatabaseInfo'
+        x-agent: true
+      docreader:
+        allOf:
+        - $ref: '#/definitions/internal_handler.SystemComponentsDocReaderInfo'
+        x-agent: true
+      runtime:
+        allOf:
+        - $ref: '#/definitions/internal_handler.SystemComponentsRuntimeInfo'
+        x-agent: true
+    type: object
+  internal_handler.SystemComponentsRuntimeInfo:
+    properties:
+      shape:
+        type: string
+        x-agent: true
+      uptime_seconds:
+        description: |-
+          UptimeSeconds is omitted when the process entrypoint never marked its
+          start (the desktop app): zero would read as "just started".
+        type: integer
+        x-agent: true
+    type: object
   internal_handler.TagPageResult:
     properties:
       data:
@@ -14424,6 +14510,13 @@ definitions:
     required:
     - ids
     type: object
+  internal_handler.forgotPasswordRequest:
+    properties:
+      email:
+        type: string
+    required:
+    - email
+    type: object
   internal_handler.imageListRequestBody:
     properties:
       attr_filters:
@@ -14531,6 +14624,16 @@ definitions:
     - token
     - username
     type: object
+  internal_handler.resetPasswordRequest:
+    properties:
+      new_password:
+        type: string
+      token:
+        type: string
+    required:
+    - new_password
+    - token
+    type: object
   internal_handler.resolveAncestorsRequest:
     properties:
       resource_ids:
@@ -14565,6 +14668,13 @@ definitions:
         type: string
       updated_at:
         type: string
+    type: object
+  internal_handler.sendTestMailRequest:
+    properties:
+      to:
+        type: string
+    required:
+    - to
     type: object
   internal_handler.skillAccepted:
     properties:
@@ -16300,6 +16410,31 @@ paths:
       summary: 获取认证配置
       tags:
       - 认证
+  /auth/forgot-password:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        若该邮箱属于已注册账号，发送一封包含一次性重置链接的邮件（30 分钟内有效）。
+        无论邮箱是否存在、邮件通道是否可用，响应完全一致，调用方无法据此判断账号是否存在。
+      parameters:
+      - description: 注册邮箱
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.forgotPasswordRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 已受理（不透露账号是否存在）
+          schema:
+            additionalProperties: true
+            type: object
+      summary: 请求密码重置邮件
+      tags:
+      - 认证
   /auth/invitations/lookup:
     post:
       consumes:
@@ -16621,6 +16756,35 @@ paths:
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       summary: 使用共享链接注册
+      tags:
+      - 认证
+  /auth/reset-password:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        校验一次性 token 后设置新密码，并吊销该账号的全部现有会话。
+        token 仅可使用一次，自邮件发出起 30 分钟内有效；密码需满足当前密码策略。
+      parameters:
+      - description: 重置 token 与新密码
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.resetPasswordRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 重置成功
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: token 无效/过期或密码策略不满足
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      summary: 使用重置链接设置新密码
       tags:
       - 认证
   /auth/switch-tenant:
@@ -28985,6 +29149,49 @@ paths:
       x-agent-hint: Lists platform system administrators across workspaces. Paginate
         with offset/limit until total is covered. These privileges differ from workspace
         roles.
+  /system/admin/mail/status:
+    get:
+      description: 返回本副本最近一次发送成功/失败时间、失败分类与计数。内存态：重启归零，多副本各自统计。
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 发送状态（enabled/configured/last_success_at/last_failure_at/last_error/sent_total/failed_total）
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - Bearer: []
+      summary: 邮件发送状态
+      tags:
+      - 系统管理
+  /system/admin/mail/test:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        使用当前邮件通道（SMTP 或企业微信应用邮箱）立即发送一封测试邮件。发送不受出站邮件开关限制，便于配置阶段自检。
+        失败时返回分类错误（config/connect/tls/auth/protocol/timeout/rate_limited），SMTP 口令与企微 secret 不会出现在任何响应中。
+      parameters:
+      - description: 收件人
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.sendTestMailRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: code=0 已发送；code=1 发送失败（含 category 与 error）
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - Bearer: []
+      summary: 发送测试邮件
+      tags:
+      - 系统管理
   /system/admin/model-catalog:
     get:
       description: |-
@@ -29826,6 +30033,41 @@ paths:
       summary: 获取部署能力清单
       tags:
       - 系统
+  /system/components:
+    get:
+      consumes:
+      - application/json
+      description: 聚合后端构建身份、数据库迁移版本与方言、docreader 构建身份（可达时）以及部署形态，供部署验收脚本比对期望 tag
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 组件版本清单
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/internal_handler.SystemComponentsResponse'
+              type: object
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: 获取组件版本清单
+      tags:
+      - 系统
+      x-agent:
+        id: system.get_components
+        risk: read
+      x-agent-hint: Returns app (release_tag, version, commit_id), database (dialect,
+        migration_version, dirty, migration_failed), docreader (reachable, docreader_version,
+        docreader_commit_id) and runtime (shape, uptime_seconds; the uptime key is
+        omitted when the process does not know its start time). reachable is false
+        when the docreader did not answer; a running docreader without an embedded
+        identity reports true with an empty version. Fields are flattened into one
+        row; the docreader identity keys carry the docreader_ prefix to keep them
+        distinct from the app. Compare release_tag with the expected release, not
+        version strings alone. Frontend build identity is served separately at /version.json.
   /system/docreader/reconnect:
     post:
       consumes:
