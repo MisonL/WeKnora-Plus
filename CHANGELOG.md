@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [WeKnora-Plus r38] - 2026-12-11
+
 ### Added
 
 - **Outbound mail can go through the WeCom app-mailbox API** — `mail.transport` now selects `smtp` (the r37 SMTP path) or `wecom`, which delivers through the 企业微信邮件 `compose_send` API from the mailbox WeCom assigns to the calling application, so deployments with 企业微信邮箱 need only the corp id and the secret of a self-built app listed under 「协作 → 邮件 → 可调用接口的应用」 — no SMTP credentials and no From address. The access token is fetched lazily through `gettoken`, cached in-process until shortly before expiry, refreshed once when a send comes back with a stale-token errcode, and never logged; the app secret is stored with the same `SYSTEM_AES_KEY` encryption as the SMTP password, every error text is scrubbed of the secret, the token and the recipient, and WeCom errcodes map onto the existing config/connect/auth/protocol/timeout/rate_limited categories so the test-send action, the per-domain rate cap and the queue's retry policy behave identically on both channels. The send-test template now names the active channel instead of assuming SMTP.
