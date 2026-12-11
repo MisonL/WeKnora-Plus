@@ -69,10 +69,10 @@ func newFakeWeCom(t *testing.T) *fakeWeCom {
 				expiresIn = 7200
 			}
 			if code != 0 {
-				fmt.Fprintf(w, `{"errcode":%d,"errmsg":"token rejected"}`, code)
+				_, _ = fmt.Fprintf(w, `{"errcode":%d,"errmsg":"token rejected"}`, code)
 				return
 			}
-			fmt.Fprintf(w, `{"errcode":0,"errmsg":"ok","access_token":"tok-%d","expires_in":%d}`, n, expiresIn)
+			_, _ = fmt.Fprintf(w, `{"errcode":0,"errmsg":"ok","access_token":"tok-%d","expires_in":%d}`, n, expiresIn)
 		case "/cgi-bin/exmail/app/compose_send":
 			if fake.oversize {
 				_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"`))
@@ -91,7 +91,7 @@ func newFakeWeCom(t *testing.T) *fakeWeCom {
 			if msg == "" {
 				msg = "ok"
 			}
-			fmt.Fprintf(w, `{"errcode":%d,"errmsg":%q}`, code, msg)
+			_, _ = fmt.Fprintf(w, `{"errcode":%d,"errmsg":%q}`, code, msg)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -345,7 +345,8 @@ func TestWeComSendNeverLeaksCredentials(t *testing.T) {
 	// A hostile or chatty endpoint echoes the access token, the app secret
 	// and the URL it was called with; none may reach the error chain.
 	fake.sendCodes = []int{301002, 301002}
-	fake.sendMsg = "rejected access_token=tok-1 corpsecret=sec-abc url=/cgi-bin/exmail/app/compose_send?access_token=tok-1"
+	fake.sendMsg = "rejected access_token=tok-1 corpsecret=sec-abc " +
+		"url=/cgi-bin/exmail/app/compose_send?access_token=tok-1"
 	s := &WeComSender{BaseURL: fake.URL}
 
 	err := s.Send(context.Background(), wecomTestConfig(), Message{
@@ -383,7 +384,10 @@ func TestWeComSendRejectsBadInput(t *testing.T) {
 		{"incomplete config", WeComConfig{}, Message{To: "ops@example.com", Subject: "s", Body: "b"}},
 		{"bad recipient", cfg, Message{To: "not-an-address", Subject: "s", Body: "b"}},
 		{"subject injection", cfg, Message{To: "ops@example.com", Subject: "a\r\nBcc: x@y", Body: "b"}},
-		{"oversized body", cfg, Message{To: "ops@example.com", Subject: "s", Body: strings.Repeat("x", wecomMaxBodyBytes+1)}},
+		{
+			"oversized body", cfg,
+			Message{To: "ops@example.com", Subject: "s", Body: strings.Repeat("x", wecomMaxBodyBytes+1)},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -538,7 +542,7 @@ func TestWeComOversizedResponseIsProtocolError(t *testing.T) {
 
 func TestWeComDoesNotFollowRedirects(t *testing.T) {
 	var redirected int
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	target := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 		redirected++
 	}))
 	defer target.Close()

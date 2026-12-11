@@ -160,12 +160,14 @@ var registry = map[string]settingSpec{
 		Description: "是否启用出站邮件（邀请、验证码、密码重置等异步发送）。关闭时业务侧跳过发送并记录原因；管理员测试发送不受此开关限制，便于配置阶段自检。修改后立即生效。",
 	},
 	"mail.transport": {
-		Type:        "string",
-		EnvName:     "WEKNORA_MAIL_TRANSPORT",
-		Default:     "smtp",
-		Enum:        []string{"smtp", "wecom"},
-		Category:    "mail",
-		Description: "出站邮件通道。smtp = 使用下方 SMTP 配置发送；wecom = 通过企业微信应用邮箱接口发送（需配置 mail.wecom.*，发件人为应用邮箱账号，无需 SMTP）。修改后立即生效。",
+		Type:     "string",
+		EnvName:  "WEKNORA_MAIL_TRANSPORT",
+		Default:  "smtp",
+		Enum:     []string{"smtp", "wecom"},
+		Category: "mail",
+		Description: "出站邮件通道。smtp = 使用下方 SMTP 配置发送；" +
+			"wecom = 通过企业微信应用邮箱接口发送（需配置 mail.wecom.*，" +
+			"发件人为应用邮箱账号，无需 SMTP）。修改后立即生效。",
 	},
 	"mail.smtp.host": {
 		Type:        "string",

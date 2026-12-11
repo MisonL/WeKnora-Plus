@@ -1,9 +1,9 @@
-// WeCom (企业微信) mail transport: delivery through the app-mailbox
-// compose API of 企业微信邮件. The sender identity is the mailbox WeCom
-// assigns to the calling application (visible in the client under the
-// application's name), so unlike SMTP there is no From to configure —
-// only the corp id and the secret of a self-built app that the admin
-// has added to 「协作 → 邮件 → 可调用接口的应用」.
+// Package mailer implements the WeCom (企业微信) mail transport: delivery
+// through the app-mailbox compose API of 企业微信邮件. The sender identity
+// is the mailbox WeCom assigns to the calling application (visible in the
+// client under the application's name), so unlike SMTP there is no From to
+// configure — only the corp id and the secret of a self-built app that the
+// admin has added to 「协作 → 邮件 → 可调用接口的应用」.
 package mailer
 
 import (

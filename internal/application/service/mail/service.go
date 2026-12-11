@@ -462,7 +462,11 @@ func scrubSendError(err error, to string, secrets []string, vars map[string]stri
 			inner = sendErr.Err.Error()
 		}
 		if scrubbed := scrub(inner); scrubbed != inner {
-			return &mailer.SendError{Category: sendErr.Category, Permanent: sendErr.Permanent, Err: errors.New(scrubbed)}
+			return &mailer.SendError{
+				Category:  sendErr.Category,
+				Permanent: sendErr.Permanent,
+				Err:       errors.New(scrubbed),
+			}
 		}
 		return err
 	}
