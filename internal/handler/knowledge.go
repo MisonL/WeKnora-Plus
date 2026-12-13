@@ -385,7 +385,7 @@ func (h *KnowledgeHandler) CreateKnowledgeFromFile(c *gin.Context) {
 	// behaviour.
 	if opID := strings.TrimSpace(c.GetHeader("X-Operation-ID")); opID != "" {
 		if !service.ValidUploadOperationID(opID) {
-			c.Error(errors.NewBadRequestError(
+			_ = c.Error(errors.NewBadRequestError(
 				"Invalid X-Operation-ID: expected 1-64 characters of [A-Za-z0-9._-]"))
 			return
 		}

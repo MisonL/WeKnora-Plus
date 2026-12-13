@@ -1,8 +1,9 @@
-// EmailVerificationToken is one capability to prove ownership of an email
-// address. Like password-reset tokens, only the SHA-256 hex of the emailed
-// token is stored; the plaintext lives exclusively in the mail link.
-// ConsumedAt makes each row single-use, and expired rows are pruned
-// opportunistically by the service.
+// Package types — email_verification.go defines the email-verification token
+// record. A token is one capability to prove ownership of an email address.
+// Like password-reset tokens, only the SHA-256 hex of the emailed token is
+// stored; the plaintext lives exclusively in the mail link. ConsumedAt makes
+// each row single-use, and expired rows are pruned opportunistically by the
+// service.
 package types
 
 import "time"

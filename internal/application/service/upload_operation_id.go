@@ -1,8 +1,10 @@
-// Upload idempotency: a client that times out mid-upload cannot know whether
-// the server stored its row. Retrying is only safe when the server can
-// recognize the retry, which is what the client-supplied operation id is for:
-// the first attempt records it on the row, and a retry carrying the same id
-// reattaches to that row instead of storing a second copy.
+// Package service — upload_operation_id.go implements upload idempotency.
+//
+// A client that times out mid-upload cannot know whether the server stored
+// its row. Retrying is only safe when the server can recognize the retry,
+// which is what the client-supplied operation id is for: the first attempt
+// records it on the row, and a retry carrying the same id reattaches to that
+// row instead of storing a second copy.
 package service
 
 import (

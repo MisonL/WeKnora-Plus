@@ -268,7 +268,8 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	// nothing while login stays blocked.
 	if h.verificationSvc != nil && h.verificationSvc.Required(ctx) &&
 		!absoluteFrontendBaseURL(frontendBaseURLFor(h.configInfo)) {
-		logger.Error(ctx, "Registration blocked: auth.require_email_verification is enabled but FRONTEND_BASE_URL is not absolute")
+		logger.Error(ctx, "Registration blocked: auth.require_email_verification is enabled "+
+			"but FRONTEND_BASE_URL is not absolute")
 		_ = c.Error(errors.NewServiceUnavailableError(
 			"Email verification is enabled but the verification link cannot be built; contact the administrator"))
 		return

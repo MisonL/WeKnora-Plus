@@ -1,5 +1,5 @@
-// Registration email-domain allowlist (system setting
-// auth.allowed_email_domains).
+// Package handler — auth_email_domain.go implements the registration
+// email-domain allowlist (system setting auth.allowed_email_domains).
 //
 // When the allowlist is non-empty, the password registration paths only
 // accept emails whose domain matches an entry exactly (case-insensitive,

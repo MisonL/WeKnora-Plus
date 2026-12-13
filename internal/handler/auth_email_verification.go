@@ -1,4 +1,5 @@
-// Public endpoints of the opt-in email-verification flow
+// Package handler — auth_email_verification.go implements the public
+// endpoints of the opt-in email-verification flow
 // (auth.require_email_verification): consume a mailed token, and resend a
 // link. Both sit on the anonymous auth rate-limit bucket; the resend path
 // additionally keeps every response indistinguishable so it cannot be used

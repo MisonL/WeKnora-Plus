@@ -50,7 +50,8 @@ func TestFindFAQChunksByStandardQuestionsProjectsPlannerFields(t *testing.T) {
 	repo := NewChunkRepository(db)
 	ctx := context.Background()
 
-	chunk := makeFAQLookupChunk(t, "chunk-a", 7, "kb-1", types.ChunkStatusIndexed, "how to reset", []string{"reset help"})
+	chunk := makeFAQLookupChunk(t, "chunk-a", 7, "kb-1",
+		types.ChunkStatusIndexed, "how to reset", []string{"reset help"})
 	require.NoError(t, db.Create(chunk).Error)
 	require.NoError(t, db.Model(&types.Chunk{}).Where("id = ?", chunk.ID).
 		Updates(map[string]interface{}{"is_enabled": false, "flags": 0}).Error)
@@ -100,8 +101,10 @@ func TestFindFAQChunksByAnyQuestionsMatchesStandardAndSimilar(t *testing.T) {
 	repo := NewChunkRepository(db)
 	ctx := context.Background()
 
-	chunk := makeFAQLookupChunk(t, "chunk-a", 7, "kb-1", types.ChunkStatusIndexed, "alpha question", []string{"beta question", "gamma question"})
-	otherKB := makeFAQLookupChunk(t, "other-kb", 7, "kb-2", types.ChunkStatusIndexed, "alpha question", []string{"beta question"})
+	chunk := makeFAQLookupChunk(t, "chunk-a", 7, "kb-1", types.ChunkStatusIndexed,
+		"alpha question", []string{"beta question", "gamma question"})
+	otherKB := makeFAQLookupChunk(t, "other-kb", 7, "kb-2", types.ChunkStatusIndexed,
+		"alpha question", []string{"beta question"})
 	require.NoError(t, db.Create(chunk).Error)
 	require.NoError(t, db.Create(otherKB).Error)
 
@@ -172,7 +175,9 @@ func TestFindFAQChunksByQuestionLookupsTrimStoredWhitespace(t *testing.T) {
 
 	for _, chunk := range []*types.Chunk{
 		makeRawFAQChunk("padded-std", `{"standard_question":"  how to reset  ","answers":["a"]}`),
-		makeRawFAQChunk("padded-similar", `{"standard_question":"other question","similar_questions":["　reset help　"],"answers":["a"]}`),
+		makeRawFAQChunk("padded-similar",
+			`{"standard_question":"other question",`+
+				`"similar_questions":["　reset help　"],"answers":["a"]}`),
 	} {
 		require.NoError(t, db.Create(chunk).Error)
 	}
@@ -195,8 +200,12 @@ func TestFindFAQChunksByAnyQuestionsToleratesJSONNullSimilarQuestions(t *testing
 	repo := NewChunkRepository(db)
 	ctx := context.Background()
 
-	require.NoError(t, db.Create(makeRawFAQChunk("json-null", `{"standard_question":"null question","similar_questions":null,"answers":["a"]}`)).Error)
-	require.NoError(t, db.Create(makeFAQLookupChunk(t, "plain", 7, "kb-1", types.ChunkStatusIndexed, "alpha question", []string{"beta question"})).Error)
+	jsonNull := makeRawFAQChunk("json-null",
+		`{"standard_question":"null question","similar_questions":null,"answers":["a"]}`)
+	require.NoError(t, db.Create(jsonNull).Error)
+	plain := makeFAQLookupChunk(t, "plain", 7, "kb-1", types.ChunkStatusIndexed,
+		"alpha question", []string{"beta question"})
+	require.NoError(t, db.Create(plain).Error)
 
 	got, err := repo.FindFAQChunksByAnyQuestions(ctx, 7, "kb-1", []string{"beta question"})
 	require.NoError(t, err)
@@ -213,7 +222,8 @@ func TestFindFAQChunksByQuestionLookupsIgnoreNonTextStoredValues(t *testing.T) {
 	ctx := context.Background()
 
 	for _, chunk := range []*types.Chunk{
-		makeRawFAQChunk("numeric-similar", `{"standard_question":"other","similar_questions":[42,true],"answers":["a"]}`),
+		makeRawFAQChunk("numeric-similar",
+			`{"standard_question":"other","similar_questions":[42,true],"answers":["a"]}`),
 		makeRawFAQChunk("numeric-standard", `{"standard_question":42,"answers":["a"]}`),
 	} {
 		require.NoError(t, db.Create(chunk).Error)

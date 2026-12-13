@@ -201,10 +201,14 @@ type ChunkRepository interface {
 	// the operational fields the append merge planner compares. Import validation
 	// and planning use it so a large knowledge base is filtered by the batch's own
 	// questions instead of loading every chunk's metadata.
-	FindFAQChunksByStandardQuestions(ctx context.Context, tenantID uint64, kbID string, standards []string) ([]*types.Chunk, error)
+	FindFAQChunksByStandardQuestions(
+		ctx context.Context, tenantID uint64, kbID string, standards []string,
+	) ([]*types.Chunk, error)
 	// FindFAQChunksByAnyQuestions returns the indexed FAQ chunks whose standard or
 	// similar questions overlap the given list, projected to id + metadata.
-	FindFAQChunksByAnyQuestions(ctx context.Context, tenantID uint64, kbID string, questions []string) ([]*types.Chunk, error)
+	FindFAQChunksByAnyQuestions(
+		ctx context.Context, tenantID uint64, kbID string, questions []string,
+	) ([]*types.Chunk, error)
 	// FindFAQChunkWithDuplicateQuestion finds a single FAQ chunk whose standard_question or
 	// similar_questions overlap with the given question list. Returns nil if no duplicate found.
 	FindFAQChunkWithDuplicateQuestion(ctx context.Context, tenantID uint64, kbID string, excludeChunkID string, questions []string) (*types.Chunk, error)

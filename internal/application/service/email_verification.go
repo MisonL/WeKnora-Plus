@@ -1,4 +1,5 @@
-// Email ownership verification for local password accounts (todo 新-2).
+// Package service — email_verification.go implements email ownership
+// verification for password accounts (todo 新-2).
 //
 // The flow is opt-in and fail-safe: the gate activates only when
 // auth.require_email_verification is on AND the mail channel reports
@@ -143,7 +144,9 @@ func (s *emailVerificationService) SendForUser(
 		(parsedBase.Scheme != "http" && parsedBase.Scheme != "https") {
 		// A host-relative or unsupported-scheme link is useless in a mail
 		// client; never guess the origin from the request Host header.
-		logger.Warnf(ctx, "[email-verification] FRONTEND_BASE_URL is not an absolute http(s) URL; cannot email verification links")
+		logger.Warnf(ctx,
+			"[email-verification] FRONTEND_BASE_URL is not an absolute http(s) URL; "+
+				"cannot email verification links")
 		return nil
 	}
 	email := strings.ToLower(strings.TrimSpace(user.Email))

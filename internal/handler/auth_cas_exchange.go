@@ -1,8 +1,9 @@
-// CAS JWT exchange: an external single-sign-on (CAS 5.3+ JWT tickets, or any
-// trusted issuer with the same shape) authenticates the user outside WeKnora
-// and hands us a short-lived signed ticket. The exchange verifies the
-// signature and standard claims here, then completes the login through the
-// same identity-first account binding the OIDC callback uses.
+// Package handler — auth_cas_exchange.go implements the CAS JWT exchange: an
+// external single-sign-on (CAS 5.3+ JWT tickets, or any trusted issuer with
+// the same shape) authenticates the user outside WeKnora and hands us a
+// short-lived signed ticket. The exchange verifies the signature and standard
+// claims here, then completes the login through the same identity-first
+// account binding the OIDC callback uses.
 //
 // Configuration is environment-only — this integration is deployment-specific
 // and its secret must never live in the workspace-editable settings table:
@@ -53,9 +54,11 @@ const (
 	EnvCASJWTSecret = "CAS_JWT_SECRET"
 	// EnvCASJWTPublicKey carries the RS256 public key (PEM or its base64).
 	EnvCASJWTPublicKey = "CAS_JWT_PUBLIC_KEY"
-	// EnvCASJWTIssuer, when set, is the required `iss` claim.
+	// EnvCASJWTIssuer is the environment variable naming the required `iss`
+	// claim; empty means the claim is not checked.
 	EnvCASJWTIssuer = "CAS_JWT_ISSUER"
-	// EnvCASJWTAudience, when set, must appear in the `aud` claim.
+	// EnvCASJWTAudience is the environment variable naming an audience that
+	// must appear in the `aud` claim; empty means audiences are not checked.
 	EnvCASJWTAudience = "CAS_JWT_AUDIENCE"
 	// EnvCASJWTLeewaySeconds bounds the tolerated clock skew, in seconds.
 	EnvCASJWTLeewaySeconds = "CAS_JWT_LEEWAY_SECONDS"

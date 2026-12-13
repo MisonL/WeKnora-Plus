@@ -167,8 +167,9 @@ func TestCreateKnowledgeFromFileInsertRaceReattachesToWinner(t *testing.T) {
 	winner := &types.Knowledge{ID: "kn-winner", KnowledgeBaseID: "kb", ParseStatus: types.ParseStatusPending}
 	repo := &operationRepoStub{
 		createKnowledgeFileRepoStub: &createKnowledgeFileRepoStub{},
-		createErr:                   errors.New("UNIQUE constraint failed: knowledges.tenant_id, knowledges.operation_id"),
-		existingAfterCreate:         winner,
+		createErr: errors.New(
+			"UNIQUE constraint failed: knowledges.tenant_id, knowledges.operation_id"),
+		existingAfterCreate: winner,
 	}
 	svc := newOperationTestService(repo)
 
@@ -199,7 +200,8 @@ func TestCreateKnowledgeFromFileRejectsCrossKBRaceRecovery(t *testing.T) {
 	repo := &operationRepoStub{
 		createKnowledgeFileRepoStub: &createKnowledgeFileRepoStub{},
 		existingAfterCreate:         foreign,
-		createErr:                   errors.New("UNIQUE constraint failed: knowledges.tenant_id, knowledges.operation_id"),
+		createErr: errors.New(
+			"UNIQUE constraint failed: knowledges.tenant_id, knowledges.operation_id"),
 	}
 	svc := newOperationTestService(repo)
 

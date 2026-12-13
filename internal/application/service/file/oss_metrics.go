@@ -1,4 +1,4 @@
-// Data-plane failure metrics for OSS.
+// Package file — oss_metrics.go records data-plane failure metrics for OSS.
 //
 // Failures used to surface only as wrapped errors: a burst of 403s from
 // expired STS credentials or a timeout wave looked identical to any other

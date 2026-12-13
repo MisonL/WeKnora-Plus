@@ -47,7 +47,8 @@ func TestUploadRetriesTransientFailureWithSameOperationID(t *testing.T) {
 	path := writeTempFile(t, "a.md")
 	svc := &retryProbeSvc{failFirst: 1, calls: 0}
 
-	err := runUpload(context.Background(), &UploadOptions{}, &cmdutil.FormatOptions{Mode: cmdutil.FormatText}, svc, "kb_xxx", path)
+	err := runUpload(context.Background(), &UploadOptions{},
+		&cmdutil.FormatOptions{Mode: cmdutil.FormatText}, svc, "kb_xxx", path)
 	require.NoError(t, err, "a transient 5xx on the first attempt must be retried")
 	assert.Equal(t, 2, svc.calls)
 	require.Len(t, svc.opIDs, 2)
@@ -61,7 +62,8 @@ func TestUploadDoesNotRetryDuplicate(t *testing.T) {
 	path := writeTempFile(t, "dup.md")
 	svc := &fakeUploadSvc{resp: &sdk.Knowledge{ID: "doc_existing"}, err: sdk.ErrDuplicateFile}
 
-	err := runUpload(context.Background(), &UploadOptions{}, &cmdutil.FormatOptions{Mode: cmdutil.FormatText}, svc, "kb_xxx", path)
+	err := runUpload(context.Background(), &UploadOptions{},
+		&cmdutil.FormatOptions{Mode: cmdutil.FormatText}, svc, "kb_xxx", path)
 	require.Error(t, err)
 
 	var typed *cmdutil.Error
@@ -78,7 +80,8 @@ func TestUploadDoesNotRetryStoredUnparsed(t *testing.T) {
 		Details:    []byte(`{"knowledge_id":"kn-1","parse_status":"failed"}`),
 	}}
 
-	err := runUpload(context.Background(), &UploadOptions{}, &cmdutil.FormatOptions{Mode: cmdutil.FormatText}, svc, "kb_xxx", path)
+	err := runUpload(context.Background(), &UploadOptions{},
+		&cmdutil.FormatOptions{Mode: cmdutil.FormatText}, svc, "kb_xxx", path)
 	require.Error(t, err)
 
 	var typed *cmdutil.Error
@@ -107,7 +110,8 @@ func TestUploadRetryableClassification(t *testing.T) {
 		{"400", &sdk.APIError{StatusCode: 400, Body: "bad"}, false},
 		{"409 duplicate", &sdk.APIError{StatusCode: 409, Body: "dup"}, false},
 		{"stored unparsed", &sdk.APIError{
-			StatusCode: 503, Code: sdk.ServerErrKnowledgeEnqueueFailed}, false},
+			StatusCode: 503, Code: sdk.ServerErrKnowledgeEnqueueFailed,
+		}, false},
 	}
 	for _, tc := range cases {
 		assert.Equalf(t, tc.want, uploadRetryable(tc.err), "%s", tc.name)

@@ -161,7 +161,8 @@ func TestEmailVerificationRequired(t *testing.T) {
 	users := &verificationUserSvcStub{}
 	mail := &verificationMailStub{}
 
-	require.True(t, newVerificationTestService(repo, users, mail, activeVerificationSettings()).Required(context.Background()))
+	active := newVerificationTestService(repo, users, mail, activeVerificationSettings())
+	require.True(t, active.Required(context.Background()))
 
 	off := &verificationSettingsStub{bools: map[string]bool{"mail.enabled": true}}
 	require.False(t, newVerificationTestService(repo, users, mail, off).Required(context.Background()),
@@ -171,7 +172,8 @@ func TestEmailVerificationRequired(t *testing.T) {
 	require.False(t, newVerificationTestService(repo, users, mail, mailOff).Required(context.Background()),
 		"without a usable mail channel the gate must stay dormant or nobody could ever verify")
 
-	require.False(t, newVerificationTestService(repo, users, nil, activeVerificationSettings()).Required(context.Background()))
+	withoutMail := newVerificationTestService(repo, users, nil, activeVerificationSettings())
+	require.False(t, withoutMail.Required(context.Background()))
 }
 
 func TestSendForUserSkipsWhenNotRequired(t *testing.T) {
@@ -293,16 +295,17 @@ func TestVerifyConsumesTokenAndMarksUser(t *testing.T) {
 			assert.Equal(t, row.TokenHash, hash)
 			return row, nil
 		},
-		consumeFn: func(_ context.Context, id string, at time.Time) (bool, error) {
+		consumeFn: func(_ context.Context, id string, _ time.Time) (bool, error) {
 			consumedID = id
 			return true, nil
 		},
-		markFn: func(_ context.Context, userID string, at time.Time) error {
+		markFn: func(_ context.Context, userID string, _ time.Time) error {
 			markedUser = userID
 			return nil
 		},
 	}
-	svc := newVerificationTestService(repo, &verificationUserSvcStub{}, &verificationMailStub{}, activeVerificationSettings())
+	svc := newVerificationTestService(repo, &verificationUserSvcStub{}, &verificationMailStub{},
+		activeVerificationSettings())
 
 	require.NoError(t, svc.Verify(context.Background(), "plain-token"))
 	assert.Equal(t, "tok-1", consumedID)
@@ -315,7 +318,8 @@ func TestVerifyRejectsUnknownToken(t *testing.T) {
 			return nil, repository.ErrEmailVerificationTokenNotFound
 		},
 	}
-	svc := newVerificationTestService(repo, &verificationUserSvcStub{}, &verificationMailStub{}, activeVerificationSettings())
+	svc := newVerificationTestService(repo, &verificationUserSvcStub{}, &verificationMailStub{},
+		activeVerificationSettings())
 
 	assert.ErrorIs(t, svc.Verify(context.Background(), "nope"), ErrInvalidVerificationToken)
 	assert.ErrorIs(t, svc.Verify(context.Background(), "  "), ErrInvalidVerificationToken)
@@ -336,7 +340,8 @@ func TestVerifyRejectsExpiredTokenWithoutMarking(t *testing.T) {
 			return nil
 		},
 	}
-	svc := newVerificationTestService(repo, &verificationUserSvcStub{}, &verificationMailStub{}, activeVerificationSettings())
+	svc := newVerificationTestService(repo, &verificationUserSvcStub{}, &verificationMailStub{},
+		activeVerificationSettings())
 
 	assert.ErrorIs(t, svc.Verify(context.Background(), "old-token"), ErrInvalidVerificationToken)
 	assert.False(t, marked)
@@ -360,7 +365,8 @@ func TestVerifyLostRaceIsInvalid(t *testing.T) {
 			return nil
 		},
 	}
-	svc := newVerificationTestService(repo, &verificationUserSvcStub{}, &verificationMailStub{}, activeVerificationSettings())
+	svc := newVerificationTestService(repo, &verificationUserSvcStub{}, &verificationMailStub{},
+		activeVerificationSettings())
 
 	assert.ErrorIs(t, svc.Verify(context.Background(), "race-token"), ErrInvalidVerificationToken)
 	assert.False(t, marked, "a token that lost the single-use race must not verify anyone")

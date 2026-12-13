@@ -1,4 +1,4 @@
-// Idempotent upload retry for the CLI (todo #31's remaining piece).
+// Package doc — upload_retry.go retries transient upload failures idempotently (todo #31).
 //
 // A timed-out upload leaves the client unable to tell whether the server
 // stored the row. Retrying is safe only when the server can recognize the

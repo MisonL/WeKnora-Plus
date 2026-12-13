@@ -32,6 +32,7 @@ func (s *domainListSettings) GetString(_ context.Context, _, _, def string) stri
 func (s *domainListSettings) GetBool(_ context.Context, _, _ string, def bool) bool {
 	return def
 }
+
 func (s *domainListSettings) GetStringList(_ context.Context, key, _ string, def []string) []string {
 	if key == "auth.allowed_email_domains" {
 		return s.domains

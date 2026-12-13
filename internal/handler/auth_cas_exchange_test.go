@@ -213,7 +213,8 @@ func TestExchangeCASJWTUnexpectedServiceFailureIsInternalError(t *testing.T) {
 	us := &casExchangeUserStub{err: context.DeadlineExceeded}
 	h := casHandler(us)
 	body, _ := json.Marshal(map[string]string{"jwt": signHS256(t, "shared-secret", casClaims())})
-	if w := postVerificationJSON(t, newCASExchangeRouter(h), "/auth/cas/exchange", string(body)); w.Code != http.StatusInternalServerError {
+	w := postVerificationJSON(t, newCASExchangeRouter(h), "/auth/cas/exchange", string(body))
+	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("unexpected service failure must 500, got %d", w.Code)
 	}
 }

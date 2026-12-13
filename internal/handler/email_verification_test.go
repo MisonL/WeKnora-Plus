@@ -91,7 +91,8 @@ func TestVerifyEmailEndpoint(t *testing.T) {
 
 func TestVerifyEmailEndpointWithoutService(t *testing.T) {
 	h := &AuthHandler{}
-	if w := postVerificationJSON(t, newVerificationTestRouter(h), "/auth/verify-email", `{"token":"x"}`); w.Code != http.StatusServiceUnavailable {
+	w := postVerificationJSON(t, newVerificationTestRouter(h), "/auth/verify-email", `{"token":"x"}`)
+	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("missing service must 503, got %d body=%s", w.Code, w.Body.String())
 	}
 }

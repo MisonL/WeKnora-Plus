@@ -77,9 +77,15 @@ func TestMigrateLegacyStorageBackendsWarnsOnAliasRefreshFailure(t *testing.T) {
 		LegacyAlias: true,
 	}
 	require.NoError(t, db.Create(alias).Error)
-	tenantConfig, err := (&types.StorageEngineConfig{DefaultProvider: "local", Local: &types.LocalEngineConfig{PathPrefix: "workspace-a"}}).Value()
+	engineCfg := &types.StorageEngineConfig{
+		DefaultProvider: "local",
+		Local:           &types.LocalEngineConfig{PathPrefix: "workspace-a"},
+	}
+	tenantConfig, err := engineCfg.Value()
 	require.NoError(t, err)
-	require.NoError(t, db.Exec("INSERT INTO tenants(id, name, storage_engine_config) VALUES (?, ?, ?)", 7, "workspace", tenantConfig).Error)
+	require.NoError(t, db.Exec(
+		"INSERT INTO tenants(id, name, storage_engine_config) VALUES (?, ?, ?)",
+		7, "workspace", tenantConfig).Error)
 
 	var logBuf bytes.Buffer
 	logger.SetOutput(&logBuf)
@@ -149,11 +155,15 @@ func TestMigrateLegacyStorageBackendsPrefersTenantDefaultForUnboundKBs(t *testin
 	migrateLegacyStorageBackends(db)
 
 	var ossAlias, localAlias types.StorageBackend
-	require.NoError(t, db.Where("tenant_id = ? AND provider = ? AND legacy_alias = ?", 7, "oss", true).First(&ossAlias).Error)
-	require.NoError(t, db.Where("tenant_id = ? AND provider = ? AND legacy_alias = ?", 7, "local", true).First(&localAlias).Error)
+	require.NoError(t, db.Where("tenant_id = ? AND provider = ? AND legacy_alias = ?",
+		7, "oss", true).First(&ossAlias).Error)
+	require.NoError(t, db.Where("tenant_id = ? AND provider = ? AND legacy_alias = ?",
+		7, "local", true).First(&localAlias).Error)
 
 	var kbBackend string
-	require.NoError(t, db.Raw("SELECT storage_backend_id FROM knowledge_bases WHERE id = 'kb-corrupted'").Scan(&kbBackend).Error)
+	require.NoError(t, db.Raw(
+		"SELECT storage_backend_id FROM knowledge_bases WHERE id = 'kb-corrupted'").
+		Scan(&kbBackend).Error)
 	assert.Equal(t, ossAlias.ID, kbBackend,
 		"the unbound KB must follow the workspace default backend, not the corrupted provider column")
 	assert.NotEqual(t, localAlias.ID, kbBackend)
@@ -184,9 +194,12 @@ func TestMigrateLegacyStorageBackendsRejectsForeignDefaultBackend(t *testing.T) 
 	migrateLegacyStorageBackends(db)
 
 	var localAlias types.StorageBackend
-	require.NoError(t, db.Where("tenant_id = ? AND provider = ? AND legacy_alias = ?", 7, "local", true).First(&localAlias).Error)
+	require.NoError(t, db.Where("tenant_id = ? AND provider = ? AND legacy_alias = ?",
+		7, "local", true).First(&localAlias).Error)
 	var kbBackend string
-	require.NoError(t, db.Raw("SELECT storage_backend_id FROM knowledge_bases WHERE id = 'kb-a'").Scan(&kbBackend).Error)
+	require.NoError(t, db.Raw(
+		"SELECT storage_backend_id FROM knowledge_bases WHERE id = 'kb-a'").
+		Scan(&kbBackend).Error)
 	assert.Equal(t, localAlias.ID, kbBackend,
 		"a cross-tenant default must be ignored and the provider mapping used instead")
 	assert.NotEqual(t, "foreign-backend", kbBackend)

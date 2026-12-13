@@ -207,7 +207,8 @@ func TestPutTenantStorageConfigRejectsRoleCredentials(t *testing.T) {
 	base := `{"endpoint":"oss-cn-hangzhou.aliyuncs.com","region":"cn-hangzhou",` +
 		`"bucket_name":"bucket-a","access_key":"ak-value","secret_key":"sk-value"`
 	cases := map[string]string{
-		"ram_role_arn auth":             base + `,"auth_type":"ram_role_arn","role_arn":"acs:ram::1234567890:role/reader"}`,
+		"ram_role_arn auth": base +
+			`,"auth_type":"ram_role_arn","role_arn":"acs:ram::1234567890:role/reader"}`,
 		"role fields without auth type": base + `,"role_arn":"acs:ram::1234567890:role/reader"}`,
 		"sts endpoint only":             base + `,"sts_endpoint":"sts.cn-hangzhou.aliyuncs.com"}`,
 	}
