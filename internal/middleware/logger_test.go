@@ -411,6 +411,8 @@ func TestSkipsBodyLoggingForSecretRoutes(t *testing.T) {
 		"/api/v1/me/browser",
 		"/api/v1/auth/forgot-password",
 		"/api/v1/auth/reset-password",
+		"/api/v1/auth/resend-verification",
+		"/api/v1/auth/cas/exchange",
 	} {
 		if !skipsBodyLogging(p) {
 			t.Errorf("%s must not have its body logged", p)

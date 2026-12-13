@@ -11,6 +11,10 @@
 -- carry the process's local offset (UTC+8 in Nora). A plain TIMESTAMP
 -- column drops the offset on write and pgx decodes the naive value as UTC,
 -- stretching a 24-hour link to 32+ hours (same trap as 000143).
+-- A lock wait here means another session holds the users table; fail fast so
+-- the operator notices instead of a deploy hanging (large deployments mutate
+-- out-of-band, see the backfill note below).
+SET LOCAL lock_timeout = '15s';
 DO $$
 BEGIN
     IF NOT EXISTS (

@@ -540,13 +540,16 @@ func oidcCallbackURL(c *gin.Context, cfg *config.Config) string {
 }
 
 // absoluteFrontendBaseURL reports whether a mailed link built from base can
-// be opened from a mail client. A host-relative value silently produces no
-// mail (SendForUser logs and returns nil); under the verification gate that
-// would lock the account the gate exists to protect, so registration refuses
-// up front instead.
+// be opened from a mail client: an absolute http(s) URL. A host-relative or
+// unsupported-scheme value silently produces no usable link (SendForUser
+// logs and returns nil); under the verification gate that would lock the
+// account the gate exists to protect, so registration refuses up front.
 func absoluteFrontendBaseURL(base string) bool {
 	parsed, err := url.Parse(strings.TrimSpace(base))
-	return err == nil && parsed.Scheme != "" && parsed.Host != ""
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	return parsed.Scheme == "http" || parsed.Scheme == "https"
 }
 
 // OIDCStart godoc
@@ -1147,7 +1150,7 @@ func (h *AuthHandler) AutoSetup(c *gin.Context) {
 		// auth.require_email_verification would block its future logins once
 		// the one-time setup session ends; keep the gate off in Lite (or
 		// mark the account verified here) until that combination is
-		// designed. Tracked as a handoff item in the release notes.
+		// designed.
 		_, err := h.userService.Register(ctx, &types.RegisterRequest{
 			Username: randomUsername,
 			Email:    defaultEmail,

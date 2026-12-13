@@ -139,10 +139,11 @@ func (s *emailVerificationService) SendForUser(
 	}
 	base := strings.TrimRight(strings.TrimSpace(frontendBaseURL), "/")
 	parsedBase, err := url.Parse(base)
-	if err != nil || parsedBase.Scheme == "" || parsedBase.Host == "" {
-		// A host-relative link is useless in a mail client; never guess the
-		// origin from the request Host header.
-		logger.Warnf(ctx, "[email-verification] FRONTEND_BASE_URL is not absolute; cannot email verification links")
+	if err != nil || parsedBase.Host == "" ||
+		(parsedBase.Scheme != "http" && parsedBase.Scheme != "https") {
+		// A host-relative or unsupported-scheme link is useless in a mail
+		// client; never guess the origin from the request Host header.
+		logger.Warnf(ctx, "[email-verification] FRONTEND_BASE_URL is not an absolute http(s) URL; cannot email verification links")
 		return nil
 	}
 	email := strings.ToLower(strings.TrimSpace(user.Email))
@@ -264,7 +265,7 @@ var emailVerificationSendScript = redis.NewScript(`
 local key    = KEYS[1]
 local window = tonumber(ARGV[1])
 local count  = redis.call('INCR', key)
-if count == 1 then
+if count == 1 or redis.call('TTL', key) < 0 then
     redis.call('EXPIRE', key, window)
 end
 return count
@@ -272,7 +273,10 @@ return count
 
 // allowEmailRequest enforces the per-address fixed-window cap. With a shared
 // Redis cache the counter is global across replicas; without one it falls
-// back to a process-local window (Lite, tests).
+// back to a process-local window (Lite, tests). When Redis is configured but
+// unavailable the request is denied: a per-replica fallback would multiply
+// the cap by the replica count during exactly the incident when probing is
+// cheapest to notice.
 func (s *emailVerificationService) allowEmailRequest(ctx context.Context, email string) bool {
 	if s.redis != nil {
 		// The full digest is the key: an 8-hex display prefix would let a
@@ -286,7 +290,8 @@ func (s *emailVerificationService) allowEmailRequest(ctx context.Context, email 
 		if err == nil {
 			return count <= emailVerificationEmailCap
 		}
-		logger.Warnf(ctx, "[email-verification] shared send counter unavailable (%v); using process-local window", err)
+		logger.Errorf(ctx, "[email-verification] shared send counter unavailable (%v); denying the resend", err)
+		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

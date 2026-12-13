@@ -235,7 +235,15 @@ func newCASReplayGuard(client *redis.Client) *casReplayGuard {
 }
 
 // consume claims the ticket and reports whether it was still fresh. Only the
-// SHA-256 of the ticket is stored — never the ticket itself.
+// consume claims the ticket and reports whether it was still fresh. The mark
+// is keyed on the JWS signature segment when the ticket is a compact JWS —
+// an alternative encoding of the header/payload cannot keep the same
+// signature, so normalization variants cannot sidestep the mark. Redis is
+// the shared store; when it is configured but unavailable the guard fails
+// closed (the exchange answers 401) rather than silently accepting a
+// replayable ticket. Without Redis (Lite) a bounded process-local map is
+// authoritative, and a full map refuses new tickets instead of dropping
+// marks that are still live.
 func (g *casReplayGuard) consume(ctx context.Context, ticket string, ttl time.Duration) bool {
 	if g == nil {
 		return true
@@ -243,14 +251,14 @@ func (g *casReplayGuard) consume(ctx context.Context, ticket string, ttl time.Du
 	if ttl <= 0 {
 		ttl = time.Second
 	}
-	sum := sha256.Sum256([]byte(ticket))
-	key := "cas-jwt:replay:" + hex.EncodeToString(sum[:])
+	key := "cas-jwt:replay:" + casTicketReplayKey(ticket)
 	if g.redis != nil {
 		ok, err := g.redis.SetNX(ctx, key, "1", ttl).Result()
 		if err == nil {
 			return ok
 		}
-		logger.Warnf(ctx, "[cas-jwt] replay store unavailable (%v); using process-local guard", err)
+		logger.Errorf(ctx, "[cas-jwt] replay store unavailable (%v); rejecting the exchange", err)
+		return false
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -265,11 +273,26 @@ func (g *casReplayGuard) consume(ctx context.Context, ticket string, ttl time.Du
 			}
 		}
 		if len(g.seen) >= 8192 {
-			g.seen = make(map[string]time.Time)
+			// Refusing is safe; clearing would forget live marks.
+			logger.Warnf(ctx, "[cas-jwt] replay guard capacity reached; rejecting new tickets")
+			return false
 		}
 	}
 	g.seen[key] = now.Add(ttl)
 	return true
+}
+
+// casTicketReplayKey prefers the compact-JWS signature segment: it uniquely
+// identifies the signed ticket and is invariant across encodings of the
+// header and payload that share the signature.
+func casTicketReplayKey(ticket string) string {
+	parts := strings.Split(ticket, ".")
+	if len(parts) == 3 && parts[2] != "" {
+		sum := sha256.Sum256([]byte(parts[2]))
+		return hex.EncodeToString(sum[:])
+	}
+	sum := sha256.Sum256([]byte(ticket))
+	return hex.EncodeToString(sum[:])
 }
 
 // casTicketTTL is the remaining validity of a verified ticket, used as the

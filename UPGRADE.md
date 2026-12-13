@@ -114,7 +114,7 @@ migrated schema.
   migrations are additive. If a future migration in the same window is not
   backward-compatible, stop and use the full state-restore procedure above.
 
-## r39 (planned, not yet released) — additive migrations with an image-only rollback path
+## r39 (planned, not yet released) — additive migrations; rollback needs state restore
 
 r39 bundles the pending work on the working tree: email verification,
 registration domain allowlist, idempotent upload retries, CAS JWT exchange,
