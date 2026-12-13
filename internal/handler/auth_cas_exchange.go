@@ -335,12 +335,16 @@ func (h *AuthHandler) ExchangeCASJWT(c *gin.Context) {
 		_ = c.Error(apperrors.NewValidationError("Invalid request parameters").WithDetails(err.Error()))
 		return
 	}
-	if strings.TrimSpace(req.JWT) == "" {
+	// Verify and mark the trimmed value: the parser tolerates surrounding
+	// whitespace, and keying the replay mark on the raw string would let the
+	// same ticket be replayed with different padding.
+	ticket := strings.TrimSpace(req.JWT)
+	if ticket == "" {
 		_ = c.Error(apperrors.NewValidationError("jwt is required"))
 		return
 	}
 
-	info, err := cfg.verify(req.JWT)
+	info, err := cfg.verify(ticket)
 	if err != nil {
 		// Never echo the ticket: its payload is a bearer credential.
 		logger.Warnf(ctx, "[cas-jwt] ticket rejected: %v", err)
@@ -350,7 +354,7 @@ func (h *AuthHandler) ExchangeCASJWT(c *gin.Context) {
 
 	// A ticket is a bearer credential; exchange it once. The mark lives for
 	// the ticket's remaining validity, so an expired ticket needs no mark.
-	if !h.casReplay.consume(ctx, req.JWT, casTicketTTL(info.Claims, cfg.leeway)) {
+	if !h.casReplay.consume(ctx, ticket, casTicketTTL(info.Claims, cfg.leeway)) {
 		logger.Warnf(ctx, "[cas-jwt] ticket replayed")
 		_ = c.Error(apperrors.NewUnauthorizedError("CAS JWT has already been used"))
 		return
