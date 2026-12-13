@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -284,15 +285,37 @@ func (g *casReplayGuard) consume(ctx context.Context, ticket string, ttl time.Du
 
 // casTicketReplayKey prefers the compact-JWS signature segment: it uniquely
 // identifies the signed ticket and is invariant across encodings of the
-// header and payload that share the signature.
+// header and payload that share the signature. Trailing base64 padding is
+// stripped for the same reason.
 func casTicketReplayKey(ticket string) string {
 	parts := strings.Split(ticket, ".")
 	if len(parts) == 3 && parts[2] != "" {
-		sum := sha256.Sum256([]byte(parts[2]))
+		sum := sha256.Sum256([]byte(strings.TrimRight(parts[2], "=")))
 		return hex.EncodeToString(sum[:])
 	}
 	sum := sha256.Sum256([]byte(ticket))
 	return hex.EncodeToString(sum[:])
+}
+
+// casJWSSegmentPattern is the RFC 7515 compact serialization alphabet.
+// jwt/v5's decoder ignores embedded CR/LF in base64 segments, so two spellings
+// of one ticket would otherwise both verify while hashing to different replay
+// keys — a captured ticket could be replayed by inserting a newline.
+var casJWSSegmentPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+={0,2}$`)
+
+// looksLikeCompactJWS rejects anything outside the compact-JWS alphabet so a
+// ticket has exactly one spelling (and therefore one replay key).
+func looksLikeCompactJWS(ticket string) bool {
+	parts := strings.Split(ticket, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, part := range parts {
+		if !casJWSSegmentPattern.MatchString(part) {
+			return false
+		}
+	}
+	return true
 }
 
 // casTicketTTL is the remaining validity of a verified ticket, used as the
@@ -360,10 +383,16 @@ func (h *AuthHandler) ExchangeCASJWT(c *gin.Context) {
 	}
 	// Verify and mark the trimmed value: the parser tolerates surrounding
 	// whitespace, and keying the replay mark on the raw string would let the
-	// same ticket be replayed with different padding.
+	// same ticket be replayed with different padding. The compact-JWS shape
+	// check also rejects embedded CR/LF, which the base64 decoder ignores.
 	ticket := strings.TrimSpace(req.JWT)
 	if ticket == "" {
 		_ = c.Error(apperrors.NewValidationError("jwt is required"))
+		return
+	}
+	if !looksLikeCompactJWS(ticket) {
+		logger.Warnf(ctx, "[cas-jwt] ticket is not a compact JWS")
+		_ = c.Error(apperrors.NewUnauthorizedError("CAS JWT is invalid or expired"))
 		return
 	}
 

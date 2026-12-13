@@ -16,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -234,5 +235,60 @@ func TestExchangeCASJWTRejectsReplayedTicket(t *testing.T) {
 	}
 	if w := postVerificationJSON(t, router, "/auth/cas/exchange", string(body)); w.Code != http.StatusUnauthorized {
 		t.Fatalf("a replayed ticket must be rejected with 401, got %d body=%s", w.Code, w.Body.String())
+	}
+}
+
+// The replay key prefers the JWS signature segment: re-encoding the header or
+// payload cannot keep the same signature, so an accepted ticket maps to one
+// key regardless of how its first two segments were spelled.
+func TestCASTicketReplayKeyUsesSignatureSegment(t *testing.T) {
+	a := casTicketReplayKey("aaa.bbb.ccc")
+	b := casTicketReplayKey("xxx.yyy.ccc")
+	diff := casTicketReplayKey("aaa.bbb.ddd")
+	if a != b {
+		t.Fatal("tickets sharing a signature must share the replay key")
+	}
+	if a == diff {
+		t.Fatal("different signatures must map to different replay keys")
+	}
+}
+
+// When a shared replay store is configured but unreachable the exchange must
+// fail closed: accepting the ticket would allow a replay.
+func TestCASReplayGuardFailsClosedWhenStoreUnavailable(t *testing.T) {
+	client := redis.NewClient(&redis.Options{
+		Addr:        "127.0.0.1:1",
+		DialTimeout: 200 * time.Millisecond,
+		MaxRetries:  0,
+	})
+	t.Cleanup(func() { _ = client.Close() })
+	guard := newCASReplayGuard(client)
+	if guard.consume(context.Background(), "a.b.c", time.Minute) {
+		t.Fatal("an unreachable replay store must reject the exchange")
+	}
+}
+
+// jwt/v5's base64 decoder ignores embedded CR/LF, so the same ticket could be
+// re-spelled and hash to a different replay key. The compact-JWS shape check
+// rejects such variants before verification.
+func TestExchangeCASJWTRejectsEmbeddedNewlineVariant(t *testing.T) {
+	withCASEnv(t, "shared-secret")
+	us := &casExchangeUserStub{resp: &types.OIDCCallbackResponse{
+		Success: true, Token: "access", RefreshToken: "refresh",
+		User: &types.User{ID: "u1", Email: "alice@example.com"},
+	}}
+	router := newCASExchangeRouter(casHandler(us).WithCASReplay(nil))
+	ticket := signHS256(t, "shared-secret", casClaims())
+
+	body, _ := json.Marshal(map[string]string{"jwt": ticket})
+	if w := postVerificationJSON(t, router, "/auth/cas/exchange", string(body)); w.Code != http.StatusOK {
+		t.Fatalf("first exchange must succeed, got %d body=%s", w.Code, w.Body.String())
+	}
+
+	parts := strings.Split(ticket, ".")
+	variant := parts[0] + "." + parts[1] + ".\n" + parts[2]
+	body, _ = json.Marshal(map[string]string{"jwt": variant})
+	if w := postVerificationJSON(t, router, "/auth/cas/exchange", string(body)); w.Code != http.StatusUnauthorized {
+		t.Fatalf("an embedded-newline variant must be rejected, got %d body=%s", w.Code, w.Body.String())
 	}
 }
