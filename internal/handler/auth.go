@@ -1142,6 +1142,12 @@ func (h *AuthHandler) AutoSetup(c *gin.Context) {
 		randomPassword := base64.RawURLEncoding.EncodeToString(randomBytes)
 		randomUsername := fmt.Sprintf("user_%s", base64.RawURLEncoding.EncodeToString(randomBytes[:6]))
 
+		// This bootstrap account goes through Register and therefore has no
+		// email_verified_at. A Lite deployment that also enables
+		// auth.require_email_verification would block its future logins once
+		// the one-time setup session ends; keep the gate off in Lite (or
+		// mark the account verified here) until that combination is
+		// designed. Tracked as a handoff item in the release notes.
 		_, err := h.userService.Register(ctx, &types.RegisterRequest{
 			Username: randomUsername,
 			Email:    defaultEmail,

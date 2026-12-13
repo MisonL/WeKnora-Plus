@@ -48,6 +48,7 @@ var versionedSQLiteTables = []string{
 	"session_sandbox_assignments",
 	"sandbox_user_machines",
 	"credential_vault_items",
+	"email_verification_tokens",
 }
 
 // versionedSQLiteColumns maps each existing table to the columns that the
@@ -61,11 +62,11 @@ var versionedSQLiteColumns = map[string][]string{
 	"tenants":               {"api_principal_config"},                                      // 000064
 	"users": {
 		"is_system_admin", "oidc_issuer", "oidc_subject",
-		"sessions_generation",
-	}, // 000053, 000137, 000059
-	"auth_tokens":     {"reuse_marked", "generation"},          // 000054, 000059
-	"knowledges":      {"pending_subtasks_count", "profile"},   // 000056, 000101
-	"knowledge_bases": {"profile_config", "generated_profile"}, // 000101
+		"sessions_generation", "email_verified_at", // 000053, 000137, 000059, 000061
+	},
+	"auth_tokens":     {"reuse_marked", "generation"},                        // 000054, 000059
+	"knowledges":      {"pending_subtasks_count", "profile", "operation_id"}, // 000056, 000101, 000060
+	"knowledge_bases": {"profile_config", "generated_profile"},               // 000101
 	// 000034/085/097/105/119
 	"messages": {"attachments", "usage", "sandbox_checkpoint", "context_checkpoint", "run_state"},
 	"sessions": {
@@ -77,7 +78,7 @@ var versionedSQLiteColumns = map[string][]string{
 	},
 	"session_sandbox_assignments": {"released_at", "cleanup_due_at"},          // 000047
 	"tenant_invitations":          {"token", "accepted_count"},                // 000054
-	"embed_channels":              {"allow_memory", "visitor_binding_secret"}, // 000060, 000057
+	"embed_channels":              {"allow_memory", "visitor_binding_secret"}, // 000009, 000057
 	"im_channels":                 {"locale"},                                 // 000030
 	"chunks":                      {"source_locators", "vector_refunded_at"},  // 000033, 000055
 	"mcp_oauth_tokens":            {"principal_type", "principal_id"},         // 000064

@@ -273,8 +273,10 @@ func (g *casReplayGuard) consume(ctx context.Context, ticket string, ttl time.Du
 }
 
 // casTicketTTL is the remaining validity of a verified ticket, used as the
-// replay mark's lifetime.
-func casTicketTTL(claims map[string]interface{}) time.Duration {
+// replay mark's lifetime. Verification tolerates clock skew (leeway), so the
+// mark must outlive exp by the same margin or a ticket could be replayed in
+// the leeway tail after its mark expired.
+func casTicketTTL(claims map[string]interface{}, leeway time.Duration) time.Duration {
 	raw, ok := claims["exp"]
 	if !ok {
 		return time.Minute
@@ -289,7 +291,7 @@ func casTicketTTL(claims map[string]interface{}) time.Duration {
 	if exp == 0 {
 		return time.Minute
 	}
-	ttl := time.Until(time.Unix(int64(exp), 0))
+	ttl := time.Until(time.Unix(int64(exp), 0)) + leeway
 	if ttl < time.Second {
 		ttl = time.Second
 	}
@@ -348,7 +350,7 @@ func (h *AuthHandler) ExchangeCASJWT(c *gin.Context) {
 
 	// A ticket is a bearer credential; exchange it once. The mark lives for
 	// the ticket's remaining validity, so an expired ticket needs no mark.
-	if !h.casReplay.consume(ctx, req.JWT, casTicketTTL(info.Claims)) {
+	if !h.casReplay.consume(ctx, req.JWT, casTicketTTL(info.Claims, cfg.leeway)) {
 		logger.Warnf(ctx, "[cas-jwt] ticket replayed")
 		_ = c.Error(apperrors.NewUnauthorizedError("CAS JWT has already been used"))
 		return

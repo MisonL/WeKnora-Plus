@@ -12,6 +12,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/url"
 	"strconv"
@@ -254,19 +256,34 @@ func (s *emailVerificationService) ResendForEmail(
 	return nil
 }
 
+// emailVerificationSendScript is the fixed-window counter for one address.
+// INCR and the first EXPIRE run in one Lua script: doing them as separate
+// commands let a discarded EXPIRE leave a TTL-less key behind, after which
+// the count only grows and the address can never receive another link.
+var emailVerificationSendScript = redis.NewScript(`
+local key    = KEYS[1]
+local window = tonumber(ARGV[1])
+local count  = redis.call('INCR', key)
+if count == 1 then
+    redis.call('EXPIRE', key, window)
+end
+return count
+`)
+
 // allowEmailRequest enforces the per-address fixed-window cap. With a shared
 // Redis cache the counter is global across replicas; without one it falls
 // back to a process-local window (Lite, tests).
 func (s *emailVerificationService) allowEmailRequest(ctx context.Context, email string) bool {
 	if s.redis != nil {
-		key := "email-verification:send:" + emailHashPrefix(email)
+		// The full digest is the key: an 8-hex display prefix would let a
+		// constructed collision consume another address's budget.
+		sum := sha256.Sum256([]byte(strings.ToLower(email)))
+		key := "email-verification:send:" + hex.EncodeToString(sum[:])
 		redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		count, err := s.redis.Incr(redisCtx, key).Result()
+		count, err := emailVerificationSendScript.Run(
+			redisCtx, s.redis, []string{key}, int(emailVerificationEmailWindow/time.Second)).Int64()
 		if err == nil {
-			if count == 1 {
-				_ = s.redis.Expire(redisCtx, key, emailVerificationEmailWindow).Err()
-			}
 			return count <= emailVerificationEmailCap
 		}
 		logger.Warnf(ctx, "[email-verification] shared send counter unavailable (%v); using process-local window", err)

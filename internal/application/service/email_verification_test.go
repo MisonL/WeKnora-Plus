@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
+
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/infrastructure/mailer"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -24,12 +27,12 @@ import (
 
 type verificationRepoStub struct {
 	interfaces.EmailVerificationRepository
-	replaceFn          func(ctx context.Context, token *types.EmailVerificationToken) error
-	getFn              func(ctx context.Context, hash string) (*types.EmailVerificationToken, error)
-	consumeFn          func(ctx context.Context, id string, at time.Time) (bool, error)
-	consumeAndMarkFn   func(ctx context.Context, tokenID, userID string, at time.Time) (bool, error)
-	markFn             func(ctx context.Context, userID string, at time.Time) error
-	deleteFn           func(ctx context.Context, before time.Time) error
+	replaceFn        func(ctx context.Context, token *types.EmailVerificationToken) error
+	getFn            func(ctx context.Context, hash string) (*types.EmailVerificationToken, error)
+	consumeFn        func(ctx context.Context, id string, at time.Time) (bool, error)
+	consumeAndMarkFn func(ctx context.Context, tokenID, userID string, at time.Time) (bool, error)
+	markFn           func(ctx context.Context, userID string, at time.Time) error
+	deleteFn         func(ctx context.Context, before time.Time) error
 }
 
 func (s *verificationRepoStub) ReplaceForUser(
@@ -434,4 +437,32 @@ func TestVerificationTokenLooksOpaque(t *testing.T) {
 	assert.False(t, strings.ContainsAny(plain, "+/="), "the token must be URL-safe")
 	assert.Len(t, hash, 64)
 	assert.Equal(t, hash, hashResetToken(plain))
+}
+
+// The shared send counter must be atomic: INCR and the window TTL are one
+// script, so a discarded EXPIRE can never leave a TTL-less key that would
+// exhaust the address's budget forever.
+func TestAllowEmailRequestSharedCounterAtomicTTL(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	svc := NewEmailVerificationService(
+		&verificationRepoStub{}, &verificationUserSvcStub{},
+		&verificationMailStub{}, activeVerificationSettings(), client,
+	).(*emailVerificationService)
+	ctx := context.Background()
+	email := "user@example.com"
+
+	for i := 0; i < emailVerificationEmailCap; i++ {
+		require.Truef(t, svc.allowEmailRequest(ctx, email), "send %d must pass", i+1)
+	}
+	require.False(t, svc.allowEmailRequest(ctx, email), "the cap must apply within one window")
+
+	keys := mr.Keys()
+	require.Len(t, keys, 1, "one counter per address digest")
+	require.Greater(t, mr.TTL(keys[0]), time.Duration(0), "the counter key must carry a TTL")
+
+	mr.FastForward(emailVerificationEmailWindow + time.Minute)
+	require.True(t, svc.allowEmailRequest(ctx, email), "a new window must allow sends again")
 }

@@ -549,6 +549,10 @@ func skipsBodyLogging(path string) bool {
 		// (an enumeration oracle for log readers) and, on reset, the
 		// one-time token and the new password in plaintext.
 		path == "/api/v1/auth/forgot-password" || path == "/api/v1/auth/reset-password" ||
+		// Resend-verification bodies carry the target address, which is an
+		// enumeration oracle for log readers — same rationale as the reset
+		// endpoints. The response is deliberately indistinguishable.
+		path == "/api/v1/auth/resend-verification" ||
 		// CAS exchange bodies carry a bearer ticket; the field is also in
 		// the redaction set, but skipping the body keeps the ticket out of
 		// logs even if the payload shape ever changes.
