@@ -401,6 +401,8 @@ export default {
           docker_enabled: '是否允许 Docker 沙箱后端。本机 docker.sock 等同宿主机 root，默认关闭。仅系统管理员可打开；打开后立即生效，无需重启。私有化单机且已挂载 daemon socket，或配置了带 TLS 的远程 tcp:// 时再启用。'
         },
         auth: {
+          allowed_email_domains: '注册邮箱域名白名单。为空表示不限制；填写 example.com 后，只有该域名的邮箱可以自助注册或通过邀请链接注册。精确匹配（不自动包含子域，需要时逐条列出；条目可带前导 {\'@\'}）。管理员创建用户与 OIDC 登录不受影响。保存后立即生效。',
+          require_email_verification: '注册后是否必须完成邮箱验证才能登录。仅在邮件通道已启用（mail.enabled）时生效；管理员创建的账号与升级前已存在的账号不受影响。保存后立即生效。',
           registration_mode: '注册模式。开放注册允许任何人创建账号；仅限邀请注册要求有效邀请链接；禁止注册不允许创建账号，但已有账号仍可接受邀请。保存后立即生效。',
           default_tenant_mode: '公开注册后的空间初始化策略。create_personal 会自动创建个人空间并授予 Owner；tenantless 仅创建账户，用户需要接受邀请或主动创建空间。只影响之后注册的用户。',
           complex_password_enabled: '是否启用复杂密码。开启后密码必须包含大小写字母、数字和特殊字符。修改后立即生效，只影响新注册用户或新密码修改/重置操作。特殊字符包含：{specialChars}'
@@ -453,6 +455,8 @@ export default {
           docker_enabled: '启用 Docker 沙箱'
         },
         auth: {
+          allowed_email_domains: '允许注册的邮箱域',
+          require_email_verification: '要求邮箱验证',
           registration_mode: '注册模式',
           default_tenant_mode: '注册默认空间策略',
           complex_password_enabled: '启用复杂密码'

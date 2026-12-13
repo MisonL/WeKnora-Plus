@@ -52,6 +52,12 @@ export interface LoginResponse {
   memberships?: MembershipInfo[]
   token?: string
   refresh_token?: string
+  // Machine-readable failure reason, e.g. "email_not_verified" when the
+  // account exists but its address was never proven.
+  code?: string
+  // Set when registration succeeded but sign-in must wait for the mailed
+  // verification link.
+  email_verification_required?: boolean
 }
 
 export interface OIDCAuthURLResponse {
@@ -78,6 +84,9 @@ export interface RegisterRequest {
 export interface RegisterResponse {
   success: boolean
   message?: string
+  // Top-level flag from the server: the account was created but signing
+  // in stays blocked until the emailed link is followed.
+  email_verification_required?: boolean
   data?: {
     user: {
       id: string
@@ -221,7 +230,11 @@ export async function login(data: LoginRequest): Promise<LoginResponse> {
   } catch (error: any) {
     return {
       success: false,
-      message: error.message || t('error.auth.loginFailed')
+      message: error.message || t('error.auth.loginFailed'),
+      // Preserve the server's machine-readable reason (published by the
+      // request layer for public auth endpoints) so the view can offer a
+      // resend instead of a generic failure toast.
+      code: typeof error?.code === 'string' ? error.code : undefined,
     }
   }
 }
@@ -615,6 +628,53 @@ export async function resetPassword(
       message: error.message || t('auth.resetFailed'),
       details,
       status: typeof error?.status === 'number' ? error.status : undefined,
+    }
+  }
+}
+
+/**
+ * Redeem a single-use email-verification link. Failures carry the HTTP
+ * status so the page can distinguish a dead link (400) from an
+ * operational problem.
+ */
+export async function verifyEmail(
+  token: string,
+): Promise<{ success: boolean; message: string; status?: number }> {
+  try {
+    await post('/api/v1/auth/verify-email', { token })
+    return { success: true, message: '' }
+  } catch (error: any) {
+    return {
+      success: false,
+      message: error.message || t('auth.emailVerificationFailed'),
+      status: typeof error?.status === 'number' ? error.status : undefined,
+    }
+  }
+}
+
+/**
+ * Ask for a fresh verification email. The backend answers 200 for every
+ * well-formed input whether or not the address exists, so a rejection is
+ * operational (rate limit, gateway), never an account-existence signal.
+ */
+export async function resendVerificationEmail(email: string): Promise<void> {
+  await post('/api/v1/auth/resend-verification', { email })
+}
+
+/**
+ * Exchange an externally signed SSO ticket (CAS JWT) for a session. The
+ * backend verifies the signature and claims and applies the OIDC account
+ * policy; the response matches the login shape. The ticket is a bearer
+ * credential — never log it or place it in a query string.
+ */
+export async function exchangeCASJWT(jwt: string): Promise<LoginResponse> {
+  try {
+    const response = await post('/api/v1/auth/cas/exchange', { jwt })
+    return response as unknown as LoginResponse
+  } catch (error: any) {
+    return {
+      success: false,
+      message: error.message || t('auth.casLoginFailed'),
     }
   }
 }

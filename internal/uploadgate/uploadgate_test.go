@@ -96,3 +96,61 @@ func TestReleaseIsIdempotent(t *testing.T) {
 	require.Equal(t, int64(0), Inflight())
 	require.Equal(t, int64(0), InflightBytes())
 }
+
+func TestAcquireForChargesAndReleasesSubjectCaps(t *testing.T) {
+	withBudget(t, 2, 1<<30, 1<<30)
+	t.Setenv("UPLOAD_MAX_INFLIGHT_PER_TENANT", "")
+	t.Setenv("UPLOAD_MAX_INFLIGHT_PER_IP", "")
+
+	slot, err := AcquireFor(Subject{Tenant: 7, IP: "10.0.0.1"}, 1)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), TenantInflight(7))
+	require.Equal(t, int64(1), IPInflight("10.0.0.1"))
+
+	slot.Release()
+	require.Equal(t, int64(0), TenantInflight(7))
+	require.Equal(t, int64(0), IPInflight("10.0.0.1"))
+}
+
+// The loose default: with the knobs unset, one subject may hold every global
+// slot, so the per-subject caps never bind below the global gate.
+func TestSubjectCapsDefaultToTheGlobalConcurrency(t *testing.T) {
+	withBudget(t, 3, 1<<30, 1<<30)
+	t.Setenv("UPLOAD_MAX_INFLIGHT_PER_TENANT", "")
+	t.Setenv("UPLOAD_MAX_INFLIGHT_PER_IP", "")
+
+	var held []*Slot
+	for i := 0; i < 3; i++ {
+		slot, err := AcquireFor(Subject{Tenant: 7, IP: "10.0.0.1"}, 1)
+		require.NoError(t, err, "slot %d must be admitted under the loose defaults", i)
+		held = append(held, slot)
+	}
+	_, err := AcquireFor(Subject{Tenant: 7, IP: "10.0.0.1"}, 1)
+	require.ErrorIs(t, err, ErrUploadBusy, "the global gate still bounds the subject")
+
+	for _, slot := range held {
+		slot.Release()
+	}
+}
+
+// A tightened per-tenant cap refuses the second slot of one workspace while
+// leaving other workspaces untouched.
+func TestPerTenantCapBindsWhenTightened(t *testing.T) {
+	withBudget(t, 4, 1<<30, 1<<30)
+	t.Setenv("UPLOAD_MAX_INFLIGHT_PER_TENANT", "1")
+	t.Setenv("UPLOAD_MAX_INFLIGHT_PER_IP", "")
+
+	first, err := AcquireFor(Subject{Tenant: 7, IP: "10.0.0.1"}, 1)
+	require.NoError(t, err)
+	_, err = AcquireFor(Subject{Tenant: 7, IP: "10.0.0.2"}, 1)
+	require.ErrorIs(t, err, ErrUploadBusy)
+
+	other, err := AcquireFor(Subject{Tenant: 8, IP: "10.0.0.2"}, 1)
+	require.NoError(t, err)
+
+	first.Release()
+	other.Release()
+	again, err := AcquireFor(Subject{Tenant: 7, IP: "10.0.0.2"}, 1)
+	require.NoError(t, err)
+	again.Release()
+}

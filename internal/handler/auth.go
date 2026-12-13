@@ -49,6 +49,19 @@ type AuthHandler struct {
 	// fixtures — the share-link endpoints respond 503 rather than
 	// blocking the rest of the auth surface.
 	invitationSvc interfaces.TenantInvitationService
+	// verificationSvc drives the opt-in email-ownership gate
+	// (auth.require_email_verification). Nil is a valid state: the whole
+	// gate stays dormant, which is every deployment that never enables
+	// the setting.
+	verificationSvc interfaces.EmailVerificationService
+}
+
+// WithEmailVerification attaches the email-verification service that
+// enforces auth.require_email_verification. Kept as a builder so existing
+// call sites (and tests) that do not exercise the gate stay untouched.
+func (h *AuthHandler) WithEmailVerification(svc interfaces.EmailVerificationService) *AuthHandler {
+	h.verificationSvc = svc
+	return h
 }
 
 // NewAuthHandler creates a new auth handler instance with the provided services
@@ -170,13 +183,14 @@ func (h *SystemHandler) complexPasswordEnabled(ctx context.Context) bool {
 // Register godoc
 // @Summary      用户注册
 // @Description  注册新用户账号
+// @Description  当系统设置 auth.allowed_email_domains 非空时，只有该白名单内的邮箱域（精确匹配）可以注册。
 // @Tags         认证
 // @Accept       json
 // @Produce      json
 // @Param        request  body      types.RegisterRequest  true  "注册请求参数"
 // @Success      201      {object}  types.RegisterResponse
 // @Failure      400      {object}  errors.AppError  "请求参数错误"
-// @Failure      403      {object}  errors.AppError  "注册功能已禁用"
+// @Failure      403      {object}  errors.AppError  "注册功能已禁用或邮箱域不在白名单内"
 // @Router       /auth/register [post]
 func (h *AuthHandler) Register(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -215,6 +229,15 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		return
 	}
 
+	// Email-domain allowlist (auth.allowed_email_domains). Checked before
+	// the password policy so a rejected domain costs no bcrypt work and
+	// the client sees a stable 403 regardless of password strength.
+	if !emailDomainAllowed(req.Email, h.resolveAllowedEmailDomains(ctx)) {
+		logger.Warn(ctx, "Registration rejected by auth.allowed_email_domains")
+		_ = c.Error(errors.NewForbiddenError("Registration is not open to this email domain"))
+		return
+	}
+
 	// Validate password against the runtime policy (DB system_settings
 	// first). Register itself does not enforce this because OIDC
 	// auto-provision uses an untyped random secret the user never types.
@@ -238,10 +261,20 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	}
 
 	// Return success response
+	// When the deployment requires email ownership, mail the first
+	// verification link now. A delivery failure must not fail the
+	// registration: the account exists and the user can resend later.
+	verificationRequired := h.verificationSvc != nil && h.verificationSvc.Required(ctx)
+	if verificationRequired {
+		if err := h.verificationSvc.SendForUser(ctx, user, frontendBaseURLFor(h.configInfo)); err != nil {
+			logger.Warnf(ctx, "Failed to send verification email: %v", err)
+		}
+	}
 	response := &types.RegisterResponse{
-		Success: true,
-		Message: "Registration successful",
-		User:    user,
+		Success:                   true,
+		Message:                   "Registration successful",
+		User:                      user,
+		EmailVerificationRequired: verificationRequired,
 	}
 
 	logger.Infof(ctx, "User registered successfully: %s", secutils.SanitizeForLog(user.Email))
@@ -293,6 +326,20 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	if !response.Success {
 		logger.Warnf(ctx, "Login failed: %s", response.Message)
 		c.JSON(http.StatusUnauthorized, dto.NewAuthLoginResponse(response))
+		return
+	}
+
+	// Email ownership gate: the credential check passed, but the address
+	// was never proven. The tokens minted by the service are discarded here
+	// — they are never sent to the client, so they grant nothing.
+	if h.verificationSvc != nil && h.verificationSvc.Required(ctx) &&
+		response.User != nil && response.User.EmailVerifiedAt == nil {
+		logger.Warnf(ctx, "Login blocked, email not verified, user: %s", response.User.ID)
+		c.JSON(http.StatusForbidden, dto.NewAuthLoginResponse(&types.LoginResponse{
+			Success: false,
+			Message: "Email address is not verified",
+			Code:    "email_not_verified",
+		}))
 		return
 	}
 

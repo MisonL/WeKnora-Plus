@@ -168,6 +168,11 @@
                       @update:model-value="onSsrfWhitelistModelUpdate" />
                   </div>
                 </t-popconfirm>
+                <t-tag-input v-else-if="item.value_type === 'string_list'"
+                  :model-value="listTagModelValue(item.key)"
+                  :placeholder="emptyListPlaceholder" :aria-label="keyLabel(item.key)"
+                  :disabled="savingKey === item.key" class="setting-input setting-input--wide" clearable
+                  @update:model-value="(next: string[]) => onListTagUpdate(item, next)" />
                 <t-input v-else-if="item.is_secret" v-model="editValues[item.key]" type="password"
                   :placeholder="t('system.globalSettings.secretPlaceholder')"
                   :aria-label="keyLabel(item.key)" :disabled="savingKey === item.key" class="setting-input" clearable
@@ -325,6 +330,8 @@ const HIGH_RISK_KEYS = new Set<string>([
 
 const HIGH_IMPACT_KEYS = new Set<string>([
   'auth.registration_mode',
+  'auth.allowed_email_domains',
+  'auth.require_email_verification',
   'tenant.auto_create_api_key',
   'ssrf.whitelist',
   'sandbox.docker_enabled',
@@ -671,6 +678,22 @@ function modifiedMeta(item: SystemSettingItem): string {
 }
 
 const SSRF_WHITELIST_KEY = 'ssrf.whitelist'
+
+// Generic string_list rows (everything except the SSRF whitelist, which
+// keeps its per-tag confirm flow). Tag changes save immediately, same
+// commit model as the SSRF input but without the confirmation prompt.
+function listTagModelValue(key: string): string[] {
+  const v = editValues[key]
+  return Array.isArray(v) ? (v as string[]) : []
+}
+
+async function onListTagUpdate(item: SystemSettingItem, next: string[]) {
+  if (savingKey.value === item.key) return
+  editValues[item.key] = next
+  const currentItem = resolveCurrentSetting(settingsByKey.value, item.key)
+  if (!currentItem || !isDirty(currentItem)) return
+  await persistSetting(currentItem)
+}
 
 function ssrfWhitelistModelValue(): string[] {
   const v = editValues[SSRF_WHITELIST_KEY]

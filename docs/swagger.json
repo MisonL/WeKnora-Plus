@@ -1723,6 +1723,52 @@
                 }
             }
         },
+        "/auth/cas/exchange": {
+            "post": {
+                "description": "使用外部单点登录签发的 JWT 票据换取本系统会话。需部署方配置 CAS_JWT_SECRET 或 CAS_JWT_PUBLIC_KEY；\n未配置时接口返回 403。票据必须包含 sub 与 email，并带未过期的 exp；iss/aud 按部署配置校验。\n票据通过校验即视为邮箱已验证，账号按 OIDC 同款规则绑定或自动开通。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "认证"
+                ],
+                "summary": "CAS JWT 换票登录",
+                "parameters": [
+                    {
+                        "description": "CAS JWT",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.casExchangeRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "登录成功",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.AuthOIDCCallbackResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "票据无效或已过期",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "未启用或账号冲突",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
         "/auth/change-password": {
             "post": {
                 "description": "修改当前用户的登录密码。新密码须满足 8–32 位且同时包含字母与数字；开启复杂密码后还需包含大小写与特殊字符。成功后所有会话被撤销，需重新登录。",
@@ -2225,7 +2271,7 @@
         },
         "/auth/register": {
             "post": {
-                "description": "注册新用户账号",
+                "description": "注册新用户账号\n当系统设置 auth.allowed_email_domains 非空时，只有该白名单内的邮箱域（精确匹配）可以注册。",
                 "consumes": [
                     "application/json"
                 ],
@@ -2261,7 +2307,7 @@
                         }
                     },
                     "403": {
-                        "description": "注册功能已禁用",
+                        "description": "注册功能已禁用或邮箱域不在白名单内",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
                         }
@@ -2307,7 +2353,7 @@
                         }
                     },
                     "403": {
-                        "description": "注册功能已禁用",
+                        "description": "注册功能已禁用或邮箱域不在白名单内",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
                         }
@@ -2322,6 +2368,41 @@
                         "description": "链接无效或已撤销",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/auth/resend-verification": {
+            "post": {
+                "description": "若该邮箱属于未验证账号且系统已开启邮箱验证，补发一封包含一次性链接的验证邮件。\n无论邮箱是否存在、账号是否已验证，响应完全一致，调用方无法据此判断账号状态。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "认证"
+                ],
+                "summary": "重新发送验证邮件",
+                "parameters": [
+                    {
+                        "description": "注册邮箱",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.resendVerificationRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "已受理（不透露账号是否存在）",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
                         }
                     }
                 }
@@ -2459,6 +2540,47 @@
                         "Bearer": []
                     }
                 ]
+            }
+        },
+        "/auth/verify-email": {
+            "post": {
+                "description": "使用邮件中的一次性 token 验证邮箱地址。token 自发出起 24 小时内有效，且只能使用一次。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "认证"
+                ],
+                "summary": "验证邮箱地址",
+                "parameters": [
+                    {
+                        "description": "验证 token",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.verifyEmailRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "验证成功",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "400": {
+                        "description": "token 无效或已过期",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
             }
         },
         "/automation-runs/{id}": {
@@ -8774,7 +8896,7 @@
         },
         "/knowledge-bases/{id}/knowledge/file": {
             "post": {
-                "description": "上传文件并创建知识条目",
+                "description": "上传文件并创建知识条目\n可选请求头 X-Operation-ID（1-64 位 [A-Za-z0-9._-]）：同一逻辑上传的重试携带相同值时，服务端复用首次创建的知识条目而不是重复存储。",
                 "consumes": [
                     "multipart/form-data"
                 ],
@@ -8792,6 +8914,12 @@
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "上传幂等键（重试时复用）",
+                        "name": "X-Operation-ID",
+                        "in": "header"
                     },
                     {
                         "type": "file",
@@ -26768,6 +26896,38 @@
                 "ErrKnowledgeEnqueueFailed"
             ]
         },
+        "github_com_Tencent_WeKnora_internal_handler_dto.AuthOIDCCallbackResponse": {
+            "type": "object",
+            "properties": {
+                "is_new_user": {
+                    "type": "boolean"
+                },
+                "memberships": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.Membership"
+                    }
+                },
+                "message": {
+                    "type": "string"
+                },
+                "refresh_token": {
+                    "type": "string"
+                },
+                "success": {
+                    "type": "boolean"
+                },
+                "tenant": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.TenantResponse"
+                },
+                "token": {
+                    "type": "string"
+                },
+                "user": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.User"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_handler_dto.CredentialFieldMetadata": {
             "type": "object",
             "properties": {
@@ -33142,6 +33302,14 @@
                         }
                     ]
                 },
+                "code": {
+                    "description": "Code carries a machine-readable failure reason alongside Message so\nclients can branch on it. Currently only \"email_not_verified\", set\nwhen the credential check passed but the address was never proven.",
+                    "type": "string"
+                },
+                "email_verification_required": {
+                    "description": "EmailVerificationRequired tells the client that the account was\ncreated but signing in must wait for the mailed verification link.",
+                    "type": "boolean"
+                },
                 "memberships": {
                     "description": "Memberships lists every workspace the user can authenticate into,\nalong with their role in each. Always populated (length 1 for users\nwho only belong to their home workspace) so frontends can render a\nworkspace switcher without a follow-up request. Serialised without\nomitempty so the field is always present as a JSON array (possibly\nempty) — the \"always populated\" contract relies on the server side\nguaranteeing a non-nil slice.",
                     "type": "array",
@@ -35472,6 +35640,10 @@
         "github_com_Tencent_WeKnora_internal_types.RegisterResponse": {
             "type": "object",
             "properties": {
+                "email_verification_required": {
+                    "description": "EmailVerificationRequired tells the client the account is created but\nsign-in stays blocked until the emailed link is followed.",
+                    "type": "boolean"
+                },
                 "message": {
                     "type": "string"
                 },
@@ -38067,6 +38239,10 @@
                 },
                 "email": {
                     "description": "Email address of the user",
+                    "type": "string"
+                },
+                "email_verified_at": {
+                    "description": "EmailVerifiedAt marks when ownership of Email was proven. Nil means\nnever verified. Accounts that predate the verification feature are\nbackfilled by migration 146 so enabling\nauth.require_email_verification does not lock them out, and\nadministrator-created accounts start verified.",
                     "type": "string"
                 },
                 "id": {
@@ -44418,6 +44594,17 @@
                 }
             }
         },
+        "internal_handler.casExchangeRequest": {
+            "type": "object",
+            "required": [
+                "jwt"
+            ],
+            "properties": {
+                "jwt": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_handler.catalogInstallData": {
             "type": "object",
             "properties": {
@@ -44753,6 +44940,17 @@
                     "type": "string"
                 },
                 "username": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.resendVerificationRequest": {
+            "type": "object",
+            "required": [
+                "email"
+            ],
+            "properties": {
+                "email": {
                     "type": "string"
                 }
             }
@@ -45129,6 +45327,17 @@
                     "maxLength": 128,
                     "minLength": 1,
                     "x-agent": true
+                }
+            }
+        },
+        "internal_handler.verifyEmailRequest": {
+            "type": "object",
+            "required": [
+                "token"
+            ],
+            "properties": {
+                "token": {
+                    "type": "string"
                 }
             }
         },

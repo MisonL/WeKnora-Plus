@@ -217,6 +217,14 @@
                 </router-link>
               </div>
 
+              <div v-if="emailNotVerified" class="email-verify-banner">
+                <t-alert theme="warning" :message="$t('auth.emailNotVerifiedHint')" />
+                <t-button theme="primary" variant="outline" size="small" class="email-verify-resend"
+                  :loading="resendLoading" :disabled="loading" @click="handleResendVerification">
+                  {{ $t('auth.resendVerification') }}
+                </t-button>
+              </div>
+
               <t-button type="submit" theme="primary" size="large" block :loading="loading" class="submit-button">
                 {{ loading ? $t('auth.loggingIn') : $t('auth.login') }}
               </t-button>
@@ -365,12 +373,15 @@ import {
   userInfoFromApi,
   getInvitationByToken,
   registerByInvite,
+  resendVerificationEmail,
+  exchangeCASJWT,
   type InviteLookup,
 } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 import { normalizeMainLocale, setI18nLanguage } from '@/i18n'
 import { useI18n } from 'vue-i18n'
 import { getApiBaseUrl } from '@/utils/api-base'
+import { extractCASJWTFromHash, stripHash } from '@/utils/casHash'
 
 // Import screenshot images
 import screenshot1 from '@/assets/img/screenshot-1.svg'
@@ -426,6 +437,12 @@ const oidcProviderName = ref('')
 const registrationMode = ref('')
 const registrationEnabled = computed(() => canRegister(registrationMode.value, !!inviteLookup.value))
 const complexPasswordEnabled = ref(false)
+
+// Set when login is refused with code "email_not_verified": renders the
+// inline resend panel instead of a one-off toast that would leave the user
+// without a next step.
+const emailNotVerified = ref(false)
+const resendLoading = ref(false)
 
 // invite-link state. When the URL carries ?token=xxx we resolve it to
 // the originating tenant + role and switch the form into a "register
@@ -696,6 +713,7 @@ const handleLogin = async () => {
     })
 
     if (response.success) {
+      emailNotVerified.value = false
       if (inviteToken.value) {
         // 从邀请链接登录：持久化会话后兑换 token 并进入对应空间。
         await persistLoginResponse(response, true)
@@ -704,6 +722,11 @@ const handleLogin = async () => {
       }
       await persistLoginResponse(response)
       notifyLoginSuccess(response, t, tm, formatRole, roleIcon)
+    } else if (response.code === 'email_not_verified') {
+      // The credentials were right, the address was never proven. Keep the
+      // user on the form with a resend action instead of a dead-end toast.
+      emailNotVerified.value = true
+      MessagePlugin.warning(response.message || t('auth.emailNotVerified'))
     } else {
       MessagePlugin.error(response.message || t('auth.loginError'))
     }
@@ -712,6 +735,26 @@ const handleLogin = async () => {
     MessagePlugin.error(error.message || t('auth.loginErrorRetry'))
   } finally {
     loading.value = false
+  }
+}
+
+// Resend the verification mail for the address currently typed in the
+// login form. The endpoint answers 200 regardless of account state, so the
+// success toast is intentionally conditional in wording.
+const handleResendVerification = async () => {
+  const email = String(formData.email || '').trim()
+  if (!email) {
+    MessagePlugin.warning(t('auth.emailRequired'))
+    return
+  }
+  resendLoading.value = true
+  try {
+    await resendVerificationEmail(email)
+    MessagePlugin.success(t('auth.resendVerificationSent'))
+  } catch (error: any) {
+    MessagePlugin.error(error.message || t('auth.loginErrorRetry'))
+  } finally {
+    resendLoading.value = false
   }
 }
 
@@ -738,6 +781,18 @@ const handleRegister = async () => {
         MessagePlugin.error(response.message || t('auth.registerFailed'))
         return
       }
+      if (response.email_verification_required) {
+        // No session was issued: the account exists but must verify the
+        // address first. Drop back to the login form with the email
+        // pre-filled so the eventual sign-in is one step away.
+        MessagePlugin.success(t('auth.registerVerifySent'))
+        isRegisterMode.value = false
+        formData.email = registerData.email
+        Object.keys(registerData).forEach(key => {
+          (registerData as any)[key] = ''
+        })
+        return
+      }
       MessagePlugin.success(t('auth.registerSuccess'))
       // register-by-invite returns the same shape as login (token +
       // active_tenant + memberships), so reuse the login persistence
@@ -753,7 +808,11 @@ const handleRegister = async () => {
     })
 
     if (response.success) {
-      MessagePlugin.success(t('auth.registerSuccess'))
+      MessagePlugin.success(
+        response.email_verification_required
+          ? t('auth.registerVerifySent')
+          : t('auth.registerSuccess')
+      )
 
       // Switch to login mode and fill in email
       isRegisterMode.value = false
@@ -776,6 +835,29 @@ const handleRegister = async () => {
 
 // Check if already logged in; for lite edition, attempt transparent auto-setup
 onMounted(async () => {
+  // CAS SSO landing: the integrating portal redirects here with the ticket in
+  // the URL fragment (`/login#cas_jwt=...`). Fragments never leave the
+  // browser, so the ticket stays out of server logs; consume it and strip it
+  // from the address bar before any other auto-flow (logged-in redirect /
+  // auto-setup / OIDC / invite) can decide where the user goes.
+  const casTicket = extractCASJWTFromHash(window.location.hash || '')
+  if (casTicket) {
+    if (window.history && typeof window.history.replaceState === 'function') {
+      window.history.replaceState(null, '', stripHash(window.location.pathname, window.location.search))
+    }
+    loading.value = true
+    try {
+      const response = await exchangeCASJWT(casTicket)
+      if (response.success) {
+        await persistLoginResponse(response)
+        return
+      }
+      MessagePlugin.error(response.message || t('auth.casLoginFailed'))
+    } finally {
+      loading.value = false
+    }
+  }
+
   // Share-link landing: ?token=xxx switches the form into invite-
   // register mode before any other auto-flow (logged-in redirect /
   // auto-setup / OIDC) gets a chance to redirect. Resolution failure
@@ -1835,6 +1917,18 @@ onMounted(async () => {
   display: flex;
   justify-content: flex-end;
   margin: -8px 0 12px;
+}
+
+.email-verify-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.email-verify-resend {
+  align-self: flex-start;
+  min-height: 32px;
 }
 
 .forgot-password-link {

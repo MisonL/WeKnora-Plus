@@ -164,7 +164,13 @@ instance.interceptors.response.use(
       const msg = typeof data === 'object'
         ? (typeof data?.error === 'string' ? data.error : (data?.error?.message || data?.message))
         : data;
-      return Promise.reject(withHttpStatus({ status, message: msg || t('error.invalidCredentials') }, status));
+      // Carry the machine-readable code (e.g. "email_not_verified") so
+      // callers can branch on it instead of matching display text.
+      const code = typeof data === 'object' && typeof data?.code === 'string' ? data.code : undefined;
+      return Promise.reject(withHttpStatus(
+        code ? { status, message: msg || t('error.invalidCredentials'), code } : { status, message: msg || t('error.invalidCredentials') },
+        status
+      ));
     }
 
     // Embed 调试页/挂件：无 JWT 时直接拒绝，勿走 refresh → /login

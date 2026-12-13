@@ -273,9 +273,10 @@ func (s *knowledgeService) CreateFAQEntry(ctx context.Context,
 		return nil, fmt.Errorf("failed to index chunk: %w", indexErr)
 	}
 
-	// 更新chunk状态为已索引
-	chunk.Status = int(types.ChunkStatusIndexed)
-	if err := s.chunkService.UpdateChunk(ctx, chunk); err != nil {
+	// 更新chunk状态为已索引。只写 status 列：整行 Save 会为一次整型变更
+	// 重写 content/metadata 及其索引，在低 IOPS 磁盘上是逐行的写放大。
+	if err := s.chunkService.GetRepository().UpdateChunkStatus(
+		ctx, chunk.ID, int(types.ChunkStatusIndexed)); err != nil {
 		return nil, fmt.Errorf("failed to update chunk status: %w", err)
 	}
 	s.bindFAQAnswerResources(ctx, tenantID, faqKnowledge.ID, meta.Answers)

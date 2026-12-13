@@ -34,6 +34,13 @@ func (r *vectorChunkRepo) UpdateChunk(_ context.Context, c *types.Chunk) error {
 	return nil
 }
 
+func (r *vectorChunkRepo) UpdateChunkStatus(_ context.Context, id string, status int) error {
+	if c, ok := r.chunks[id]; ok {
+		c.Status = status
+	}
+	return nil
+}
+
 type vectorChunkService struct {
 	interfaces.ChunkService
 	repo *vectorChunkRepo

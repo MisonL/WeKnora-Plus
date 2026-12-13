@@ -155,6 +155,11 @@ func MergeWebSearchConfigForUpdate(incoming, existing *WebSearchConfig) *WebSear
 	}
 	out.APIKey = PreserveIfRedacted(out.APIKey, prev.APIKey)
 	out.ProxyURL = PreserveIfRedacted(out.ProxyURL, prev.ProxyURL)
+	// Keep the ciphertext of credentials the load path could not decrypt, so
+	// this settings save restores them instead of blanking the column.
+	if existing != nil {
+		out.undecryptable = existing.undecryptable
+	}
 	return &out
 }
 

@@ -183,6 +183,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(repository.NewUserRepository))
 	must(container.Provide(repository.NewAuthTokenRepository))
 	must(container.Provide(repository.NewPasswordResetRepository))
+	must(container.Provide(repository.NewEmailVerificationRepository))
 	must(container.Provide(repository.NewSystemSettingRepository))
 	must(container.Provide(repository.NewModelCatalogRepository))
 	must(container.Provide(neo4jRepo.NewNeo4jRepository))
@@ -299,6 +300,14 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		cfg *config.Config,
 	) interfaces.PasswordResetService {
 		return service.NewPasswordResetService(repo, users, mailSvc, settings, cfg)
+	}))
+	must(container.Provide(func(
+		repo interfaces.EmailVerificationRepository,
+		users interfaces.UserService,
+		mailSvc interfaces.MailService,
+		settings interfaces.SystemSettingService,
+	) interfaces.EmailVerificationService {
+		return service.NewEmailVerificationService(repo, users, mailSvc, settings)
 	}))
 	must(container.Provide(func(
 		settings interfaces.SystemSettingService,
@@ -737,7 +746,20 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(handler.NewMeEnvVarHandler))
 	must(container.Provide(handler.NewEvaluationHandler))
 	must(container.Provide(handler.NewInitializationHandler))
-	must(container.Provide(handler.NewAuthHandler))
+	must(container.Provide(func(
+		cfg *config.Config,
+		users interfaces.UserService,
+		tenants interfaces.TenantService,
+		settings interfaces.SystemSettingService,
+		invitations interfaces.TenantInvitationService,
+		verification interfaces.EmailVerificationService,
+	) *handler.AuthHandler {
+		// Builder-style attachment: NewAuthHandler's signature stays stable
+		// for the many existing call sites, and the gate lives behind the
+		// optional verification service.
+		return handler.NewAuthHandler(cfg, users, tenants, settings, invitations).
+			WithEmailVerification(verification)
+	}))
 	must(container.Provide(handler.NewPasswordResetHandler))
 	must(container.Provide(service.NewDocumentProgressService))
 	must(container.Provide(handler.NewSystemHandler))
@@ -1331,7 +1353,7 @@ func migrateLegacyStorageBackends(db *gorm.DB) {
 						}
 					}
 					if desired != nil && desired.Provider == provider {
-						_ = db.Model(&types.StorageBackend{}).
+						if err := db.Model(&types.StorageBackend{}).
 							Where("id = ?", existing.ID).
 							Updates(map[string]interface{}{
 								"name":       desired.Name,
@@ -1340,7 +1362,17 @@ func migrateLegacyStorageBackends(db *gorm.DB) {
 								"status":     desired.Status,
 								"updated_at": time.Now(),
 							}).
-							Error
+							Error; err != nil {
+							// A silently failing refresh leaves the alias on
+							// stale credentials; surface it instead.
+							logger.Warnf(
+								context.Background(),
+								"Failed to refresh %s storage alias for workspace %d: %v",
+								provider,
+								tenant.ID,
+								err,
+							)
+						}
 					}
 				}
 				backendIDs[provider] = existing.ID
@@ -1378,21 +1410,53 @@ func migrateLegacyStorageBackends(db *gorm.DB) {
 			}
 		}
 
+		// For a KB whose backend binding is unset, the per-row provider is a
+		// hint, not truth: a partial-update bug (#5204 class) can rewrite it
+		// to "local" while the data actually lives elsewhere, and trusting
+		// it here would bind the row to the wrong backend permanently.
+		// Prefer the workspace's explicit default backend — the admin's
+		// intent — and fall back to the provider mapping only when the
+		// default is unusable. The default is re-validated first so a
+		// dangling or cross-tenant id can never redirect this workspace's
+		// data into foreign storage.
+		kbDefaultBackendID := ""
+		if tenant.DefaultStorageBackendID != nil && *tenant.DefaultStorageBackendID != "" {
+			var def types.StorageBackend
+			err := db.Where("id = ? AND tenant_id = ? AND status = ?",
+				*tenant.DefaultStorageBackendID, tenant.ID, types.StorageBackendStatusActive).
+				First(&def).Error
+			if err == nil {
+				kbDefaultBackendID = def.ID
+			} else {
+				logger.Warnf(context.Background(),
+					"Default storage backend %s for workspace %d is not usable; falling back to provider mapping: %v",
+					*tenant.DefaultStorageBackendID, tenant.ID, err)
+			}
+		}
+		if kbDefaultBackendID == "" {
+			kbDefaultBackendID = backendIDs[defaultProvider]
+		}
+
 		var kbs []*types.KnowledgeBase
 		if err := db.Where("tenant_id = ? AND storage_backend_id IS NULL", tenant.ID).Find(&kbs).Error; err != nil {
 			continue
 		}
 		for _, kb := range kbs {
-			provider := kb.GetStorageProvider()
-			if provider == "" {
-				provider = defaultProvider
+			target := kbDefaultBackendID
+			if target == "" {
+				provider := kb.GetStorageProvider()
+				if provider == "" {
+					provider = defaultProvider
+				}
+				target = backendIDs[provider]
 			}
-			if id := backendIDs[provider]; id != "" {
-				_ = db.Model(&types.KnowledgeBase{}).
-					Where("id = ? AND storage_backend_id IS NULL", kb.ID).
-					Update("storage_backend_id", id).
-					Error
+			if target == "" {
+				continue
 			}
+			_ = db.Model(&types.KnowledgeBase{}).
+				Where("id = ? AND storage_backend_id IS NULL", kb.ID).
+				Update("storage_backend_id", target).
+				Error
 		}
 	}
 }

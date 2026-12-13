@@ -83,6 +83,15 @@ const router = createRouter({
       meta: { requiresAuth: false, requiresInit: false }
     },
     {
+      // Email-ownership confirmation landing page. The backend redeems the
+      // single-use token carried in ?token=; the page itself requires no
+      // session.
+      path: "/verify-email",
+      name: "verifyEmail",
+      component: () => import("../views/auth/VerifyEmail.vue"),
+      meta: { requiresAuth: false, requiresInit: false }
+    },
+    {
       path: "/onboarding/workspace",
       name: "workspaceOnboarding",
       component: () => import("../views/auth/WorkspaceOnboarding.vue"),

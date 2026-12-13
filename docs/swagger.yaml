@@ -649,6 +649,27 @@ definitions:
     - ErrModelInUse
     - ErrImportPrerequisiteMissing
     - ErrKnowledgeEnqueueFailed
+  github_com_Tencent_WeKnora_internal_handler_dto.AuthOIDCCallbackResponse:
+    properties:
+      is_new_user:
+        type: boolean
+      memberships:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.Membership'
+        type: array
+      message:
+        type: string
+      refresh_token:
+        type: string
+      success:
+        type: boolean
+      tenant:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.TenantResponse'
+      token:
+        type: string
+      user:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.User'
+    type: object
   github_com_Tencent_WeKnora_internal_handler_dto.CredentialFieldMetadata:
     properties:
       configured:
@@ -5723,6 +5744,17 @@ definitions:
           ActiveTenant is the workspace whose ID is encoded in the issued JWT;
           future requests are scoped to it until the client calls /auth/switch-tenant.
           Defaults to the user's home workspace on a fresh login.
+      code:
+        description: |-
+          Code carries a machine-readable failure reason alongside Message so
+          clients can branch on it. Currently only "email_not_verified", set
+          when the credential check passed but the address was never proven.
+        type: string
+      email_verification_required:
+        description: |-
+          EmailVerificationRequired tells the client that the account was
+          created but signing in must wait for the mailed verification link.
+        type: boolean
       memberships:
         description: |-
           Memberships lists every workspace the user can authenticate into,
@@ -7559,6 +7591,11 @@ definitions:
     type: object
   github_com_Tencent_WeKnora_internal_types.RegisterResponse:
     properties:
+      email_verification_required:
+        description: |-
+          EmailVerificationRequired tells the client the account is created but
+          sign-in stays blocked until the emailed link is followed.
+        type: boolean
       message:
         type: string
       success:
@@ -9635,6 +9672,14 @@ definitions:
         description: Deletion time of the user
       email:
         description: Email address of the user
+        type: string
+      email_verified_at:
+        description: |-
+          EmailVerifiedAt marks when ownership of Email was proven. Nil means
+          never verified. Accounts that predate the verification feature are
+          backfilled by migration 146 so enabling
+          auth.require_email_verification does not lock them out, and
+          administrator-created accounts start verified.
         type: string
       id:
         description: Unique identifier of the user
@@ -14380,6 +14425,13 @@ definitions:
     - ids
     - kb_id
     type: object
+  internal_handler.casExchangeRequest:
+    properties:
+      jwt:
+        type: string
+    required:
+    - jwt
+    type: object
   internal_handler.catalogInstallData:
     properties:
       errors:
@@ -14623,6 +14675,13 @@ definitions:
     - password
     - token
     - username
+    type: object
+  internal_handler.resendVerificationRequest:
+    properties:
+      email:
+        type: string
+    required:
+    - email
     type: object
   internal_handler.resetPasswordRequest:
     properties:
@@ -14898,6 +14957,13 @@ definitions:
         minLength: 1
         type: string
         x-agent: true
+    type: object
+  internal_handler.verifyEmailRequest:
+    properties:
+      token:
+        type: string
+    required:
+    - token
     type: object
   internal_handler_session.AttachmentUpload:
     properties:
@@ -16362,6 +16428,39 @@ paths:
       summary: 自动初始化（Lite 桌面版）
       tags:
       - 认证
+  /auth/cas/exchange:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        使用外部单点登录签发的 JWT 票据换取本系统会话。需部署方配置 CAS_JWT_SECRET 或 CAS_JWT_PUBLIC_KEY；
+        未配置时接口返回 403。票据必须包含 sub 与 email，并带未过期的 exp；iss/aud 按部署配置校验。
+        票据通过校验即视为邮箱已验证，账号按 OIDC 同款规则绑定或自动开通。
+      parameters:
+      - description: CAS JWT
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.casExchangeRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 登录成功
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.AuthOIDCCallbackResponse'
+        "401":
+          description: 票据无效或已过期
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 未启用或账号冲突
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      summary: CAS JWT 换票登录
+      tags:
+      - 认证
   /auth/change-password:
     post:
       consumes:
@@ -16691,7 +16790,9 @@ paths:
     post:
       consumes:
       - application/json
-      description: 注册新用户账号
+      description: |-
+        注册新用户账号
+        当系统设置 auth.allowed_email_domains 非空时，只有该白名单内的邮箱域（精确匹配）可以注册。
       parameters:
       - description: 注册请求参数
         in: body
@@ -16711,7 +16812,7 @@ paths:
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
         "403":
-          description: 注册功能已禁用
+          description: 注册功能已禁用或邮箱域不在白名单内
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       summary: 用户注册
@@ -16744,7 +16845,7 @@ paths:
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
         "403":
-          description: 注册功能已禁用
+          description: 注册功能已禁用或邮箱域不在白名单内
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
         "409":
@@ -16756,6 +16857,31 @@ paths:
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       summary: 使用共享链接注册
+      tags:
+      - 认证
+  /auth/resend-verification:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        若该邮箱属于未验证账号且系统已开启邮箱验证，补发一封包含一次性链接的验证邮件。
+        无论邮箱是否存在、账号是否已验证，响应完全一致，调用方无法据此判断账号状态。
+      parameters:
+      - description: 注册邮箱
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.resendVerificationRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 已受理（不透露账号是否存在）
+          schema:
+            additionalProperties: true
+            type: object
+      summary: 重新发送验证邮件
       tags:
       - 认证
   /auth/reset-password:
@@ -16846,6 +16972,33 @@ paths:
       security:
       - Bearer: []
       summary: 验证令牌
+      tags:
+      - 认证
+  /auth/verify-email:
+    post:
+      consumes:
+      - application/json
+      description: 使用邮件中的一次性 token 验证邮箱地址。token 自发出起 24 小时内有效，且只能使用一次。
+      parameters:
+      - description: 验证 token
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.verifyEmailRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 验证成功
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: token 无效或已过期
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      summary: 验证邮箱地址
       tags:
       - 认证
   /automation-runs/{id}:
@@ -20856,12 +21009,18 @@ paths:
     post:
       consumes:
       - multipart/form-data
-      description: 上传文件并创建知识条目
+      description: |-
+        上传文件并创建知识条目
+        可选请求头 X-Operation-ID（1-64 位 [A-Za-z0-9._-]）：同一逻辑上传的重试携带相同值时，服务端复用首次创建的知识条目而不是重复存储。
       parameters:
       - description: 知识库ID
         in: path
         name: id
         required: true
+        type: string
+      - description: 上传幂等键（重试时复用）
+        in: header
+        name: X-Operation-ID
         type: string
       - description: 上传的文件
         in: formData

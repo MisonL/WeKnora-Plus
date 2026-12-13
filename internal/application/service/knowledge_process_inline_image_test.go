@@ -509,6 +509,8 @@ func (r *inlineLifecycleChunkRepo) CreateChunks(_ context.Context, chunks []*typ
 
 func (*inlineLifecycleChunkRepo) UpdateChunk(context.Context, *types.Chunk) error { return nil }
 
+func (*inlineLifecycleChunkRepo) UpdateChunkStatus(context.Context, string, int) error { return nil }
+
 type inlineLifecycleChunkService struct {
 	interfaces.ChunkService
 	repo *inlineLifecycleChunkRepo

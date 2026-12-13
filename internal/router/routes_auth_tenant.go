@@ -248,11 +248,20 @@ func RegisterAuthRoutes(
 	// per-IP budget but an independent bucket: a flood of cheap invitation
 	// lookups must not lock legitimate users out of login.
 	r.POST("/auth/login", middleware.LoginRateLimit(), handler.Login)
+	// CAS JWT exchange: an external SSO presents a signed ticket instead of
+	// a password. Forged or replayed tickets are this endpoint's guess
+	// surface, so it shares the login bucket.
+	r.POST("/auth/cas/exchange", middleware.LoginRateLimit(), handler.ExchangeCASJWT)
 	// Self-service password reset. Both entries share the anonymous
 	// auth bucket; the service adds a per-address cap so the endpoint
 	// cannot be used to bombard one inbox.
 	r.POST("/auth/forgot-password", publicAuthRL, resetHandler.ForgotPassword)
 	r.POST("/auth/reset-password", publicAuthRL, resetHandler.ResetPassword)
+	// Email ownership verification (auth.require_email_verification). Both
+	// entries share the anonymous auth bucket; the service adds a
+	// per-address cap on resends and keeps every answer indistinguishable.
+	r.POST("/auth/verify-email", publicAuthRL, handler.VerifyEmail)
+	r.POST("/auth/resend-verification", publicAuthRL, handler.ResendVerification)
 	r.POST("/auth/auto-setup", handler.AutoSetup)
 	r.GET("/auth/config", handler.GetAuthConfig)
 	r.POST("/auth/switch-tenant", handler.SwitchTenant)

@@ -11,6 +11,11 @@ type AuthLoginResponse struct {
 	Memberships  []types.Membership `json:"memberships"`
 	Token        string             `json:"token,omitempty"`
 	RefreshToken string             `json:"refresh_token,omitempty"`
+	// Code is a machine-readable failure reason ("email_not_verified").
+	Code string `json:"code,omitempty"`
+	// EmailVerificationRequired marks a registration that must verify the
+	// address before signing in.
+	EmailVerificationRequired bool `json:"email_verification_required,omitempty"`
 }
 
 // AuthOIDCCallbackResponse is the HTTP-safe OIDC callback payload shape.
@@ -35,13 +40,15 @@ func NewAuthLoginResponse(resp *types.LoginResponse) *AuthLoginResponse {
 		role = membershipRoleForTenant(resp.Memberships, resp.ActiveTenant.ID)
 	}
 	return &AuthLoginResponse{
-		Success:      resp.Success,
-		Message:      resp.Message,
-		User:         resp.User,
-		ActiveTenant: NewTenantResponseWithRole(resp.ActiveTenant, role),
-		Memberships:  resp.Memberships,
-		Token:        resp.Token,
-		RefreshToken: resp.RefreshToken,
+		Success:                   resp.Success,
+		Message:                   resp.Message,
+		User:                      resp.User,
+		ActiveTenant:              NewTenantResponseWithRole(resp.ActiveTenant, role),
+		Memberships:               resp.Memberships,
+		Token:                     resp.Token,
+		RefreshToken:              resp.RefreshToken,
+		Code:                      resp.Code,
+		EmailVerificationRequired: resp.EmailVerificationRequired,
 	}
 }
 

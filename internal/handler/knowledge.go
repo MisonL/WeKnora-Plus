@@ -340,10 +340,12 @@ func rebuildIndexMode(c *gin.Context) (string, error) {
 // CreateKnowledgeFromFile godoc
 // @Summary      从文件创建知识
 // @Description  上传文件并创建知识条目
+// @Description  可选请求头 X-Operation-ID（1-64 位 [A-Za-z0-9._-]）：同一逻辑上传的重试携带相同值时，服务端复用首次创建的知识条目而不是重复存储。
 // @Tags         知识管理
 // @Accept       multipart/form-data
 // @Produce      json
 // @Param        id                path      string  true   "知识库ID"
+// @Param        X-Operation-ID    header    string  false  "上传幂等键（重试时复用）"
 // @Param        file              formData  file    true   "上传的文件"
 // @Param        fileName          formData  string  false  "自定义文件名"
 // @Param        metadata          formData  string  false  "元数据JSON"
@@ -377,6 +379,19 @@ func (h *KnowledgeHandler) CreateKnowledgeFromFile(c *gin.Context) {
 		return
 	}
 
+	// Client-supplied idempotency key: a retried upload carrying the same
+	// value reattaches to the row the first attempt stored instead of
+	// creating a second copy. Optional; requests without it keep the old
+	// behaviour.
+	if opID := strings.TrimSpace(c.GetHeader("X-Operation-ID")); opID != "" {
+		if !service.ValidUploadOperationID(opID) {
+			c.Error(errors.NewBadRequestError(
+				"Invalid X-Operation-ID: expected 1-64 characters of [A-Za-z0-9._-]"))
+			return
+		}
+		ctx = service.WithUploadOperationID(ctx, opID)
+	}
+
 	// Validate file size — read MAX_FILE_SIZE_MB env (50MB default).
 	// Deliberately not a runtime system_setting; see filesize.go for the
 	// rationale (nginx / docreader / browser bundle all cache this at
@@ -394,7 +409,7 @@ func (h *KnowledgeHandler) CreateKnowledgeFromFile(c *gin.Context) {
 	// paid the cost it is meant to avoid. The slot is held for the whole
 	// handler (body read plus knowledge-row creation) and must be released on
 	// every return path, which defer covers.
-	admission, admissionErr := admitUpload(uploadDeclaredBytes(c, maxSize))
+	admission, admissionErr := admitUpload(c, uploadDeclaredBytes(c, maxSize))
 	if admissionErr != nil {
 		c.Error(admissionErr)
 		return

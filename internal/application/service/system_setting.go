@@ -149,6 +149,14 @@ var registry = map[string]settingSpec{
 		Description: "注册模式。self_serve = 开放注册；invite_register = 仅持有效邀请链接的新用户可注册；" +
 			"invite_only = 禁止注册，邀请仅供已有账号加入空间。保存后立即生效。",
 	},
+	"auth.allowed_email_domains": {
+		Type:     "string_list",
+		EnvName:  "AUTH_ALLOWED_EMAIL_DOMAINS",
+		Default:  []string{},
+		Category: "auth",
+		Description: "注册邮箱域名白名单。为空表示不限制；填写 example.com 后，只有该域名的邮箱可以自助注册或通过邀请链接注册。" +
+			"精确匹配（不自动包含子域，需要时逐条列出；条目可带前导 @）。管理员创建用户与 OIDC 登录不受影响。保存后立即生效。",
+	},
 	// Outbound mail (issue #14). Values are read on every send, so edits
 	// take effect immediately. The password is a registry-declared secret:
 	// it is encrypted with SYSTEM_AES_KEY before it ever reaches the DB.
@@ -274,6 +282,20 @@ var registry = map[string]settingSpec{
 		Category: "auth",
 		Description: "是否启用复杂密码。开启后密码必须包含大小写字母、数字和特殊字符。" +
 			"修改后立即生效，只影响新注册用户或新密码修改/重置操作。特殊字符包含：!@#$%^&*()_+-=[]{}|;:,.<>?",
+	},
+	// auth.require_email_verification gates local password accounts on email
+	// ownership. It only takes effect when the mail channel (mail.enabled)
+	// is usable: requiring verification while mail is down would strand
+	// every new registration. Accounts created by an administrator start
+	// verified, and the 000146 migration grandfathers accounts that
+	// predate the feature, so enabling this never locks anyone out.
+	"auth.require_email_verification": {
+		Type:     "bool",
+		EnvName:  "AUTH_REQUIRE_EMAIL_VERIFICATION",
+		Default:  false,
+		Category: "auth",
+		Description: "注册后是否必须通过邮件验证邮箱才能登录。仅在邮件通道已启用（mail.enabled）时生效；" +
+			"管理员创建的账号和升级前已存在的账号不受影响。修改后立即生效。",
 	},
 	// gallery.policy is the platform-wide image-gallery attribute policy:
 	// a JSON document (types.GalleryPolicyTier) that can toggle attribute
@@ -1605,8 +1627,52 @@ func validateRegistryEntry(key string, rawValue any) error {
 			return err
 		}
 		return utils.ValidateSSRFWhitelistEntries(entries)
+	case "auth.allowed_email_domains":
+		// Reject malformed domains at write time: a trailing dot, a
+		// scheme or a path would silently never match any email, which
+		// reads as "the allowlist is broken". The matcher tolerates a
+		// leading "@" and case, so validation does too.
+		entries, err := coerceToStringSlice(rawValue)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if !isPlausibleEmailDomain(entry) {
+				return fmt.Errorf("invalid email domain %q: expected a domain name like example.com", entry)
+			}
+		}
 	}
 	return nil
+}
+
+// isPlausibleEmailDomain is the write-time shape check for
+// auth.allowed_email_domains entries. It accepts an optional leading
+// "@" and any case (the matcher normalises both), requires at least one
+// dot, and rejects whitespace, schemes and paths. Deliberately lax about
+// RFC 5321 edge cases: this gate exists to catch typos, not to
+// adjudicate DNS.
+func isPlausibleEmailDomain(entry string) bool {
+	d := strings.ToLower(strings.TrimSpace(entry))
+	d = strings.TrimPrefix(d, "@")
+	if d == "" || len(d) > 253 {
+		return false
+	}
+	if strings.ContainsAny(d, " @/\\:*?#\"'<>()[]{}") {
+		return false
+	}
+	dot := strings.Index(d, ".")
+	if dot <= 0 || dot == len(d)-1 {
+		return false
+	}
+	for _, label := range strings.Split(d, ".") {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		if strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return false
+		}
+	}
+	return true
 }
 
 // coerceToPositiveInt64 accepts int / int64 / float64 from JSON decoding.

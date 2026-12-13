@@ -53,9 +53,13 @@
 | 存储写入闸门 | `ram_role_arn` 后端只能来自环境配置：不能通过 UI/API 创建或修改，且为只读（fail-closed），避免把某个空间的存储指向任意角色。 |
 | Wiki 定时生成 | 知识库可自行决定 Wiki 生成时机：`on_change`（默认，每篇文档触发一次）、`daily` 或 `weekly`，一天可配置多个时间点。窗口之间解析完成的文档会把摄入操作暂存，在下一个窗口统一消费，不再阻塞队列。已在知识库编辑器、`PUT /initialization/config` 与 `weknora kb schedule` 中开放，编辑器的计划配置键在所有已支持语言中都有本地化文案。 |
 | 软删除墓碑清理 | 巡检现在会物理清理超过保留期的软删除文档（需显式开启 `WEKNORA_TOMBSTONE_RETENTION_DAYS`，`WEKNORA_TOMBSTONE_DRY_RUN` 可先演练），连同其 chunk、chunk 版本、向量、处理 span、队列项与标签关联一并删除。此前每次批量删除都会永久留下残留行。退款重试会先删除外部引擎中的向量再结算台账；知识库已被删除的文档由该库的删除任务结算。后台退款重试会补齐向量模型查询所需的租户身份，不再因缺少请求上下文而 panic；知识库已被删除的墓碑文档会先通过租户默认引擎删除向量再结算。 |
-| 上传准入与解析预算 | 在途上传受 `UPLOAD_MAX_CONCURRENCY`、`UPLOAD_BIG_BYTES`、`UPLOAD_MAX_INFLIGHT_BYTES` 约束，其产生的解析任务受 `UPLOAD_MAX_BACKGROUND_BYTES`、`UPLOAD_MAX_BACKGROUND_JOBS` 约束。被拒绝的上传返回 429 并带 `Retry-After`；文档已保存但解析任务无法入队时返回 503 与 `resource.stored_unparsed`（2500）及 `knowledge_id`，不再留下永远停在 `pending` 的行。会话内聊天附件、临时文档与 embed 聊天附件占用同一份槽位与字节预算。SDK 的上传改为边读磁盘边发送，每个请求体都有按声明大小推导的读取截止时间，预留交接清扫只在可能有认领过期时才探测队列。 |
+| 上传准入与解析预算 | 在途上传受 `UPLOAD_MAX_CONCURRENCY`、`UPLOAD_BIG_BYTES`、`UPLOAD_MAX_INFLIGHT_BYTES` 约束，可选再按工作区与客户端地址各加一道（`UPLOAD_MAX_INFLIGHT_PER_TENANT`、`UPLOAD_MAX_INFLIGHT_PER_IP`，默认跟随全局并发，默认部署行为不变），其产生的解析任务受 `UPLOAD_MAX_BACKGROUND_BYTES`、`UPLOAD_MAX_BACKGROUND_JOBS` 约束。被拒绝的上传返回 429 并带 `Retry-After`；文档已保存但解析任务无法入队时返回 503 与 `resource.stored_unparsed`（2500）及 `knowledge_id`，不再留下永远停在 `pending` 的行。会话内聊天附件、临时文档与 embed 聊天附件占用同一份槽位与字节预算。SDK 的上传改为边读磁盘边发送，每个请求体都有按声明大小推导的读取截止时间，预留交接清扫只在可能有认领过期时才探测队列。 |
 | 引导管理员令牌 | 注册时提升平台管理员除匹配邮箱外，还必须在请求体中携带 `WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN`；共享链接注册（`POST /auth/register-by-invite`）同样透传 `bootstrap_token`。 |
 | FAQ 导入导出工具链 | Go SDK 可将 FAQ 条目导出为可直接再导入的 JSON 快照、读取导入进度，并从磁盘流式上传。CLI 的 FAQ 导入/导出退出码跟随操作结果而不是等待过程，混合导出会重试并双向计数，文件落盘即可读，标签身份按名称传递。 |
+| 邮箱验证（可选开关） | 可通过 `auth.require_email_verification` 要求注册后完成邮箱验证（默认关闭，且仅在邮件通道可用时生效）：注册即发一封 24 小时有效的一次性链接邮件，未验证登录返回 403 与 `code=email_not_verified`，重发接口不泄露账号是否存在并按地址限流。管理员创建的账号视为已验证，升级前已存在的账号自动放行。 |
+| 注册邮箱域名白名单 | `auth.allowed_email_domains`（字符串列表）把两条密码注册路径限制在精确匹配的邮箱域上，邀请链接泄露也无法向任意域开放注册；管理员建号与 OIDC 登录不受影响。 |
+| 上传幂等重试 | CLI 为一次逻辑上传的每次尝试携带稳定的 `X-Operation-ID`，瞬时失败自动重试一次；服务端按租户级唯一索引回放已存行，超时重试不再产生重复文档（已存但未解析的行返回 2500 提示重新解析）。 |
+| CAS JWT 换票 | `POST /auth/cas/exchange` 接受短期签名票据（CAS 5.3+ JWT 或兼容签发方；HS256 共享密钥或 RS256 公钥），要求 `exp`，可选校验 `iss`/`aud`，并复用 OIDC 的 identity-first 账号绑定策略完成登录。浏览器可经 `/login#cas_jwt=<票据>` 直接接入（fragment 不离开浏览器）。未配置时接口返回 403。接入契约见 [CAS-JWT-EXCHANGE.md](./CAS-JWT-EXCHANGE.md)。 |
 
 ### 修复
 
@@ -83,6 +87,10 @@
 | 解析尝试栅栏 | attempt 号在每知识库的 advisory lock 下分配并原子插入；被取代的运行在触碰 chunk 或向量前即停止，失败清理只删除本次运行自己写入的 id。chunk id 快照失败时改为重试解析，不再退化为整篇删除向量；旧向量删除失败时保留被取代的 chunk 行，直到删除成功；上一版 embedding 模型无法解析时延后清理，避免遗留旧维度向量。 |
 | 迁移门禁 | 迁移失败会中止启动，而不是带着旧 schema 继续服务；启动时还会拒绝缺少分叉必需列、或带有无效 PostgreSQL 索引的数据库。上游的 IM 索引迁移改为 000140 / SQLite 000056，避免与分叉的 OIDC 迁移撞号。 |
 | 日志脱敏与凭据回显 | 预签名 URL 的签名参数（`Signature`、`X-Amz-Signature`、`sig`）即使出现在 URL 值里、或以 JSON 转义形式出现（解码后会再次脱敏），以及腾讯 COS 的 `q-ak`/`q-signature`，也会在结构化日志中掩码；`Cookie` 也加入掩码键集合；访问日志脱敏器能处理嵌套 JSON 与截断、表单编码的请求体；IM 适配器错误、Langfuse 查询串与初始化处理器不再回显密钥；IM 渠道的创建/更新/启停只返回不含凭据的摘要。 |
+| 启动存储回填 | 没有绑定后端的历史知识库在启动回填时跟随每行的 provider 列，而该列可能被字段缺失类缺陷改写成 "local"；现在优先工作区默认后端（先校验 active 且同租户），且绝不会跟随指向其他工作区的默认后端。 |
+| Chunk 状态写入 | 索引完成时把每个 chunk 整行保存为 `indexed`（图片 chunk 还多一次回读），为一次整型变更重写 content、metadata 及其索引；现在改为只写 status 列。 |
+| 预签名 URL 有效期 | 预签名 OSS URL 内嵌签发它的 STS 临时凭据，声明的 TTL 现在按剩余会话寿命钳制，不再承诺凭据无法支撑的有效期。 |
+| 旧版网络搜索凭据 | 旧版 `web-search-config` KV 把 API key 与可能携带凭据的代理 URL 以明文 jsonb 落库；现在两者均 AES-GCM 加密存储，并与其他租户配置一样在密钥失效时保留密文以便写回。 |
 
 ### 构建、CI 与部署
 

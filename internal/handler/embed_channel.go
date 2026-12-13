@@ -890,7 +890,10 @@ func admitEmbedUpload(c *gin.Context, ch *types.EmbedChannel) (*uploadgate.Slot,
 		// Unknown length: reserve the largest body this route accepts.
 		declared = embedChatJSONMaxBytes
 	}
-	return uploadgate.Acquire(declared)
+	return uploadgate.AcquireFor(
+		uploadgate.Subject{Tenant: ch.TenantID, IP: c.ClientIP()},
+		declared,
+	)
 }
 
 func (h *EmbedChannelHandler) delegateEmbedChat(c *gin.Context, agentMode bool) {

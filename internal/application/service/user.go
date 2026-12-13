@@ -234,6 +234,14 @@ func (s *userService) Register(ctx context.Context, req *types.RegisterRequest) 
 	if createdTenant != nil {
 		user.TenantID = createdTenant.ID
 	}
+	// Administrator-provisioned accounts start verified: the admin took
+	// responsibility for the identity and hands the credentials over
+	// directly (types.RegisterRequest.EmailAlreadyVerified is
+	// server-controlled, json:"-").
+	if req.EmailAlreadyVerified {
+		verifiedAt := user.CreatedAt
+		user.EmailVerifiedAt = &verifiedAt
+	}
 
 	if shouldPromoteBootstrapSystemAdmin(ctx, s.userRepo, req.Email, req.BootstrapToken) {
 		user.IsSystemAdmin = true
@@ -688,6 +696,18 @@ func (s *userService) LoginWithOIDC(
 //     ErrOIDCEmailNotVerified;
 //     c. unbound account and email_verified=true → bind and log in.
 //  3. No account at all → provision a new one and bind it.
+//
+// LoginWithOIDCUserInfo implements interfaces.UserService. It completes a
+// login from claims another trusted flow (the CAS JWT exchange) has already
+// verified, reusing the OIDC account-binding policy unchanged.
+func (s *userService) LoginWithOIDCUserInfo(
+	ctx context.Context,
+	info *types.OIDCUserInfo,
+	provisioning types.TenantProvisioningMode,
+) (*types.OIDCCallbackResponse, error) {
+	return s.loginWithOIDCUserInfo(ctx, info, provisioning)
+}
+
 func (s *userService) loginWithOIDCUserInfo(
 	ctx context.Context,
 	userInfo *types.OIDCUserInfo,
@@ -1121,10 +1141,11 @@ func (s *userService) AdminCreateUser(
 	}
 
 	user, err := s.Register(ctx, &types.RegisterRequest{
-		Username:           strings.TrimSpace(req.Username),
-		Email:              strings.TrimSpace(req.Email),
-		Password:           password,
-		TenantProvisioning: provisioning,
+		Username:             strings.TrimSpace(req.Username),
+		Email:                strings.TrimSpace(req.Email),
+		Password:             password,
+		TenantProvisioning:   provisioning,
+		EmailAlreadyVerified: true,
 	})
 	// WARN: idempotency is sequential only. Two concurrent creates of the
 	// same identity can race past Register's check; the loser gets a 500,

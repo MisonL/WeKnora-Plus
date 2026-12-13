@@ -29,6 +29,18 @@ const (
 	// The byte budget alone does not bound small documents, and a job whose
 	// input size is unknown still costs a queue slot and a reservation.
 	EnvUploadMaxBackgroundJobs = "UPLOAD_MAX_BACKGROUND_JOBS"
+	// EnvUploadMaxInflightPerTenant caps how many uploads one workspace may
+	// hold at once. The default (0 = follow UPLOAD_MAX_CONCURRENCY) is
+	// deliberately loose: with the global gate at its default of 2 a tenant
+	// can already hold every slot, so the per-tenant cap only starts to bite
+	// after an operator raises the global limit (or lowers this one).
+	EnvUploadMaxInflightPerTenant = "UPLOAD_MAX_INFLIGHT_PER_TENANT"
+	// EnvUploadMaxInflightPerIP caps how many uploads one client address may
+	// hold at once. Same loose default as the tenant knob: 0 follows the
+	// global concurrency. The anonymous embed route keeps its own per-IP
+	// request rate limit; this knob bounds concurrent body transfers, which
+	// matter on a slow disk.
+	EnvUploadMaxInflightPerIP = "UPLOAD_MAX_INFLIGHT_PER_IP"
 )
 
 const (
@@ -65,6 +77,25 @@ func GetUploadMaxBackgroundBytes() int64 {
 // running at once.
 func GetUploadMaxBackgroundJobs() int64 {
 	return envPositiveInt(EnvUploadMaxBackgroundJobs, DefaultUploadMaxBackgroundJobs)
+}
+
+// GetUploadMaxInflightPerTenant returns how many in-flight uploads one
+// workspace may hold. Unset or 0 follows the global concurrency, which keeps
+// the default behaviour unchanged (a single tenant may use every slot).
+func GetUploadMaxInflightPerTenant() int64 {
+	if n := envPositiveInt(EnvUploadMaxInflightPerTenant, 0); n > 0 {
+		return n
+	}
+	return int64(GetUploadMaxConcurrency())
+}
+
+// GetUploadMaxInflightPerIP returns how many in-flight uploads one client
+// address may hold. Unset or 0 follows the global concurrency.
+func GetUploadMaxInflightPerIP() int64 {
+	if n := envPositiveInt(EnvUploadMaxInflightPerIP, 0); n > 0 {
+		return n
+	}
+	return int64(GetUploadMaxConcurrency())
 }
 
 // envPositiveInt reads a positive integer knob and falls back to def when the

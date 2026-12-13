@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS knowledge_bases (
 const taskQueueKnowledgeTestDDL = `
 CREATE TABLE IF NOT EXISTS knowledges (
     profile TEXT,
+    operation_id VARCHAR(64),
     id                     VARCHAR(64) PRIMARY KEY,
     tenant_id              INTEGER NOT NULL,
     knowledge_base_id      VARCHAR(64) NOT NULL,

@@ -109,6 +109,8 @@ r34 起 `build-delta.sh` 的 `PATHS` 包含 `/app/LICENSE`、`/app/NOTICE`、`/a
 
 **预发布环境用完即拆。** 预发布排练栈不许常驻：它会和生产在同一台主机上抢内存（曾因此触发内核 OOM，杀掉 docreader 进程）。排练结束执行 `docker compose -p <project> … down -v`，容器、网络、卷和只被它引用的镜像一起清掉；演示用的 overlay 从模板 `deploy/nora/docker-compose.staging.example.yml` 复制成 `docker-compose.staging.yml`（该名字被 gitignore，不进仓库），按自己环境的端口、桶、角色、白名单填好再用。
 
+**生产备份 dump 随发版轮转。** 每次生产部署前的 `pg_dump` 留在部署根 `backups/`（2026-12-12 起是指向数据盘 `/data/nora-backups` 的符号链接）。轮转规则：只保留最近 3 个 `predeploy-r*` dump，更早的在新版本确认稳定后删除——新版本上生产并核对 `/system/info`、健康检查、日志无错误之后，按文件名时间列出旧 dump，逐个确认后删；不要用通配符一把删，也不动同目录里的 env 备份、一次性 sql 等小文件。云盘每日快照兜底整盘，但逻辑备份仍然只以这几个 dump 为准。
+
 ## 五、验证清单
 
 合并、rebase 或压缩历史后必跑：
@@ -151,17 +153,22 @@ git worktree remove --force /tmp/nora-baseline
 
 ## 六、有意的分叉点（合并上游时注意别被覆盖回去）
 
-1. **OSS STS 凭据链路**（`internal/types/oss_auth.go`、`internal/application/service/file/oss_sts.go`：`ram_role_arn`、`CredentialsProvider` 接缝、失败 backoff、`GET /system/admin/diagnostics/sts`）——上游没有同等实现。
+1. **OSS STS 凭据链路**（`internal/types/oss_auth.go`、`internal/application/service/file/oss_sts.go`：`ram_role_arn`、`CredentialsProvider` 接缝、失败 backoff、`GET /system/admin/diagnostics/sts`）——上游没有同等实现。预签名 URL 的 TTL 另按 STS 剩余会话寿命钳制（`clampPresignToSession`），避免声明寿命超过签发凭据。
 2. **存储闸门**（`types/storagebackend.go` 的 `Validate()` 拒绝非环境来源的 `ram_role_arn`；`service/storagebackend.go` 的 `ErrStorageRoleNotAllowed` fail-closed；env 后端只读、不可删）。
 3. **`im_channels.credentials` 整列加密**（`internal/im/credentials_crypto.go`）——对应 [[weknora-im-credentials-encrypted]]。回滚旧镜像前必须先还原明文行。
 4. **`PUT /initialization/config` 的 presence-aware 合并**——上游已原生实现，我们只保留 `initialization_partial_test.go` 的 11 场景作为契约；上游若改动这块，以测试为准。
 5. **部署脚本 `deploy/nora/`**（build-delta 增量发布、staging 覆盖层模板、`nora-up.sh` 强制带 `-f` 加载 override）。模板里不含任何环境标识，环境相关值全部走 shell 变量或本机私有文件。
 6. **软删除墓碑清理**（`service/knowledge_tombstone.go`，housekeeping 的 Sweep E）：上游从不物理清理 `deleted_at` 行。用 `WEKNORA_TOMBSTONE_RETENTION_DAYS` 显式开启，清理 `knowledges` 及其 chunk、chunk 版本、向量、处理 span、队列项与标签关联；`WEKNORA_TOMBSTONE_DRY_RUN` 只统计不删除。上游若自带同类实现，以行为等价为准，勿两套并行。
-7. **上传准入与解析预算**（`internal/uploadgate/`、`internal/middleware/body_deadline.go`）：在途请求、在途字节与解析任务数都有上限，拒绝时 429 + `Retry-After`；文档已存但任务无法入队时 503 `resource.stored_unparsed`。上游若改上传入口，准入仍须经过 `uploadgate`，入队失败仍返回 2500。
+7. **上传准入与解析预算**（`internal/uploadgate/`、`internal/middleware/body_deadline.go`）：在途请求、在途字节与解析任务数都有上限，拒绝时 429 + `Retry-After`；文档已存但任务无法入队时 503 `resource.stored_unparsed`。另有按工作区与客户端地址的并发上限（`UPLOAD_MAX_INFLIGHT_PER_TENANT`/`UPLOAD_MAX_INFLIGHT_PER_IP`，默认跟随全局并发、不新增拒绝）与 staging 压测脚本 `scripts/soak-upload.sh`。上游若改上传入口，准入仍须经过 `uploadgate`，入队失败仍返回 2500。
 8. **解析尝试栅栏与墓碑结算**（`repository/knowledge_span_repo.go` 的 `OpenAttempt`、`repository/chunk.go` 的 `DeleteChunksByKnowledgeIDIfAttemptCurrent`、`service/knowledge_delete.go` 的 `DeleteTombstoneVectors`）：attempt 号在 advisory lock 下分配，清理只作用于仍是最新的 attempt；墓碑退款先删引擎向量再结算。合并上游时不要退回 `MAX+1` 或全量删除。
 9. **迁移门禁与版本号分配**（迁移失败即退出、必需列与无效索引自检；上游 IM 索引迁移用 000140 / SQLite 000056）：与上游再次撞号时，优先重排上游、分叉保留 OIDC 的 000137 / 000053。
 10. **SSRF 加固**（`internal/utils/security.go` 与联网抓取的共享拨号器）：所有 DNS 结果都必须匹配白名单，端口先规范化再判断；上游新增出站请求入口时也应走同一拨号器。
 11. **认证与会话加固**（`internal/handler/auth.go`、`internal/application/service/user.go`、`internal/types/user.go` 的 OIDC 绑定与刷新轮换、`internal/middleware/auth_public_ratelimit.go`）：OIDC 按 issuer+subject 绑定且只接受已验证邮箱，刷新令牌原子轮换并检测重放，登录/刷新/匿名邀请各有独立限流桶。合并上游 auth 改动时以这些行为为准，勿退回邮箱匹配或非原子轮换。
+12. **邮箱验证与注册域名白名单**（`service/email_verification.go`、`handler/auth_email_verification.go`、`handler/auth_email_domain.go`，迁移 146 / SQLite 061）：`auth.require_email_verification` 仅在邮件通道可用时生效，登录未验证返回 403 `code=email_not_verified`，`/auth/verify-email` 与 `/auth/resend-verification`（枚举安全、按地址限流）；`auth.allowed_email_domains` 精确限制两条密码注册路径。前端 `/verify-email` 页与登录页重发面板。上游若自带邮箱验证，以行为等价为准，勿两套并行。
+13. **上传幂等（`X-Operation-ID`）**（`service/upload_operation_id.go`、`handler/knowledge.go`，迁移 145 / SQLite 060）：`knowledges.operation_id` 上租户级部分唯一索引，重复请求回放已存行（failed 行返回 2500 stored-unparsed），CLI 对瞬时错误重试一次并复用同一 ID。上游若实现同类能力，保留请求头契约与 2500 语义。
+14. **CAS JWT 换票**（`handler/auth_cas_exchange.go`、`CAS-JWT-EXCHANGE.md`）：`POST /auth/cas/exchange`，HS256/RS256、exp 必需、iss/aud 可选，复用 OIDC 的 identity-first 绑定（issuer 前缀 `cas-jwt:`）；浏览器经 `/login#cas_jwt=` 接入。上游 auth 重构时保留该端点与 `/auth/config` 之外的环境变量契约。
+15. **旧版 web-search-config 加密**（`types/web_search.go` 的 `Value`/`Scan`）：APIKey 与 ProxyURL（可能内嵌凭据）AES-GCM 落库，读取兼容存量明文、密钥失效时保留密文写回。与 `StorageEngineConfig`/`ParserEngineConfig` 同款语义，上游若统一加密层，以不丢密文为准则。
+16. **启动存储回填优先租户默认后端**（`internal/container/container.go` 的 `migrateLegacyStorageBackends`）：无后端绑定的 KB 回填时优先 `default_storage_backend_id`（先校验 active 且同租户，跨租户/失效回退 provider 映射），避免被字段缺失类缺陷写坏的 provider 列在重启时固化。上游改回填逻辑时保留该优先级。
 
 ## 七、合并陷阱（已踩过的坑）
 

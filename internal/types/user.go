@@ -121,6 +121,12 @@ type User struct {
 	TenantID uint64 `json:"tenant_id"  gorm:"index"`
 	// Whether the user is active
 	IsActive bool `json:"is_active"  gorm:"default:true"`
+	// EmailVerifiedAt marks when ownership of Email was proven. Nil means
+	// never verified. Accounts that predate the verification feature are
+	// backfilled by migration 146 so enabling
+	// auth.require_email_verification does not lock them out, and
+	// administrator-created accounts start verified.
+	EmailVerifiedAt *time.Time `json:"email_verified_at,omitempty" gorm:"column:email_verified_at"`
 	// Whether the user can access all workspaces (cross-workspace access)
 	CanAccessAllTenants bool `json:"can_access_all_tenants" gorm:"default:false"`
 	// Whether the user is a system administrator (independent of workspace roles)
@@ -266,6 +272,10 @@ type RegisterRequest struct {
 	// own tenancy semantics. Empty preserves the historical behaviour and is
 	// treated as create_personal by UserService.Register.
 	TenantProvisioning TenantProvisioningMode `json:"-"`
+	// EmailAlreadyVerified is server-controlled: an administrator who
+	// provisions the account has taken responsibility for the identity, so
+	// the account starts verified instead of waiting for a mail round-trip.
+	EmailAlreadyVerified bool `json:"-"`
 }
 
 // AdminCreateUserRequest is the payload for a SystemAdmin provisioning a
@@ -314,6 +324,13 @@ type LoginResponse struct {
 	Memberships  []Membership `json:"memberships"`
 	Token        string       `json:"token,omitempty"`
 	RefreshToken string       `json:"refresh_token,omitempty"`
+	// Code carries a machine-readable failure reason alongside Message so
+	// clients can branch on it. Currently only "email_not_verified", set
+	// when the credential check passed but the address was never proven.
+	Code string `json:"code,omitempty"`
+	// EmailVerificationRequired tells the client that the account was
+	// created but signing in must wait for the mailed verification link.
+	EmailVerificationRequired bool `json:"email_verification_required,omitempty"`
 }
 
 // RegisterResponse represents a registration response
@@ -322,6 +339,9 @@ type RegisterResponse struct {
 	Message string  `json:"message,omitempty"`
 	User    *User   `json:"user,omitempty"`
 	Tenant  *Tenant `json:"tenant,omitempty"`
+	// EmailVerificationRequired tells the client the account is created but
+	// sign-in stays blocked until the emailed link is followed.
+	EmailVerificationRequired bool `json:"email_verification_required,omitempty"`
 }
 
 // UserInfo represents user information for API responses

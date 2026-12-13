@@ -64,7 +64,14 @@ func (h *Handler) UploadTemporaryDocument(c *gin.Context) {
 	// disk, so a refusal that waited for the parse would have paid the cost it
 	// is meant to avoid. The slot is shared with knowledge uploads -- the same
 	// disk is what both are protecting.
-	admission, admissionErr := uploadgate.Acquire(attachmentDeclaredBytes(c, maxBytes))
+	var tenant uint64
+	if v, ok := ctx.Value(types.TenantIDContextKey).(uint64); ok {
+		tenant = v
+	}
+	admission, admissionErr := uploadgate.AcquireFor(
+		uploadgate.Subject{Tenant: tenant, IP: c.ClientIP()},
+		attachmentDeclaredBytes(c, maxBytes),
+	)
 	if admissionErr != nil {
 		_ = c.Error(admissionErr)
 		return

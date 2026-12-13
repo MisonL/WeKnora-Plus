@@ -22,6 +22,15 @@ type UserService interface {
 		ctx context.Context, code, redirectURI string,
 		provisioning types.TenantProvisioningMode, codeVerifier string,
 	) (*types.OIDCCallbackResponse, error)
+	// LoginWithOIDCUserInfo completes a login from already-validated
+	// identity claims, applying the same identity-first binding policy as
+	// the OIDC callback (bound (issuer, subject) wins; otherwise the email
+	// links an unbound account when EmailVerified is true; otherwise the
+	// account is provisioned). The CAS JWT exchange verifies the ticket
+	// itself and hands the claims in through this method.
+	LoginWithOIDCUserInfo(
+		ctx context.Context, info *types.OIDCUserInfo, provisioning types.TenantProvisioningMode,
+	) (*types.OIDCCallbackResponse, error)
 	// GetUserByID gets a user by ID
 	GetUserByID(ctx context.Context, id string) (*types.User, error)
 	// GetUsersByIDs batch-fetches users by id, returning a map keyed by

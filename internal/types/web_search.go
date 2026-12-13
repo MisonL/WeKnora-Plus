@@ -23,6 +23,10 @@ type WebSearchConfig struct {
 	RerankModelID      string `json:"rerank_model_id,omitempty"`     // 重排模型ID（用于RAG压缩）
 	DocumentFragments  int    `json:"document_fragments,omitempty"`  // 文档片段数量（用于RAG压缩）
 	ProxyURL           string `json:"proxy_url,omitempty"`           // Optional per-request proxy override; normally empty — use WebSearchProviderEntity.Parameters.proxy_url. Merged at call time when set.
+
+	// Ciphertext of credentials whose load-path decryption failed; kept for
+	// write-back so a settings save cannot blank an unrecoverable credential.
+	undecryptable preservedCiphertext
 }
 
 const (
@@ -60,9 +64,17 @@ func EffectiveWebSearchConfig(cfg *WebSearchConfig) *WebSearchConfig {
 	return &normalized
 }
 
-// Value implements driver.Valuer interface for WebSearchConfig
+// Value implements driver.Valuer interface for WebSearchConfig.
+// APIKey and ProxyURL (which may embed credentials) are secrets by contract —
+// every read path redacts them — so they are encrypted before they reach the
+// jsonb column. The receiver is copied; the in-memory value stays plaintext.
 func (c WebSearchConfig) Value() (driver.Value, error) {
-	return json.Marshal(c)
+	cp := c
+	restoreWebSearchCredentials(&cp)
+	if err := encryptWebSearchCredentials(&cp); err != nil {
+		return nil, err
+	}
+	return json.Marshal(cp)
 }
 
 // Scan implements sql.Scanner interface for WebSearchConfig
@@ -74,7 +86,11 @@ func (c *WebSearchConfig) Scan(value interface{}) error {
 	if !ok {
 		return nil
 	}
-	return json.Unmarshal(b, c)
+	if err := json.Unmarshal(b, c); err != nil {
+		return err
+	}
+	decryptWebSearchCredentials(c)
+	return nil
 }
 
 // WebSearchRequest is one search call. Tenant policy such as the blacklist is applied by the

@@ -309,6 +309,10 @@ func (s *registrationModeSettings) GetBool(_ context.Context, _, _ string, fallb
 	return fallback
 }
 
+func (s *registrationModeSettings) GetStringList(_ context.Context, _, _ string, fallback []string) []string {
+	return fallback
+}
+
 func TestRegistrationModeChangesApplyImmediately(t *testing.T) {
 	settings := &registrationModeSettings{}
 	h := &AuthHandler{

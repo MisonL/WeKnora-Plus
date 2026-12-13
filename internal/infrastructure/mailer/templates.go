@@ -8,11 +8,12 @@ import (
 
 // Template names accepted by Render.
 const (
-	TemplateTest             = "test"
-	TemplateInvitation       = "invitation"
-	TemplatePasswordReset    = "password_reset"
-	TemplateVerificationCode = "verification_code"
-	TemplateNotice           = "notice"
+	TemplateTest              = "test"
+	TemplateInvitation        = "invitation"
+	TemplatePasswordReset     = "password_reset"
+	TemplateVerificationCode  = "verification_code"
+	TemplateEmailVerification = "email_verification"
+	TemplateNotice            = "notice"
 )
 
 // templateContent holds one localized subject/body pair. Subjects and bodies
@@ -97,6 +98,23 @@ If you did not request this, ignore this email; your password stays unchanged.`,
 It expires in {{.ExpiresMinutes}} minutes. Never share this code. If you did not request it, ignore this email.`,
 		},
 	},
+	TemplateEmailVerification: {
+		"zh": {
+			subject: "验证你的 {{.Brand}} 邮箱地址",
+			body: `请点击以下链接验证你的邮箱地址，验证完成后即可登录：
+{{.VerifyURL}}
+
+链接 {{.ExpiresHours}} 小时内有效，且只能使用一次。若非你本人注册，请忽略本邮件。`,
+		},
+		"en": {
+			subject: "Verify your {{.Brand}} email address",
+			body: `Open the link below to verify your email address. Once verified, you can sign in:
+{{.VerifyURL}}
+
+The link is valid for {{.ExpiresHours}} hours and can be used once.
+If you did not create this account, ignore this email.`,
+		},
+	},
 	TemplateNotice: {
 		"zh": {
 			subject: "{{.Title}}",
@@ -118,10 +136,11 @@ const defaultBrand = "WeKnora-Plus"
 // empty link or a code mail with an empty code must fail the render so the
 // queue can stop retrying instead of emailing garbage.
 var templateRequiredVars = map[string][]string{
-	TemplateInvitation:       {"TenantName", "InviterName", "InviteURL", "ExpiresAt"},
-	TemplatePasswordReset:    {"ResetURL", "ExpiresMinutes"},
-	TemplateVerificationCode: {"Code", "ExpiresMinutes"},
-	TemplateNotice:           {"Title", "Body"},
+	TemplateInvitation:        {"TenantName", "InviterName", "InviteURL", "ExpiresAt"},
+	TemplatePasswordReset:     {"ResetURL", "ExpiresMinutes"},
+	TemplateVerificationCode:  {"Code", "ExpiresMinutes"},
+	TemplateEmailVerification: {"VerifyURL", "ExpiresHours"},
+	TemplateNotice:            {"Title", "Body"},
 }
 
 // Render resolves a template + locale into a subject and plain-text body.

@@ -215,3 +215,32 @@ func restoreParserEngineCredentials(c *ParserEngineConfig) {
 	p.restore("mineru_server_api_key", &c.MinerUServerAPIKey)
 	p.restore("paddleocr_vl_cloud_token", &c.PaddleOCRVLCloudToken)
 }
+
+// encryptWebSearchCredentials encrypts the legacy tenant-level web search
+// secrets on a copy. The legacy APIKey field is deprecated in favour of the
+// provider-entity parameters, but the KV endpoint still accepts it, and the
+// proxy URL may carry credentials in its userinfo.
+func encryptWebSearchCredentials(c *WebSearchConfig) error {
+	if err := encryptEngineCredential("web search api_key", &c.APIKey); err != nil {
+		return err
+	}
+	return encryptEngineCredential("web search proxy_url", &c.ProxyURL)
+}
+
+// decryptWebSearchCredentials reverses the above in place.
+func decryptWebSearchCredentials(c *WebSearchConfig) {
+	c.undecryptable = newPreservedCiphertext()
+	decryptEngineCredential(c.undecryptable, "api_key", "web search api_key", &c.APIKey)
+	decryptEngineCredential(c.undecryptable, "proxy_url", "web search proxy_url", &c.ProxyURL)
+}
+
+// restoreWebSearchCredentials puts preserved ciphertext back on a copy about
+// to be encrypted for storage.
+func restoreWebSearchCredentials(c *WebSearchConfig) {
+	p := c.undecryptable
+	if p == nil {
+		return
+	}
+	p.restore("api_key", &c.APIKey)
+	p.restore("proxy_url", &c.ProxyURL)
+}

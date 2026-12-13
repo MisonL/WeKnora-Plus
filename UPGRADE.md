@@ -113,3 +113,32 @@ migrated schema.
   reports the migration diff; this release deliberately allows it because both
   migrations are additive. If a future migration in the same window is not
   backward-compatible, stop and use the full state-restore procedure above.
+
+## r39 (planned, not yet released) — additive migrations with an image-only rollback path
+
+r39 bundles the pending work on the working tree: email verification,
+registration domain allowlist, idempotent upload retries, CAS JWT exchange,
+per-tenant/IP upload admission, chunk status writes, STS presign clamping,
+startup storage backfill, and web-search credential encryption. It adds
+additive migrations 000145 (`knowledges.operation_id` plus a tenant partial
+unique index), 000146 (`users.email_verified_at` backfilled for existing users,
+and `email_verification_tokens`), and the SQLite counterparts 000060/000061.
+No existing column is dropped or rewritten: the r38 image ignores the new
+columns and tables, so the rollback path is image-only.
+
+- **Before deploy:** back up `/opt/nora/.env`, record the current r38 image
+  tags/digests, and take a database dump (the app applies migrations on start).
+- **Upgrade:** change `NORA_IMAGE_TAG` and `NORA_UI_IMAGE_TAG`, then
+  `bin/nora-up.sh up -d --no-deps app frontend`. Watch the app log for
+  migrations 145/146 (SQLite 060/061) to apply; `/system/info` must report
+  r39 and DB 146 (SQLite 061), not dirty. Verify a verified-domain
+  registration, an idempotent CLI upload retry, and (if CAS is enabled) one
+  ticket exchange.
+- **Rollback:** restore the r38 tags and run the same command. Existing rows
+  still work: `email_verified_at` is ignored by r38, `operation_id` is simply
+  another column, and the token tables are untouched. Do not delete the new
+  tables during a rollback — keep the new schema for a subsequent retry.
+- **Gate check:** `scripts/validate-release.sh --rollback weknora-plus-v0.9.1-r38`
+  reports the migration diff; this is deliberately allowed because both
+  migrations are additive. If any other migration lands in the same window and
+  is not backward-compatible, stop and use the full state-restore procedure.

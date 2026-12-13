@@ -401,6 +401,8 @@ export default {
           docker_enabled: 'Docker 샌드박스 백엔드를 허용할지 설정합니다. 로컬 docker.sock은 호스트 root와 같으므로 기본값은 꺼짐입니다. 시스템 관리자만 켤 수 있으며 저장 즉시 적용됩니다. 데몬 소켓을 마운트했거나 TLS가 있는 원격 tcp:// 를 쓰는 프라이빗 단일 노드에서만 켜세요.'
         },
         auth: {
+          allowed_email_domains: '등록용 이메일 도메인 허용 목록입니다. 비어 있으면 제한 없음이며, example.com 을 추가하면 해당 도메인의 이메일만 셀프 가입 또는 초대 링크로 가입할 수 있습니다. 정확히 일치해야 하며(서브도메인은 자동 포함되지 않음, 필요하면 개별 추가), 항목 앞에 {\'@\'}를 붙여도 됩니다. 관리자 생성 사용자와 OIDC 로그인은 영향을 받지 않습니다. 저장 즉시 적용됩니다.',
+          require_email_verification: '가입 후 이메일 인증을 완료해야 로그인할 수 있도록 합니다. 메일 채널(mail.enabled)이 활성화된 경우에만 적용되며, 관리자가 생성한 계정과 업그레이드 전에 존재하던 계정은 영향을 받지 않습니다. 저장 즉시 적용됩니다.',
           registration_mode: '가입 모드입니다. 공개 가입은 누구나 계정을 만들 수 있고, 초대 가입은 유효한 초대 링크가 필요합니다. 가입 금지 상태에서도 기존 계정은 초대를 수락할 수 있습니다. 저장 즉시 적용됩니다.',
           default_tenant_mode: '공개 가입 후 공간 초기화 정책입니다. create_personal은 개인 공간을 만들고 Owner를 부여하며, tenantless는 초대 수락 또는 직접 공간 생성 전까지 계정만 만듭니다.',
           complex_password_enabled: '복잡한 비밀번호를 사용할지 여부입니다. 활성화하면 비밀번호에 대문자, 소문자, 숫자 및 특수 문자가 포함되어야 합니다. 변경 사항은 즉시 적용되며, 새로 가입하는 사용자 또는 비밀번호를 새로 변경하거나 재설정하는 경우에만 적용됩니다. 특수 문자는 다음을 포함합니다: {specialChars}'
@@ -453,6 +455,8 @@ export default {
           docker_enabled: 'Docker 샌드박스 사용'
         },
         auth: {
+          allowed_email_domains: '등록 허용 이메일 도메인',
+          require_email_verification: '이메일 인증 필수',
           registration_mode: '가입 모드',
           default_tenant_mode: '기본 공간 프로비저닝',
           complex_password_enabled: '복잡한 비밀번호 사용'

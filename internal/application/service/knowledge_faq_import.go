@@ -554,40 +554,89 @@ func (s *knowledgeService) validateEntriesForAppendModeWithProgress(ctx context.
 ) []int {
 	totalEntries := len(entries)
 
-	// 查询知识库中已有的所有 FAQ chunks 的 metadata
-	existingChunks, err := s.chunkRepo.ListAllFAQChunksWithMetadataByKnowledgeBaseID(ctx, tenantID, kbID)
-	if err != nil {
-		logger.Warnf(ctx, "Failed to list existing FAQ chunks for dry run: %v", err)
+	// 只查询与本批次问题相关的已有 FAQ chunks：校验只按批次内的标准问/相似问
+	// 查表，整库加载会在 FAQ 很多时把一次导入变成全量元数据扫描。
+	batchStandardSet := make(map[string]struct{})
+	batchQuestionSet := make(map[string]struct{})
+	for i := range entries {
+		standardQ := strings.TrimSpace(entries[i].StandardQuestion)
+		if standardQ != "" {
+			batchStandardSet[standardQ] = struct{}{}
+			batchQuestionSet[standardQ] = struct{}{}
+		}
+		for _, q := range entries[i].SimilarQuestions {
+			if q = strings.TrimSpace(q); q != "" {
+				batchQuestionSet[q] = struct{}{}
+			}
+		}
+	}
+
+	// 校验阶段保持宽松（fail-open）：查询出错只告警，按“KB 中没有重复”继续，
+	// 与整库加载时代的行为一致。两次查询共同替代旧的单次整库读取，半成功
+	// 结果（候选失败、overlap 成功）会把命中已有标准问的条目误判成撞上
+	// 相似问，所以任一失败就一致地丢弃两份结果。
+	existingCandidates, candErr := s.chunkRepo.FindFAQChunksByStandardQuestions(
+		ctx, tenantID, kbID, sortedQuestionKeys(batchStandardSet))
+	if candErr != nil {
+		logger.Warnf(ctx, "Failed to query existing FAQ chunks by standard question for dry run: %v", candErr)
+	}
+	matchedChunks, matchErr := s.chunkRepo.FindFAQChunksByAnyQuestions(
+		ctx, tenantID, kbID, sortedQuestionKeys(batchQuestionSet))
+	if matchErr != nil {
+		logger.Warnf(ctx, "Failed to query existing FAQ chunks by question overlap for dry run: %v", matchErr)
+	}
+	if candErr != nil || matchErr != nil {
+		existingCandidates = nil
+		matchedChunks = nil
 	}
 
 	// 构建已存在的标准问 → chunk 映射（用于合并候选识别）
 	existingStdQToChunk := make(map[string]*types.Chunk)
-	// 构建已存在的所有问题 → 所属 chunkID 映射（用于相似问冲突检测）
+	// 构建已存在的问题（仅限本批次问到的）→ 所属 chunkID 映射（用于相似问冲突检测）
 	existingQuestionToChunkID := make(map[string]string)
 	// 构建每个 chunk 拥有的问题集合（用于合并时排除自身）
 	existingChunkQuestions := make(map[string]map[string]bool)
 	// 构建 chunkID → 标准问 映射（用于冲突失败原因展示）
 	existingChunkIDToStdQ := make(map[string]string)
 
-	for _, chunk := range existingChunks {
+	recordChunk := func(chunk *types.Chunk) {
+		if _, ok := existingChunkQuestions[chunk.ID]; ok {
+			return
+		}
 		meta, err := chunk.FAQMetadata()
 		if err != nil || meta == nil {
-			continue
+			return
 		}
 		qs := make(map[string]bool)
 		if meta.StandardQuestion != "" {
-			existingStdQToChunk[meta.StandardQuestion] = chunk
-			existingQuestionToChunkID[meta.StandardQuestion] = chunk.ID
 			qs[meta.StandardQuestion] = true
+			if _, wanted := batchQuestionSet[meta.StandardQuestion]; wanted {
+				existingQuestionToChunkID[meta.StandardQuestion] = chunk.ID
+			}
 		}
 		for _, q := range meta.SimilarQuestions {
-			if q != "" {
+			if q == "" {
+				continue
+			}
+			qs[q] = true
+			if _, wanted := batchQuestionSet[q]; wanted {
 				existingQuestionToChunkID[q] = chunk.ID
-				qs[q] = true
 			}
 		}
 		existingChunkQuestions[chunk.ID] = qs
 		existingChunkIDToStdQ[chunk.ID] = meta.StandardQuestion
+	}
+
+	for _, chunk := range matchedChunks {
+		recordChunk(chunk)
+	}
+	for _, chunk := range existingCandidates {
+		meta, err := chunk.FAQMetadata()
+		if err != nil || meta == nil || meta.StandardQuestion == "" {
+			continue
+		}
+		existingStdQToChunk[meta.StandardQuestion] = chunk
+		recordChunk(chunk)
 	}
 
 	// 合并候选跟踪：entry index → 目标已有 chunk
@@ -1121,6 +1170,17 @@ func unionStrings(a, b []string) []string {
 	return result
 }
 
+// sortedQuestionKeys returns the set's keys in stable order so the batched
+// lookup queries and their tests do not depend on map iteration order.
+func sortedQuestionKeys(set map[string]struct{}) []string {
+	keys := make([]string, 0, len(set))
+	for k := range set {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
 // validateFAQEntryPayloadBasic 验证 FAQ 条目的基本格式
 func validateFAQEntryPayloadBasic(entry *types.FAQEntryPayload) error {
 	if entry == nil {
@@ -1190,24 +1250,50 @@ func (s *knowledgeService) calculateAppendOperations(ctx context.Context,
 		return nil, nil, nil, 0, nil
 	}
 
-	existingChunks, err := s.chunkRepo.ListAllFAQChunksWithMetadataByKnowledgeBaseID(ctx, tenantID, kbID)
+	// 只取与本批次标准问相关的已有 chunk：合并候选按标准问精确匹配，
+	// 冲突兜底只需要知道这些标准问是否已在 KB 的某个问题里出现过。
+	// 整库加载会在 FAQ 很多时把每次 append 变成全量元数据扫描。
+	batchStandardSet := make(map[string]struct{}, len(entries))
+	for i := range entries {
+		if q := strings.TrimSpace(entries[i].StandardQuestion); q != "" {
+			batchStandardSet[q] = struct{}{}
+		}
+	}
+	standardQuestions := sortedQuestionKeys(batchStandardSet)
+
+	candidateChunks, err := s.chunkRepo.FindFAQChunksByStandardQuestions(ctx, tenantID, kbID, standardQuestions)
 	if err != nil {
 		return nil, nil, nil, 0, fmt.Errorf("failed to list existing FAQ chunks: %w", err)
+	}
+	matchedChunks, err := s.chunkRepo.FindFAQChunksByAnyQuestions(ctx, tenantID, kbID, standardQuestions)
+	if err != nil {
+		return nil, nil, nil, 0, fmt.Errorf("failed to list existing FAQ questions: %w", err)
 	}
 
 	existingStdQToChunk := make(map[string]*types.Chunk)
 	existingQuestions := make(map[string]bool)
-	for _, chunk := range existingChunks {
+	for _, chunk := range candidateChunks {
+		meta, cErr := chunk.FAQMetadata()
+		if cErr != nil || meta == nil || meta.StandardQuestion == "" {
+			continue
+		}
+		existingStdQToChunk[meta.StandardQuestion] = chunk
+	}
+	for _, chunk := range matchedChunks {
 		meta, cErr := chunk.FAQMetadata()
 		if cErr != nil || meta == nil {
 			continue
 		}
 		if meta.StandardQuestion != "" {
-			existingStdQToChunk[meta.StandardQuestion] = chunk
-			existingQuestions[meta.StandardQuestion] = true
+			if _, wanted := batchStandardSet[meta.StandardQuestion]; wanted {
+				existingQuestions[meta.StandardQuestion] = true
+			}
 		}
 		for _, q := range meta.SimilarQuestions {
-			if q != "" {
+			if q == "" {
+				continue
+			}
+			if _, wanted := batchStandardSet[q]; wanted {
 				existingQuestions[q] = true
 			}
 		}
@@ -4256,8 +4342,8 @@ func (s *knowledgeService) executeFAQMergeOperations(
 		}
 		batch := mergeOps[batchStart:batchEnd]
 
-		// 1. 批量加载完整 chunk（calculateAppendOperations 中只加载了部分字段，
-		//    缺少 status/is_enabled/flags/seq_id 等，直接更新会将这些字段覆盖为零值）
+		// 1. 批量加载完整 chunk（calculateAppendOperations 只加载了规划所需的
+		//    部分字段，缺少 status/seq_id/content 等，直接更新会将这些字段覆盖为零值）
 		chunkIDs := make([]string, len(batch))
 		for i, op := range batch {
 			chunkIDs[i] = op.ExistingChunk.ID
