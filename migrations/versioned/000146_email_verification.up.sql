@@ -20,6 +20,11 @@ BEGIN
         ALTER TABLE users ADD COLUMN email_verified_at TIMESTAMPTZ NULL;
         -- Grandfather pre-existing accounts: they registered before the
         -- feature existed and have no way to verify retroactively.
+        -- This runs inside the migration's single transaction, so a very
+        -- large users table holds the update until commit; deployments at
+        -- that scale should run migrations out-of-band (AUTO_MIGRATE=false)
+        -- and backfill in batches of their own choosing. Nora's tables are
+        -- O(10) rows, where one statement is the simplest correct form.
         UPDATE users SET email_verified_at = COALESCE(created_at, CURRENT_TIMESTAMP);
     END IF;
 END $$;

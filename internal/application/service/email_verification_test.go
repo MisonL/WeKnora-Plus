@@ -24,11 +24,12 @@ import (
 
 type verificationRepoStub struct {
 	interfaces.EmailVerificationRepository
-	replaceFn func(ctx context.Context, token *types.EmailVerificationToken) error
-	getFn     func(ctx context.Context, hash string) (*types.EmailVerificationToken, error)
-	consumeFn func(ctx context.Context, id string, at time.Time) (bool, error)
-	markFn    func(ctx context.Context, userID string, at time.Time) error
-	deleteFn  func(ctx context.Context, before time.Time) error
+	replaceFn          func(ctx context.Context, token *types.EmailVerificationToken) error
+	getFn              func(ctx context.Context, hash string) (*types.EmailVerificationToken, error)
+	consumeFn          func(ctx context.Context, id string, at time.Time) (bool, error)
+	consumeAndMarkFn   func(ctx context.Context, tokenID, userID string, at time.Time) (bool, error)
+	markFn             func(ctx context.Context, userID string, at time.Time) error
+	deleteFn           func(ctx context.Context, before time.Time) error
 }
 
 func (s *verificationRepoStub) ReplaceForUser(
@@ -65,6 +66,28 @@ func (s *verificationRepoStub) MarkUserVerified(
 		return s.markFn(ctx, userID, at)
 	}
 	return nil
+}
+
+func (s *verificationRepoStub) ConsumeAndMarkVerified(
+	ctx context.Context, tokenID, userID string, at time.Time,
+) (bool, error) {
+	if s.consumeAndMarkFn != nil {
+		return s.consumeAndMarkFn(ctx, tokenID, userID, at)
+	}
+	// Preserve the older two-step wiring so existing tests keep expressing
+	// consume and mark failures independently.
+	if s.consumeFn != nil {
+		consumed, err := s.consumeFn(ctx, tokenID, at)
+		if err != nil || !consumed {
+			return consumed, err
+		}
+	}
+	if s.markFn != nil {
+		if err := s.markFn(ctx, userID, at); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func (s *verificationRepoStub) DeleteExpired(ctx context.Context, before time.Time) error {

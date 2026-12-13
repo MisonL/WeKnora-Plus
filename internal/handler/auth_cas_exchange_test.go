@@ -216,3 +216,23 @@ func TestExchangeCASJWTUnexpectedServiceFailureIsInternalError(t *testing.T) {
 		t.Fatalf("unexpected service failure must 500, got %d", w.Code)
 	}
 }
+
+// A ticket is a bearer credential: once exchanged it must not work again,
+// even inside its validity window.
+func TestExchangeCASJWTRejectsReplayedTicket(t *testing.T) {
+	withCASEnv(t, "shared-secret")
+	us := &casExchangeUserStub{resp: &types.OIDCCallbackResponse{
+		Success: true, Token: "access", RefreshToken: "refresh",
+		User: &types.User{ID: "u1", Email: "alice@example.com"},
+	}}
+	h := casHandler(us).WithCASReplay(nil)
+	router := newCASExchangeRouter(h)
+	body, _ := json.Marshal(map[string]string{"jwt": signHS256(t, "shared-secret", casClaims())})
+
+	if w := postVerificationJSON(t, router, "/auth/cas/exchange", string(body)); w.Code != http.StatusOK {
+		t.Fatalf("first exchange must succeed, got %d body=%s", w.Code, w.Body.String())
+	}
+	if w := postVerificationJSON(t, router, "/auth/cas/exchange", string(body)); w.Code != http.StatusUnauthorized {
+		t.Fatalf("a replayed ticket must be rejected with 401, got %d body=%s", w.Code, w.Body.String())
+	}
+}

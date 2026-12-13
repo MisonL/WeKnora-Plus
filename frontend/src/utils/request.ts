@@ -116,7 +116,15 @@ instance.interceptors.request.use(
 // must surface to the page (e.g. expired token), not trigger the
 // refresh-then-redirect-to-login flow (issue #1617). '/auth/register' already
 // covers '/auth/register-by-invite' via substring match.
-const PUBLIC_AUTH_PATHS = ['/auth/auto-setup', '/auth/login', '/auth/register', '/auth/oidc/', '/auth/invitations/lookup', '/api/v1/embed/'];
+const PUBLIC_AUTH_PATHS = [
+  '/auth/auto-setup', '/auth/login', '/auth/register', '/auth/oidc/',
+  '/auth/invitations/lookup', '/api/v1/embed/',
+  // Anonymous by design; a bad ticket/token here must surface as its own
+  // error instead of triggering the refresh flow (which would sign out a
+  // user who is merely completing a login or verification step).
+  '/auth/cas/exchange', '/auth/verify-email', '/auth/resend-verification',
+  '/auth/forgot-password', '/auth/reset-password',
+];
 
 function isPublicAuthRequest(url?: string): boolean {
   if (!url) return false;

@@ -10,6 +10,7 @@ import { MessagePlugin } from 'tdesign-vue-next'
 import i18n from '@/i18n'
 import { normalizeSettingsSection } from '@/config/settingsRoute'
 import { isToolboxSection, toolboxLocation } from '@/config/toolbox'
+import { extractCASJWTFromHash } from '@/utils/casHash'
 
 /** Lite /桌面 WebView 硬刷新时可能只打开 `/`，用 session 记住上次页面以便恢复 */
 const LITE_LAST_PATH_KEY = 'weknora_lite_last_path'
@@ -40,6 +41,15 @@ function hasPendingOIDCCallback() {
   if (typeof window === 'undefined') return false
   const hash = window.location.hash || ''
   return hash.includes('oidc_result=') || hash.includes('oidc_error=')
+}
+
+// A CAS JWT rides in the /login fragment and is consumed by the login view.
+// A signed-in visitor following an SSO link must still reach that view: the
+// "already logged in, leave /login" shortcut would otherwise discard the
+// ticket before it is exchanged.
+function hasPendingCASFragment(hash: string | undefined) {
+  if (!hash) return false
+  return extractCASJWTFromHash(hash) !== null && extractCASJWTFromHash(hash) !== ''
 }
 
 const router = createRouter({
@@ -315,6 +325,13 @@ router.beforeEach(async (to, from, next) => {
   // OIDC 回跳登录结果依赖 App.vue 在挂载后消费 URL hash。
   // 如果这里先按“未登录”拦截到 /login，会导致回调结果没有机会落盘。
   if (hasPendingOIDCCallback()) {
+    next()
+    return
+  }
+
+  // Same rule for the CAS fragment: let the login view consume it before the
+  // signed-in redirect below can send the visitor away.
+  if (to.path === '/login' && hasPendingCASFragment(to.hash)) {
     next()
     return
   }

@@ -74,6 +74,37 @@ func (r *emailVerificationRepository) ConsumeIfActive(
 	return res.RowsAffected > 0, nil
 }
 
+// ConsumeAndMarkVerified redeems the token and stamps the user's verified
+// timestamp in a single transaction. Doing the two writes separately left a
+// window where a failure stranded the account unverified with its only link
+// already consumed.
+func (r *emailVerificationRepository) ConsumeAndMarkVerified(
+	ctx context.Context, tokenID, userID string, at time.Time,
+) (bool, error) {
+	consumed := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&types.EmailVerificationToken{}).
+			Where("id = ? AND consumed_at IS NULL AND expires_at > ?", tokenID, at).
+			Update("consumed_at", at)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return nil
+		}
+		// First verification instant wins; a double submit is a quiet no-op
+		// on the user row even inside this transaction.
+		if err := tx.Model(&types.User{}).
+			Where("id = ? AND email_verified_at IS NULL", userID).
+			Update("email_verified_at", at).Error; err != nil {
+			return err
+		}
+		consumed = true
+		return nil
+	})
+	return consumed, err
+}
+
 // MarkUserVerified stamps users.email_verified_at when it is still unset.
 // The first verification instant is authoritative: a duplicate follow-up
 // (double click on the link) is a quiet no-op, not an overwrite.

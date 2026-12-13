@@ -198,6 +198,16 @@ func (h *AuthHandler) RegisterByInvite(c *gin.Context) {
 		return
 	}
 
+	// Same guard as POST /auth/register: never create an account the gate
+	// would lock while no verification mail can be built.
+	if h.verificationSvc != nil && h.verificationSvc.Required(ctx) &&
+		!absoluteFrontendBaseURL(frontendBaseURLFor(h.configInfo)) {
+		logger.Error(ctx, "register-by-invite blocked: auth.require_email_verification is enabled but FRONTEND_BASE_URL is not absolute")
+		_ = c.Error(apperrors.NewServiceUnavailableError(
+			"Email verification is enabled but the verification link cannot be built; contact the administrator"))
+		return
+	}
+
 	user, err := h.userService.Register(ctx, &types.RegisterRequest{
 		Username:           req.Username,
 		Email:              req.Email,

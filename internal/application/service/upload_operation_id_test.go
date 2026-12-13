@@ -188,3 +188,24 @@ func TestValidUploadOperationID(t *testing.T) {
 		require.False(t, ValidUploadOperationID(bad), "%q must be rejected", bad)
 	}
 }
+
+// The race-recovery path must not hand back a row recorded under the same
+// operation id in another knowledge base: the pre-insert path rejects that
+// reuse, and a concurrent loser of the insert race has to answer the same.
+func TestCreateKnowledgeFromFileRejectsCrossKBRaceRecovery(t *testing.T) {
+	foreign := &types.Knowledge{
+		ID: "kn-other-kb", KnowledgeBaseID: "kb-other", ParseStatus: types.ParseStatusPending,
+	}
+	repo := &operationRepoStub{
+		createKnowledgeFileRepoStub: &createKnowledgeFileRepoStub{},
+		existingAfterCreate:         foreign,
+		createErr:                   errors.New("UNIQUE constraint failed: knowledges.tenant_id, knowledges.operation_id"),
+	}
+	svc := newOperationTestService(repo)
+
+	got, err := svc.CreateKnowledgeFromFile(
+		uploadCtx(t, "op-race-x"), "kb", multipartFile(t, "doc.md", "content"), nil, nil, "", nil, "", nil)
+	require.Error(t, err, "a cross-KB race must fail like the pre-insert rejection")
+	require.Nil(t, got)
+	require.Contains(t, err.Error(), "another knowledge base")
+}

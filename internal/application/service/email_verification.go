@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/infrastructure/mailer"
@@ -67,6 +68,10 @@ type emailVerificationService struct {
 	users    interfaces.UserService
 	mailSvc  interfaces.MailService
 	settings interfaces.SystemSettingService
+	// redis carries the per-address send counter when the deployment has a
+	// shared cache; without it the counter is process-local and multi-replica
+	// deployments multiply the effective cap by the replica count.
+	redis *redis.Client
 
 	mu      sync.Mutex
 	windows map[string]*verificationEmailWindow
@@ -80,14 +85,17 @@ type verificationEmailWindow struct {
 	count int
 }
 
-// NewEmailVerificationService constructs the verification service.
+// NewEmailVerificationService constructs the verification service. The
+// optional redis client shares the per-address send counter across replicas;
+// Lite and tests omit it and keep the process-local limiter.
 func NewEmailVerificationService(
 	repo interfaces.EmailVerificationRepository,
 	users interfaces.UserService,
 	mailSvc interfaces.MailService,
 	settings interfaces.SystemSettingService,
+	redisClients ...*redis.Client,
 ) interfaces.EmailVerificationService {
-	return &emailVerificationService{
+	svc := &emailVerificationService{
 		repo:     repo,
 		users:    users,
 		mailSvc:  mailSvc,
@@ -95,6 +103,10 @@ func NewEmailVerificationService(
 		windows:  make(map[string]*verificationEmailWindow),
 		now:      time.Now,
 	}
+	if len(redisClients) > 0 {
+		svc.redis = redisClients[0]
+	}
+	return svc
 }
 
 // Required reports whether the verification gate is active. Mail-enabled is
@@ -132,7 +144,7 @@ func (s *emailVerificationService) SendForUser(
 		return nil
 	}
 	email := strings.ToLower(strings.TrimSpace(user.Email))
-	if !s.allowEmailRequest(email) {
+	if !s.allowEmailRequest(ctx, email) {
 		logger.Warnf(ctx, "[email-verification] request capped for email hash %s", emailHashPrefix(email))
 		return nil
 	}
@@ -199,16 +211,15 @@ func (s *emailVerificationService) Verify(ctx context.Context, token string) err
 	if row.ConsumedAt != nil || !now.Before(row.ExpiresAt) {
 		return ErrInvalidVerificationToken
 	}
-	consumed, err := s.repo.ConsumeIfActive(ctx, row.ID, now)
+	// Consume and verify in one transaction: a crash between the two writes
+	// would spend the link while leaving the account unverified.
+	consumed, err := s.repo.ConsumeAndMarkVerified(ctx, row.ID, row.UserID, now)
 	if err != nil {
 		return err
 	}
 	if !consumed {
 		// Lost the single-use race against a concurrent submit.
 		return ErrInvalidVerificationToken
-	}
-	if err := s.repo.MarkUserVerified(ctx, row.UserID, now); err != nil {
-		return err
 	}
 	logger.Infof(ctx, "[email-verification] email verified for user %s", row.UserID)
 	return nil
@@ -243,8 +254,23 @@ func (s *emailVerificationService) ResendForEmail(
 	return nil
 }
 
-// allowEmailRequest enforces the per-address fixed-window cap.
-func (s *emailVerificationService) allowEmailRequest(email string) bool {
+// allowEmailRequest enforces the per-address fixed-window cap. With a shared
+// Redis cache the counter is global across replicas; without one it falls
+// back to a process-local window (Lite, tests).
+func (s *emailVerificationService) allowEmailRequest(ctx context.Context, email string) bool {
+	if s.redis != nil {
+		key := "email-verification:send:" + emailHashPrefix(email)
+		redisCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		count, err := s.redis.Incr(redisCtx, key).Result()
+		if err == nil {
+			if count == 1 {
+				_ = s.redis.Expire(redisCtx, key, emailVerificationEmailWindow).Err()
+			}
+			return count <= emailVerificationEmailCap
+		}
+		logger.Warnf(ctx, "[email-verification] shared send counter unavailable (%v); using process-local window", err)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()

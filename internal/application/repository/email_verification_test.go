@@ -164,3 +164,30 @@ func TestEmailVerificationDeleteExpired(t *testing.T) {
 	require.NoError(t, db.Model(&types.EmailVerificationToken{}).Count(&count).Error)
 	assert.Equal(t, int64(1), count, "only the live row survives the prune")
 }
+
+// Consume-and-verify is one transaction: the token is spent and the account
+// stamped together, so a failure between the writes cannot strand the user.
+func TestEmailVerificationConsumeAndMarkVerifiedAtomic(t *testing.T) {
+	db := setupEmailVerificationTestDB(t)
+	repo := NewEmailVerificationRepository(db)
+	ctx := context.Background()
+	now := time.Now()
+
+	require.NoError(t, db.Exec(`INSERT INTO users (id, email) VALUES ('u1', 'u1@example.com')`).Error)
+	row := newVerificationTokenRow("u1", "hash-atomic", now.Add(time.Hour))
+	require.NoError(t, repo.ReplaceForUser(ctx, row))
+
+	consumed, err := repo.ConsumeAndMarkVerified(ctx, row.ID, "u1", now)
+	require.NoError(t, err)
+	require.True(t, consumed)
+
+	var verified *time.Time
+	require.NoError(t, db.Raw(`SELECT email_verified_at FROM users WHERE id = 'u1'`).Scan(&verified).Error)
+	require.NotNil(t, verified, "the user must be marked verified in the same call")
+
+	// A second redemption of the same row is rejected and leaves the state
+	// untouched (single-use CAS).
+	consumed, err = repo.ConsumeAndMarkVerified(ctx, row.ID, "u1", now.Add(time.Minute))
+	require.NoError(t, err)
+	assert.False(t, consumed)
+}

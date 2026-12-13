@@ -306,8 +306,9 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		users interfaces.UserService,
 		mailSvc interfaces.MailService,
 		settings interfaces.SystemSettingService,
+		redisClient *redis.Client,
 	) interfaces.EmailVerificationService {
-		return service.NewEmailVerificationService(repo, users, mailSvc, settings)
+		return service.NewEmailVerificationService(repo, users, mailSvc, settings, redisClient)
 	}))
 	must(container.Provide(func(
 		settings interfaces.SystemSettingService,
@@ -753,12 +754,14 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		settings interfaces.SystemSettingService,
 		invitations interfaces.TenantInvitationService,
 		verification interfaces.EmailVerificationService,
+		redisClient *redis.Client,
 	) *handler.AuthHandler {
 		// Builder-style attachment: NewAuthHandler's signature stays stable
 		// for the many existing call sites, and the gate lives behind the
 		// optional verification service.
 		return handler.NewAuthHandler(cfg, users, tenants, settings, invitations).
-			WithEmailVerification(verification)
+			WithEmailVerification(verification).
+			WithCASReplay(redisClient)
 	}))
 	must(container.Provide(handler.NewPasswordResetHandler))
 	must(container.Provide(service.NewDocumentProgressService))

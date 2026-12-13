@@ -258,7 +258,12 @@ func TestRegisterByInviteDefersSessionWhenVerificationRequired(t *testing.T) {
 	svc := &fakeEmailVerificationService{required: true}
 	users := &invitedRegistrationUserService{}
 	h := &AuthHandler{
-		configInfo:      &config.Config{Auth: &config.AuthConfig{RegistrationMode: config.AuthRegistrationModeSelfServe}},
+		configInfo: &config.Config{
+			// A correctly configured deployment: the link can be built, so
+			// the flow proceeds to the deferred-session answer.
+			FrontendBaseURL: "https://app.example",
+			Auth:            &config.AuthConfig{RegistrationMode: config.AuthRegistrationModeSelfServe},
+		},
 		userService:     users,
 		tenantService:   &invitedRegistrationTenantService{},
 		invitationSvc:   &invitedRegistrationInvitationService{},
@@ -293,5 +298,31 @@ func TestRegisterByInviteDefersSessionWhenVerificationRequired(t *testing.T) {
 	}
 	if len(svc.sent) != 1 {
 		t.Fatalf("invite registration must trigger one verification send, got %d", len(svc.sent))
+	}
+}
+
+// With the gate on and no absolute frontend base URL the mailed link cannot
+// be built; registration must refuse instead of creating an account that can
+// never be verified.
+func TestRegisterRefusesWhenVerificationLinkCannotBeBuilt(t *testing.T) {
+	svc := &fakeEmailVerificationService{required: true}
+	registerCalled := false
+	us := &stubRegisterUserService{
+		register: func(_ context.Context, req *types.RegisterRequest) (*types.User, error) {
+			registerCalled = true
+			return &types.User{ID: "u1", Email: req.Email}, nil
+		},
+	}
+	h := NewAuthHandler(&config.Config{
+		FrontendBaseURL: "not-absolute",
+		Auth:            &config.AuthConfig{RegistrationMode: config.AuthRegistrationModeSelfServe},
+	}, us, nil, &domainListSettings{}, nil).WithEmailVerification(svc)
+
+	w := doRegister(t, newRegisterTestRouter(h), validRegisterBody())
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("registration must fail with 503, got %d body=%s", w.Code, w.Body.String())
+	}
+	if registerCalled {
+		t.Fatal("no account may be created when the verification link cannot be built")
 	}
 }

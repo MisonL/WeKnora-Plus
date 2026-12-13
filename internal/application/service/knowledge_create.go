@@ -258,7 +258,18 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 		// pre-insert lookup; the unique index rejects the loser here. Reattach
 		// to the winner's row instead of surfacing a 500. This attempt's file
 		// copy was never referenced by a row, so the cleanup below still runs.
-		if existing, ok := s.recoverUploadRetryAfterInsertRace(ctx, tenantID, operationID, err); ok {
+		existing, recovered, recoveryErr := s.recoverUploadRetryAfterInsertRace(
+			ctx, tenantID, kbID, operationID, err)
+		if recoveryErr != nil {
+			if replacement == nil || !replacement.keepFile {
+				if deleteErr := fileSvc.DeleteFile(context.WithoutCancel(ctx), filePath); deleteErr != nil {
+					logger.Errorf(ctx, "Failed to delete saved file after retry race, path: %s, error: %v",
+						filePath, deleteErr)
+				}
+			}
+			return nil, recoveryErr
+		}
+		if recovered {
 			logger.Infof(ctx, "Upload operation %s raced another retry; reattached to knowledge %s",
 				operationID, existing.ID)
 			if replacement == nil || !replacement.keepFile {

@@ -22,8 +22,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -31,10 +33,12 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/Tencent/WeKnora/internal/application/service"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
@@ -215,6 +219,83 @@ func casClaimString(claims jwt.MapClaims, key string) string {
 	return ""
 }
 
+// casReplayGuard marks a verified ticket hash until the ticket expires so a
+// captured ticket cannot be exchanged twice. Redis shares the marks between
+// replicas; deployments without it (Lite, tests) use a bounded process-local
+// map. A cache failure degrades to the local guard instead of failing the
+// exchange: availability of SSO must not depend on the cache.
+type casReplayGuard struct {
+	redis *redis.Client
+	mu    sync.Mutex
+	seen  map[string]time.Time
+}
+
+func newCASReplayGuard(client *redis.Client) *casReplayGuard {
+	return &casReplayGuard{redis: client, seen: make(map[string]time.Time)}
+}
+
+// consume claims the ticket and reports whether it was still fresh. Only the
+// SHA-256 of the ticket is stored — never the ticket itself.
+func (g *casReplayGuard) consume(ctx context.Context, ticket string, ttl time.Duration) bool {
+	if g == nil {
+		return true
+	}
+	if ttl <= 0 {
+		ttl = time.Second
+	}
+	sum := sha256.Sum256([]byte(ticket))
+	key := "cas-jwt:replay:" + hex.EncodeToString(sum[:])
+	if g.redis != nil {
+		ok, err := g.redis.SetNX(ctx, key, "1", ttl).Result()
+		if err == nil {
+			return ok
+		}
+		logger.Warnf(ctx, "[cas-jwt] replay store unavailable (%v); using process-local guard", err)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := time.Now()
+	if exp, ok := g.seen[key]; ok && now.Before(exp) {
+		return false
+	}
+	if len(g.seen) >= 8192 {
+		for k, exp := range g.seen {
+			if now.After(exp) {
+				delete(g.seen, k)
+			}
+		}
+		if len(g.seen) >= 8192 {
+			g.seen = make(map[string]time.Time)
+		}
+	}
+	g.seen[key] = now.Add(ttl)
+	return true
+}
+
+// casTicketTTL is the remaining validity of a verified ticket, used as the
+// replay mark's lifetime.
+func casTicketTTL(claims map[string]interface{}) time.Duration {
+	raw, ok := claims["exp"]
+	if !ok {
+		return time.Minute
+	}
+	var exp float64
+	switch v := raw.(type) {
+	case float64:
+		exp = v
+	case int64:
+		exp = float64(v)
+	}
+	if exp == 0 {
+		return time.Minute
+	}
+	ttl := time.Until(time.Unix(int64(exp), 0))
+	if ttl < time.Second {
+		ttl = time.Second
+	}
+	return ttl
+}
+
 // casExchangeRequest is the body for POST /auth/cas/exchange.
 type casExchangeRequest struct {
 	JWT string `json:"jwt" binding:"required"`
@@ -262,6 +343,14 @@ func (h *AuthHandler) ExchangeCASJWT(c *gin.Context) {
 		// Never echo the ticket: its payload is a bearer credential.
 		logger.Warnf(ctx, "[cas-jwt] ticket rejected: %v", err)
 		_ = c.Error(apperrors.NewUnauthorizedError("CAS JWT is invalid or expired"))
+		return
+	}
+
+	// A ticket is a bearer credential; exchange it once. The mark lives for
+	// the ticket's remaining validity, so an expired ticket needs no mark.
+	if !h.casReplay.consume(ctx, req.JWT, casTicketTTL(info.Claims)) {
+		logger.Warnf(ctx, "[cas-jwt] ticket replayed")
+		_ = c.Error(apperrors.NewUnauthorizedError("CAS JWT has already been used"))
 		return
 	}
 

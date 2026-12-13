@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/config"
@@ -54,6 +55,16 @@ type AuthHandler struct {
 	// gate stays dormant, which is every deployment that never enables
 	// the setting.
 	verificationSvc interfaces.EmailVerificationService
+	// casReplay keeps CAS tickets single-use; nil disables the check
+	// (legacy tests, or a handler built without a cache).
+	casReplay *casReplayGuard
+}
+
+// WithCASReplay attaches the ticket replay guard (Redis-backed when the
+// deployment has a shared cache, process-local otherwise).
+func (h *AuthHandler) WithCASReplay(redisClient *redis.Client) *AuthHandler {
+	h.casReplay = newCASReplayGuard(redisClient)
+	return h
 }
 
 // WithEmailVerification attaches the email-verification service that
@@ -251,6 +262,18 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	req.Username = secutils.SanitizeForLog(req.Username)
 	req.Email = secutils.SanitizeForLog(req.Email)
 	req.TenantProvisioning = h.resolveDefaultTenantMode(ctx)
+
+	// Fail before creating an account the new user could never unlock: with
+	// the gate on and no usable frontend base URL, SendForUser mails
+	// nothing while login stays blocked.
+	if h.verificationSvc != nil && h.verificationSvc.Required(ctx) &&
+		!absoluteFrontendBaseURL(frontendBaseURLFor(h.configInfo)) {
+		logger.Error(ctx, "Registration blocked: auth.require_email_verification is enabled but FRONTEND_BASE_URL is not absolute")
+		_ = c.Error(errors.NewServiceUnavailableError(
+			"Email verification is enabled but the verification link cannot be built; contact the administrator"))
+		return
+	}
+
 	// Call service to register user
 	user, err := h.userService.Register(ctx, &req)
 	if err != nil {
@@ -514,6 +537,16 @@ func oidcCallbackURL(c *gin.Context, cfg *config.Config) string {
 		return base + "/api/v1/auth/oidc/callback"
 	}
 	return requestOrigin(c.Request) + "/api/v1/auth/oidc/callback"
+}
+
+// absoluteFrontendBaseURL reports whether a mailed link built from base can
+// be opened from a mail client. A host-relative value silently produces no
+// mail (SendForUser logs and returns nil); under the verification gate that
+// would lock the account the gate exists to protect, so registration refuses
+// up front instead.
+func absoluteFrontendBaseURL(base string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(base))
+	return err == nil && parsed.Scheme != "" && parsed.Host != ""
 }
 
 // OIDCStart godoc

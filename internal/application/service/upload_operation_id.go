@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 
+	werrors "github.com/Tencent/WeKnora/internal/errors"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -53,19 +55,29 @@ func isDuplicateKeyError(err error) bool {
 }
 
 // recoverUploadRetryAfterInsertRace re-reads the row a concurrent retry just
-// inserted under the same operation id. Returns (nil, false) when the insert
-// error was not a duplicate-key race, so the caller falls through to its
-// normal error handling. The freshly saved file of THIS attempt is left for the
-// caller's cleanup path (its row was never inserted).
+// inserted under the same operation id. Returns (nil, false, nil) when the
+// insert error was not a duplicate-key race, and an error when the recorded
+// row belongs to another knowledge base (the same answer the pre-insert path
+// gives). The freshly saved file of THIS attempt is left for the caller's
+// cleanup path (its row was never inserted).
 func (s *knowledgeService) recoverUploadRetryAfterInsertRace(
-	ctx context.Context, tenantID uint64, operationID string, insertErr error,
-) (*types.Knowledge, bool) {
+	ctx context.Context, tenantID uint64, kbID, operationID string, insertErr error,
+) (*types.Knowledge, bool, error) {
 	if operationID == "" || !isDuplicateKeyError(insertErr) {
-		return nil, false
+		return nil, false, nil
 	}
 	existing, err := s.repo.GetKnowledgeByOperationID(ctx, tenantID, operationID)
 	if err != nil || existing == nil {
-		return nil, false
+		return nil, false, nil
 	}
-	return existing, true
+	// The pre-insert path rejects reusing one operation id across knowledge
+	// bases; the race-recovery path must answer the same way, otherwise a
+	// concurrent cross-KB request would receive the other KB's row.
+	if existing.KnowledgeBaseID != kbID {
+		logger.Errorf(ctx, "Upload operation %s raced into KB %s, not %s",
+			operationID, existing.KnowledgeBaseID, kbID)
+		return nil, false, werrors.NewValidationError(
+			"X-Operation-ID already belongs to an upload in another knowledge base")
+	}
+	return existing, true, nil
 }

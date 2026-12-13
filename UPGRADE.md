@@ -123,8 +123,12 @@ startup storage backfill, and web-search credential encryption. It adds
 additive migrations 000145 (`knowledges.operation_id` plus a tenant partial
 unique index), 000146 (`users.email_verified_at` backfilled for existing users,
 and `email_verification_tokens`), and the SQLite counterparts 000060/000061.
-No existing column is dropped or rewritten: the r38 image ignores the new
-columns and tables, so the rollback path is image-only.
+No existing column is dropped or rewritten, but two rollback caveats make a
+plain image swap unsafe: the r38 binary runs golang-migrate on startup, and
+the migration runner refuses a database whose recorded version it does not
+know (`no migration found for version 146` / SQLite 61) and aborts startup;
+and r39 encrypts the legacy web-search API key / proxy URL, which r38 reads
+as plaintext. A rollback therefore needs the steps below.
 
 - **Before deploy:** back up `/opt/nora/.env`, record the current r38 image
   tags/digests, and take a database dump (the app applies migrations on start).
@@ -134,11 +138,20 @@ columns and tables, so the rollback path is image-only.
   r39 and DB 146 (SQLite 061), not dirty. Verify a verified-domain
   registration, an idempotent CLI upload retry, and (if CAS is enabled) one
   ticket exchange.
-- **Rollback:** restore the r38 tags and run the same command. Existing rows
-  still work: `email_verified_at` is ignored by r38, `operation_id` is simply
-  another column, and the token tables are untouched. Do not delete the new
-  tables during a rollback — keep the new schema for a subsequent retry.
+- **Rollback (emergency, image swap with schema kept):** restore the r38 tags
+  **and set `AUTO_MIGRATE=false`** for the rolled-back app — with the default
+  `true`, startup fails before serving because the r38 migration source tops
+  out at 144 while the database records 146. The r38 schema statements ignore
+  the new columns and tables. After rolling back, re-enter (or restore from
+  the pre-deploy dump) any legacy `web-search-config` values that r39 saved:
+  r38 has no decryptor and would use the AES ciphertext as the API key /
+  proxy URL. Re-enable `AUTO_MIGRATE` when upgrading again.
+- **Preferred rollback:** because of those two edges, the release gate treats
+  r39 as a state-restore rollback: restore the pre-deploy database dump along
+  with the r38 images, then delete the snapshot only after the stack is
+  healthy. Do not delete the migration tooling's `schema_migrations` rows.
 - **Gate check:** `scripts/validate-release.sh --rollback weknora-plus-v0.9.1-r38`
-  reports the migration diff; this is deliberately allowed because both
-  migrations are additive. If any other migration lands in the same window and
-  is not backward-compatible, stop and use the full state-restore procedure.
+  reports the migration diff; since r39 adds migrations, that path requires
+  the full state-restore procedure above. The emergency image-swap variant
+  (with `AUTO_MIGRATE=false`) is documented for availability incidents where
+  restoring the dump is not immediately possible.

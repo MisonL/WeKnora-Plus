@@ -83,6 +83,10 @@ var sensitiveJSONFieldNames = []string{
 	// keys do not contain the exact strings "password"/"token", so they need
 	// listing. "sig" covers presigned download URLs' signature query/JSON key.
 	"generated_password", "session_token", "publish_token", "sig",
+	// CAS JWT tickets arrive as {"jwt": "..."} and are bearer credentials
+	// for the whole session lifetime of the ticket. "casjwt" covers the
+	// fragment/JS spelling cas_jwt in any body that forwards it.
+	"jwt", "casjwt",
 }
 
 // sensitiveJSONWholeValueKeys replace the entire subtree, not just a scalar:
@@ -544,7 +548,11 @@ func skipsBodyLogging(path string) bool {
 		// Credential recovery: the request body carries the target address
 		// (an enumeration oracle for log readers) and, on reset, the
 		// one-time token and the new password in plaintext.
-		path == "/api/v1/auth/forgot-password" || path == "/api/v1/auth/reset-password"
+		path == "/api/v1/auth/forgot-password" || path == "/api/v1/auth/reset-password" ||
+		// CAS exchange bodies carry a bearer ticket; the field is also in
+		// the redaction set, but skipping the body keeps the ticket out of
+		// logs even if the payload shape ever changes.
+		path == "/api/v1/auth/cas/exchange"
 }
 
 // Logger middleware logs request details with request ID, input and output

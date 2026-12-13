@@ -17,6 +17,11 @@ type EmailVerificationRepository interface {
 	GetByHash(ctx context.Context, tokenHash string) (*types.EmailVerificationToken, error)
 	// ConsumeIfActive redeems a still-active, unexpired token exactly once.
 	ConsumeIfActive(ctx context.Context, id string, at time.Time) (bool, error)
+	// ConsumeAndMarkVerified redeems the token and stamps the user's
+	// verified timestamp in one transaction: a failure between the two
+	// writes cannot leave the account unverified with its link already
+	// spent.
+	ConsumeAndMarkVerified(ctx context.Context, tokenID, userID string, at time.Time) (bool, error)
 	// MarkUserVerified stamps users.email_verified_at when it is still
 	// unset; the first verification instant is authoritative.
 	MarkUserVerified(ctx context.Context, userID string, at time.Time) error
