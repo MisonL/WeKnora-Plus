@@ -587,6 +587,9 @@ func (s *sessionService) buildSearchTargets(
 			continue
 		}
 		kb := kbByID[kbID]
+		if kb == nil {
+			continue
+		}
 		explicitKnowledgeIDs := uniqueNonEmptyStrings(kbToKnowledgeIDs[kbID])
 
 		useDocumentTagResolution := kb.Type != types.KnowledgeBaseTypeFAQ
