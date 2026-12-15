@@ -464,7 +464,6 @@ func (s *sessionService) buildSearchTargets(
 	knowledgeIDs []string,
 	tagScopes []types.TagScope,
 ) (types.SearchTargets, error) {
-	caller := types.CallerFromContext(ctx)
 	var targets types.SearchTargets
 	tagIDsByKB := mergeTagScopesByKB(tagScopes)
 
@@ -487,6 +486,9 @@ func (s *sessionService) buildSearchTargets(
 		kbs, kbFetchErr := s.knowledgeBaseService.GetKnowledgeBasesByIDsOnly(ctx, kbIDsToFetch)
 		if kbFetchErr != nil {
 			logger.Warnf(ctx, "Failed to fetch knowledge bases for search targets: %v", kbFetchErr)
+			// Without metadata the access mode and grants cannot be checked;
+			// fail closed instead of treating every target as same-tenant.
+			return nil, kbFetchErr
 		}
 		for _, kb := range kbs {
 			if kb != nil {
@@ -495,18 +497,18 @@ func (s *sessionService) buildSearchTargets(
 		}
 	}
 	resolveKBTenant := func(kbID string) uint64 {
-		if kbTenantMap[kbID] != 0 {
-			return kbTenantMap[kbID]
+		if tenant, seen := kbTenantMap[kbID]; seen {
+			return tenant
 		}
 		kb := kbByID[kbID]
-		kbTenantMap[kbID] = caller.TenantID
+		var tenant uint64
 		if kb != nil {
-			kbTenantMap[kbID] = 0
 			if allowed, err := permissions.CheckKB(kb, types.OrgRoleViewer); err == nil && allowed {
-				kbTenantMap[kbID] = kb.TenantID
+				tenant = kb.TenantID
 			}
 		}
-		return kbTenantMap[kbID]
+		kbTenantMap[kbID] = tenant
+		return tenant
 	}
 
 	if len(knowledgeBaseIDs) > 0 {

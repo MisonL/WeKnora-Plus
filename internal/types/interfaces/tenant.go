@@ -125,6 +125,10 @@ type TenantAPIKeyRepository interface {
 	ListAPIKeys(ctx context.Context, tenantID uint64) ([]*types.TenantAPIKey, error)
 	ListPlatformAPIKeys(ctx context.Context) ([]*types.TenantAPIKey, error)
 	UpdateAPIKey(ctx context.Context, tenantID uint64, id uint64, key *types.TenantAPIKey) (*types.TenantAPIKey, error)
+	// RotateAPIKey inserts replacement and revokes the old key in one
+	// transaction, so a crash or failed write can neither leave two live
+	// secrets nor revoke the only live secret without a replacement.
+	RotateAPIKey(ctx context.Context, tenantID uint64, oldID uint64, replacement *types.TenantAPIKey) error
 	RevokeAPIKey(ctx context.Context, tenantID uint64, id uint64) error
 	RevokePlatformAPIKey(ctx context.Context, id uint64) error
 	UpdateAPIKeyHash(ctx context.Context, id uint64, hash string) error
@@ -145,9 +149,9 @@ type TenantAPIKeyService interface {
 	ListPlatformAPIKeys(ctx context.Context) ([]*types.TenantAPIKey, error)
 	UpdateAPIKey(ctx context.Context, req TenantAPIKeyUpdateRequest) (*types.TenantAPIKey, error)
 	// RotateAPIKey replaces the secret of one key while keeping its
-	// configuration. The old secret is revoked in the same call; if that
-	// revoke fails the replacement is revoked too, so the caller never ends
-	// up with two live secrets.
+	// configuration. Creating the replacement and revoking the old secret
+	// happen in one database transaction, so a failure leaves exactly one
+	// live secret.
 	RotateAPIKey(ctx context.Context, tenantID uint64, id uint64) (*TenantAPIKeyCreateResult, error)
 	RevokeAPIKey(ctx context.Context, tenantID uint64, id uint64) error
 	RevokePlatformAPIKey(ctx context.Context, id uint64) error

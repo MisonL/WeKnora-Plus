@@ -102,6 +102,37 @@ func (r *fakeTenantAPIKeyRepo) RevokeAPIKey(_ context.Context, tenantID uint64, 
 	return apprepo.ErrTenantAPIKeyNotFound
 }
 
+// RotateAPIKey mirrors the repository transaction: either the old key is
+// revoked and the replacement becomes live together, or nothing changes.
+func (r *fakeTenantAPIKeyRepo) RotateAPIKey(
+	_ context.Context, tenantID uint64, oldID uint64, replacement *types.TenantAPIKey,
+) error {
+	if r.revokeErrID == oldID {
+		return errors.New("revoke failed")
+	}
+	var old *types.TenantAPIKey
+	for _, key := range r.byHash {
+		if key.ID == oldID && key.TenantIDValue() == tenantID && key.RevokedAt == nil {
+			old = key
+			break
+		}
+	}
+	if old == nil {
+		return apprepo.ErrTenantAPIKeyNotFound
+	}
+	if _, ok := r.byHash[replacement.KeyHash]; ok {
+		return errors.New("duplicate key hash")
+	}
+	now := time.Now()
+	old.RevokedAt = &now
+	cp := *replacement
+	cp.ID = r.nextID
+	r.nextID++
+	r.byHash[cp.KeyHash] = &cp
+	replacement.ID = cp.ID
+	return nil
+}
+
 func (r *fakeTenantAPIKeyRepo) GetAPIKeyByID(
 	_ context.Context, tenantID uint64, id uint64,
 ) (*types.TenantAPIKey, error) {
@@ -303,10 +334,10 @@ func TestTenantAPIKeyServiceRotateRejectsForeignKey(t *testing.T) {
 	}
 }
 
-// TestTenantAPIKeyServiceRotateCompensatesWhenRevokeFails pins the
-// all-or-nothing outcome: if the old secret cannot be revoked, the freshly
-// created one is revoked too instead of leaving two live secrets.
-func TestTenantAPIKeyServiceRotateCompensatesWhenRevokeFails(t *testing.T) {
+// TestTenantAPIKeyServiceRotateLeavesNoReplacementWhenRevokeFails pins the
+// all-or-nothing outcome: if the old secret cannot be revoked, the rotation
+// fails and no replacement key row exists at all.
+func TestTenantAPIKeyServiceRotateLeavesNoReplacementWhenRevokeFails(t *testing.T) {
 	ctx := context.Background()
 	repo := newFakeTenantAPIKeyRepo()
 	svc := NewTenantAPIKeyService(repo)
@@ -320,6 +351,9 @@ func TestTenantAPIKeyServiceRotateCompensatesWhenRevokeFails(t *testing.T) {
 
 	if _, err := svc.RotateAPIKey(ctx, 42, created.APIKey.ID); err == nil {
 		t.Fatal("rotation must fail when the old key cannot be revoked")
+	}
+	if len(repo.byHash) != 1 {
+		t.Fatalf("key rows after a failed rotation = %d, want 1 (no replacement persisted)", len(repo.byHash))
 	}
 	live := 0
 	for _, key := range repo.byHash {

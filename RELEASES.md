@@ -28,7 +28,9 @@ never reused, including after a failed candidate.
    image. Record the registry manifest digest when images live in a registry;
    for local-only Nora images record the local image ID and say so.
 3. Add the row before pushing the tag; `scripts/validate-release.sh --tag` reads
-   this file.
+   this file. Image digest fields and staging/production notes are filled in by
+   a follow-up commit once the tag is built and verified; rows of earlier
+   releases stay immutable and are never edited afterwards.
 4. Candidates use `weknora-plus-v<upstream>-r<N>-rc.<M>` and share the final
    release identity; record the rc digest in the notes when it is promoted
    without a rebuild.

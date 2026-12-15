@@ -111,6 +111,32 @@ func (r *tenantAPIKeyRepository) UpdateAPIKey(
 	return &updatedKey, nil
 }
 
+// RotateAPIKey inserts the replacement row and revokes oldID in a single
+// transaction. Either both changes commit or neither does, so a process
+// crash or database error between the two writes cannot leave two live
+// secrets active.
+func (r *tenantAPIKeyRepository) RotateAPIKey(
+	ctx context.Context, tenantID uint64, oldID uint64, replacement *types.TenantAPIKey,
+) error {
+	now := time.Now().UTC()
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(replacement).Error; err != nil {
+			return err
+		}
+		res := tx.Model(&types.TenantAPIKey{}).
+			Where("id = ? AND tenant_id = ? AND scope_type = ? AND revoked_at IS NULL",
+				oldID, tenantID, types.APIKeyScopeTenant).
+			Update("revoked_at", &now)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrTenantAPIKeyNotFound
+		}
+		return nil
+	})
+}
+
 func (r *tenantAPIKeyRepository) RevokeAPIKey(ctx context.Context, tenantID uint64, id uint64) error {
 	now := time.Now().UTC()
 	res := r.db.WithContext(ctx).

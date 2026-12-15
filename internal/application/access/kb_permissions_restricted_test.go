@@ -80,3 +80,74 @@ func TestKBPermissionsCheckKBHonorsRestrictedAccessMode(t *testing.T) {
 		t.Fatalf("API key caller restricted access = %v, %v; want allowed", allowed, err)
 	}
 }
+
+func TestKBPermissionsCheckWriteKBHonorsRestrictedGrants(t *testing.T) {
+	kb := &types.KnowledgeBase{
+		ID: "kb-r", TenantID: 42, AccessMode: types.KBAccessModeRestricted, CreatorID: "creator",
+	}
+	workspaceKB := &types.KnowledgeBase{
+		ID: "kb-w", TenantID: 42, AccessMode: types.KBAccessModeWorkspace,
+	}
+	member := restrictedPermissionContext(types.TenantRoleContributor, "member")
+
+	writable, err := NewKBPermissions(member, nil).CheckWriteKB(kb)
+	if err != nil || writable {
+		t.Fatalf("restricted KB without grant write = %v, %v; want denied", writable, err)
+	}
+	writable, err = NewKBPermissions(member, nil).CheckWriteKB(workspaceKB)
+	if err != nil || !writable {
+		t.Fatalf("workspace KB write = %v, %v; want allowed", writable, err)
+	}
+
+	viewerGrants := &fakeGrantLookup{permissions: map[string]types.OrgMemberRole{
+		"member": types.OrgRoleViewer,
+	}}
+	writable, err = NewKBPermissions(member, nil, viewerGrants).CheckWriteKB(kb)
+	if err != nil || writable {
+		t.Fatalf("viewer member grant write = %v, %v; want denied", writable, err)
+	}
+	editorGrants := &fakeGrantLookup{permissions: map[string]types.OrgMemberRole{
+		"member": types.OrgRoleEditor,
+	}}
+	writable, err = NewKBPermissions(member, nil, editorGrants).CheckWriteKB(kb)
+	if err != nil || !writable {
+		t.Fatalf("editor member grant write = %v, %v; want allowed", writable, err)
+	}
+
+	for _, caller := range []struct {
+		name string
+		ctx  context.Context
+	}{
+		{"admin", restrictedPermissionContext(types.TenantRoleAdmin, "admin")},
+		{"creator", restrictedPermissionContext(types.TenantRoleViewer, "creator")},
+		{"machine", restrictedPermissionContext(types.TenantRoleViewer, "")},
+	} {
+		writable, err = NewKBPermissions(caller.ctx, nil).CheckWriteKB(kb)
+		if err != nil || !writable {
+			t.Fatalf("%s restricted write = %v, %v; want allowed", caller.name, writable, err)
+		}
+	}
+
+	lookupErr := stderrors.New("grant lookup unavailable")
+	_, err = NewKBPermissions(member, nil, &fakeGrantLookup{err: lookupErr}).CheckWriteKB(kb)
+	if !stderrors.Is(err, lookupErr) {
+		t.Fatalf("grant lookup error = %v, want %v", err, lookupErr)
+	}
+
+	// Embed channels stay read-only and are exempt from the restricted-mode
+	// tightening this round (docs/specs/2026-12-14-per-kb-permissions.md).
+	embedCtx := restrictedPermissionContext(types.TenantRoleViewer, "embed-ch1")
+	embedCtx = types.WithPrincipalAuthSource(embedCtx, types.AuthSourceEmbed)
+	allowed, err := NewKBPermissions(embedCtx, nil).CheckKB(kb, types.OrgRoleViewer)
+	if err != nil || !allowed {
+		t.Fatalf("embed viewer read = %v, %v; want allowed", allowed, err)
+	}
+	allowed, err = NewKBPermissions(embedCtx, nil).CheckKB(kb, types.OrgRoleEditor)
+	if err != nil || allowed {
+		t.Fatalf("embed editor check = %v, %v; want denied", allowed, err)
+	}
+	writable, err = NewKBPermissions(embedCtx, nil).CheckWriteKB(kb)
+	if err != nil || writable {
+		t.Fatalf("embed write = %v, %v; want denied", writable, err)
+	}
+}

@@ -20,18 +20,28 @@ func kbReadPermissions(
 	return access.NewKBPermissions(ctx, shares, grants...)
 }
 
-// kbWritableIDs returns the target KBs the caller may modify: those of its own
-// workspace, and those shared to it with at least editor permission (capped by
-// the caller's tenant role). A read grant — a viewer share or a shared agent's
-// scope — never makes a KB writable.
+// kbWritableIDs returns the target KBs the caller may modify: workspace KBs
+// in its own workspace, restricted KBs it can edit (admin, creator, machine
+// principal or an editor member grant), and KBs shared to it with at least
+// editor permission (capped by the caller's tenant role). A read grant — a
+// viewer member grant, a viewer share or a shared agent's scope — never makes
+// a KB writable.
 //
 // The caller must also be allowed to write KB content at all, as on the HTTP
 // write routes: Contributor+ (a tenant Viewer, and the IM, embed and MCP
 // endpoint principals that run as Viewer, stay read-only), or for a scoped API
 // key the ingest capability, as in access.RequireKBWrite. roleEnforced mirrors
 // the RBAC rollout switch, under which role checks only log.
+//
+// KB metadata is loaded from lookup; a load failure fails closed (no writable
+// KBs) instead of treating every target as a same-tenant workspace KB.
 func kbWritableIDs(
-	ctx context.Context, shares access.KBShareLookup, targets types.SearchTargets, roleEnforced bool,
+	ctx context.Context,
+	shares access.KBShareLookup,
+	grants access.KBGrantLookup,
+	lookup kbByIDsLookup,
+	targets types.SearchTargets,
+	roleEnforced bool,
 ) []string {
 	caller := types.CallerFromContext(ctx)
 	if scope, ok := types.TenantAPIKeyScopeFromContext(ctx); ok {
@@ -41,24 +51,34 @@ func kbWritableIDs(
 	} else if roleEnforced && !caller.Role.HasPermission(types.TenantRoleContributor) {
 		return nil
 	}
-	if caller.UserID == "" {
-		shares = nil
-	}
-	permissions := access.NewKBSharePermissions(ctx, shares, caller.TenantID, caller.Role)
+	targetIDs := make([]string, 0, len(targets))
 	seen := make(map[string]bool, len(targets))
-	var ids []string
 	for _, target := range targets {
 		if target == nil || target.KnowledgeBaseID == "" || seen[target.KnowledgeBaseID] {
 			continue
 		}
 		seen[target.KnowledgeBaseID] = true
-		writable := caller.TenantID != 0 && target.TenantID == caller.TenantID
-		if !writable {
-			writable, _ = permissions.Check(target.KnowledgeBaseID, types.OrgRoleEditor)
+		targetIDs = append(targetIDs, target.KnowledgeBaseID)
+	}
+	if len(targetIDs) == 0 {
+		return nil
+	}
+	kbByID, err := loadKBMapByIDs(ctx, lookup, targetIDs)
+	if err != nil {
+		return nil
+	}
+	permissions := kbReadPermissions(ctx, shares, grants)
+	var ids []string
+	for _, id := range targetIDs {
+		kb := kbByID[id]
+		if kb == nil {
+			continue
 		}
-		if writable {
-			ids = append(ids, target.KnowledgeBaseID)
+		writable, checkErr := permissions.CheckWriteKB(kb)
+		if checkErr != nil || !writable {
+			continue
 		}
+		ids = append(ids, id)
 	}
 	return ids
 }

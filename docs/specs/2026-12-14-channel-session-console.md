@@ -293,7 +293,8 @@ GET  /api/v1/channel-sessions/filters   # 新增：平台/Agent/时间范围等�
   - 单聊/群聊分类：`thread_id <> ''`，或企微用户模式（`platform=wecom` 且 `chat_id <> ''`）视为群；
     前端 `isGroupChat` 按同一规则。
   - 通讯录请求错误经 `RedactRequestError` 脱敏后再记录，避免 corpsecret/access_token 进日志。
-  - 导出审计上报校验会话存在（不存在/跨租户 404）；「未解析」筛选仅作用于当前页并在控件提示。
+  - 导出审计上报校验会话存在（不存在/跨租户 404），并须具备 `wecom` 渠道映射，
+    普通 Web 会话不能记为渠道导出；「未解析」筛选仅作用于当前页并在控件提示。
   - 身份解析不阻塞列表（失败只回落 ID 尾巴）；「加载更早」在切换会话后丢弃回包，避免串写转录。
 - 对外 API（2026-12-15）：`GET /channel-sessions`（列表）、`GET /channel-sessions/:session_id`、
   `GET /channel-sessions/identities` 对 full-access API key 只读开放；服务层同时复核

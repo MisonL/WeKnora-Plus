@@ -130,6 +130,51 @@ func (p *KBPermissions) CheckKB(kb *types.KnowledgeBase, required types.OrgMembe
 	return p.check(kb.ID, kb.TenantID, kb.AccessMode, kb.CreatorID, required)
 }
 
+// CheckWriteKB reports whether the caller may modify kb's content. Same-tenant
+// workspace KBs need no explicit grant; restricted same-tenant KBs require an
+// admin, creator, machine principal or at least an editor member grant;
+// cross-tenant KBs require an editor organization share. Callers still gate
+// the workspace-level role (Viewer/embed principals stay read-only).
+func (p *KBPermissions) CheckWriteKB(kb *types.KnowledgeBase) (bool, error) {
+	if kb == nil || kb.ID == "" || kb.TenantID == 0 {
+		return false, nil
+	}
+	if err := types.AuthorizeTenantAPIKeyKnowledgeBases(p.ctx, kb.ID); err != nil {
+		return false, err
+	}
+	if HasKBGrant(p.ctx, kb.ID, kb.TenantID, types.OrgRoleEditor) {
+		return true, nil
+	}
+	if p.caller.TenantID == kb.TenantID {
+		if types.NormalizeKBAccessMode(kb.AccessMode) != types.KBAccessModeRestricted {
+			return true, nil
+		}
+		if p.caller.Role.HasPermission(types.TenantRoleAdmin) ||
+			(kb.CreatorID != "" && kb.CreatorID == p.caller.UserID) {
+			return true, nil
+		}
+		if _, isAPIKey := types.TenantAPIKeyScopeFromContext(p.ctx); isAPIKey ||
+			p.caller.UserID == "" || types.IsSyntheticUserID(p.caller.UserID) {
+			return true, nil
+		}
+		if p.grants == nil {
+			return false, nil
+		}
+		permission, found, err := p.permissionForUser(kb.ID)
+		if err != nil {
+			return false, err
+		}
+		if !found {
+			return false, nil
+		}
+		return permission.HasPermission(types.OrgRoleEditor), nil
+	}
+	if p.caller.TenantID == 0 {
+		return false, nil
+	}
+	return p.shares.Check(kb.ID, types.OrgRoleEditor)
+}
+
 func (p *KBPermissions) check(
 	kbID string, ownerTenantID uint64, accessMode, creatorID string, required types.OrgMemberRole,
 ) (bool, error) {
@@ -155,6 +200,13 @@ func (p *KBPermissions) checkSameTenant(
 	kbID, accessMode, creatorID string, required types.OrgMemberRole,
 ) (bool, error) {
 	if types.NormalizeKBAccessMode(accessMode) != types.KBAccessModeRestricted {
+		return required == types.OrgRoleViewer, nil
+	}
+	// Embed channels stay outside the restricted-mode tightening this round
+	// (docs/specs/2026-12-14-per-kb-permissions.md): their public token is
+	// scoped by the channel/agent configuration, and embed principals are
+	// read-only viewers.
+	if types.PrincipalAuthSourceFromContext(p.ctx) == types.AuthSourceEmbed {
 		return required == types.OrgRoleViewer, nil
 	}
 	// Mirrors resolveSameTenantKB in ResolveKB: workspace admins and the

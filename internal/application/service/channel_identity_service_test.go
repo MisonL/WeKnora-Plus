@@ -39,7 +39,7 @@ func (f *fakeChannelSessions) GetChannelSender(_ context.Context, id string) (st
 	if s, ok := f.sessions[id]; ok && s.IMPlatform != "" {
 		return s.IMPlatform, s.UserID, nil
 	}
-	return "", "", errors.New("no channel mapping")
+	return "", "", apperrors.ErrSessionNotFound
 }
 
 type fakeChannelSettings struct {
@@ -374,6 +374,41 @@ func TestSetLabelValidatesFallsBackAndUpsertsHash(t *testing.T) {
 	}
 	if _, err := svc.SetLabel(ctx, "s2", "张三", "admin-1"); !errors.Is(err, ErrChannelLabelUnsupported) {
 		t.Fatalf("unsupported platform err = %v", err)
+	}
+}
+
+func TestSessionExistsRequiresWeComChannelMapping(t *testing.T) {
+	sessions := &fakeChannelSessions{
+		sessions: map[string]*types.Session{
+			"s-wecom": {ID: "s-wecom"},
+			"s-web":   {ID: "s-web", UserID: "user-1"},
+			"s-other": {ID: "s-other"},
+		},
+		senders: map[string]channelSender{
+			"s-wecom": {platform: "wecom", userID: "open-1"},
+			"s-other": {platform: "feishu", userID: "ou-1"},
+		},
+	}
+	svc := &ChannelIdentityService{sessions: sessions}
+	ctx := context.Background()
+	cases := []struct {
+		id   string
+		want bool
+	}{
+		{"s-wecom", true},
+		{"s-web", false},
+		{"s-other", false},
+		{"missing", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		got, err := svc.SessionExists(ctx, tc.id)
+		if err != nil {
+			t.Fatalf("SessionExists(%q) error: %v", tc.id, err)
+		}
+		if got != tc.want {
+			t.Fatalf("SessionExists(%q) = %v, want %v", tc.id, got, tc.want)
+		}
 	}
 }
 

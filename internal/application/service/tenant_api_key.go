@@ -198,9 +198,9 @@ func (s *tenantAPIKeyService) UpdateAPIKey(
 // creating a new key and revoking the old one; doing that here means the
 // operator cannot silently drop a scope field while retyping it.
 //
-// The old secret is revoked in the same call. If that revoke fails the
-// replacement is revoked too and the error is returned, so a failed rotation
-// never leaves two live secrets.
+// The replacement insert and old-secret revoke commit in one database
+// transaction (see TenantAPIKeyRepository.RotateAPIKey), so a failed rotation
+// never leaves two live secrets or a revoked secret without its replacement.
 func (s *tenantAPIKeyService) RotateAPIKey(
 	ctx context.Context, tenantID uint64, id uint64,
 ) (*interfaces.TenantAPIKeyCreateResult, error) {
@@ -232,15 +232,7 @@ func (s *tenantAPIKeyService) RotateAPIKey(
 		DailyQuota:         existing.DailyQuota,
 		ExpiresAt:          existing.ExpiresAt,
 	}
-	if err := s.repo.CreateAPIKey(ctx, replacement); err != nil {
-		return nil, err
-	}
-	if err := s.repo.RevokeAPIKey(ctx, tenantID, id); err != nil {
-		if revokeErr := s.repo.RevokeAPIKey(ctx, tenantID, replacement.ID); revokeErr != nil {
-			logger.Warnf(ctx,
-				"api key rotation left replacement %d live after the old key %d could not be revoked: %v",
-				replacement.ID, id, revokeErr)
-		}
+	if err := s.repo.RotateAPIKey(ctx, tenantID, id, replacement); err != nil {
 		return nil, err
 	}
 	return &interfaces.TenantAPIKeyCreateResult{APIKey: replacement, Token: token}, nil

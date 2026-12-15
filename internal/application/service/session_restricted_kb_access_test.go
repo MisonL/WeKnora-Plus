@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -68,6 +69,54 @@ func restrictedKBFixture() ([]*types.KnowledgeBase, *restrictedKBListService, *r
 func restrictedCallerContext(role types.TenantRole, userID string) context.Context {
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(10000))
 	return types.WithCaller(ctx, types.Caller{TenantID: 10000, UserID: userID, Role: role})
+}
+
+type failingRestrictedKBService struct {
+	restrictedKBListService
+}
+
+func (f *failingRestrictedKBService) GetKnowledgeBasesByIDsOnly(
+	context.Context, []string,
+) ([]*types.KnowledgeBase, error) {
+	return nil, errors.New("metadata lookup failed")
+}
+
+func TestRestrictedKBMetadataErrorFailsClosed(t *testing.T) {
+	svc := &sessionService{
+		knowledgeBaseService: &failingRestrictedKBService{},
+		kbPermissionService:  &restrictedGrantService{},
+	}
+	viewerCtx := restrictedCallerContext(types.TenantRoleViewer, "member")
+	targets, err := svc.buildSearchTargets(viewerCtx, 10000, []string{"kb-secret", "kb-open"}, nil, nil)
+	require.Error(t, err)
+	require.Empty(t, targets, "metadata errors must not fall back to caller-tenant targets")
+
+	agentSvc := &customAgentService{kbService: &failingRestrictedKBService{}}
+	groups := agentSvc.groupKBIDsByEffectiveTenant(viewerCtx,
+		[]string{"kb-open", "kb-secret", "kb-granted"})
+	require.Empty(t, groups, "metadata errors must not fall back to caller-tenant suggestions")
+}
+
+func TestRestrictedKBEmbedKeepsExistingReadAccess(t *testing.T) {
+	_, kbService, grants := restrictedKBFixture()
+	svc := &sessionService{
+		knowledgeBaseService: kbService,
+		kbPermissionService:  grants,
+	}
+	ctx := restrictedCallerContext(types.TenantRoleViewer, "embed-ch1")
+	ctx = types.WithPrincipalAuthSource(ctx, types.AuthSourceEmbed)
+	agent := &types.CustomAgent{
+		ID: "agent-all", TenantID: 10000,
+		Config: types.CustomAgentConfig{KBSelectionMode: "all"},
+	}
+	kbIDs := svc.resolveKnowledgeBasesFromAgent(ctx, agent, 10000)
+	require.ElementsMatch(t, []string{"kb-open", "kb-granted", "kb-secret"}, kbIDs,
+		"embed channels are intentionally outside the restricted-mode tightening this round")
+
+	targets, err := svc.buildSearchTargets(ctx, 10000, []string{"kb-secret"}, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	require.Equal(t, "kb-secret", targets[0].KnowledgeBaseID)
 }
 
 func TestResolveKnowledgeBasesFromAgentAllSkipsRestrictedWithoutGrant(t *testing.T) {

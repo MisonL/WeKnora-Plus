@@ -230,8 +230,11 @@ func NewRouter(params RouterParams) *gin.Engine {
 	r.Use(middleware.Auth(params.TenantService, params.UserService, params.TenantMemberService, params.TenantAPIKeyService, params.Config))
 
 	// 文件服务：统一代理本地/MinIO/COS/TOS存储后端（需要认证）
-	serveFilesWithResources(r, params.FileService, params.StorageBackendResolver,
-		params.ResourceCatalog, params.RedisClient)
+	// One limiter instance is shared with /api/v1 below so a key's minute and
+	// daily budgets cover both surfaces (and the local fallback stays coherent).
+	apiKeyLimiters := middleware.NewAPIKeyRateLimiters(params.RedisClient)
+	serveFilesWithRateLimiter(r, params.FileService, params.StorageBackendResolver,
+		params.ResourceCatalog, apiKeyLimiters, params.RedisClient)
 
 	// Presigned file access: no auth required, signature-verified.
 	servePresignedFiles(r, params.TenantService, params.StorageBackendResolver)
@@ -281,7 +284,7 @@ func NewRouter(params RouterParams) *gin.Engine {
 		v1.Use(rbacGuards.apiKeyAuthorizer.Middleware())
 		// Per-key throttle runs after the gate so an operation the key may
 		// not perform never consumes its budget.
-		v1.Use(middleware.APIKeyRateLimit(params.RedisClient))
+		v1.Use(apiKeyLimiters.Middleware())
 
 		RegisterAuthRoutes(v1, params.AuthHandler, params.PasswordResetHandler, rbacGuards)
 		RegisterTenantRoutes(v1, params.TenantHandler, params.TenantMemberHandler, params.TenantInvitationHandler, params.AuditLogHandler, rbacGuards)

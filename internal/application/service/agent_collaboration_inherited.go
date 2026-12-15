@@ -152,7 +152,8 @@ func (s *sessionService) restoreInheritedConfig(
 		}
 	}
 	roleEnforced := s.cfg != nil && s.cfg.Tenant.IsRBACEnforced()
-	writable := kbWritableIDs(ctx, s.kbShareService, cfg.SearchTargets, roleEnforced)
+	writable := kbWritableIDs(ctx, s.kbShareService, s.kbPermissionService,
+		s.knowledgeBaseService, cfg.SearchTargets, roleEnforced)
 	for _, id := range snapshot.WritableKBIDs {
 		if slices.Contains(writable, id) {
 			cfg.WritableKBIDs = append(cfg.WritableKBIDs, id)

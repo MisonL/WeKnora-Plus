@@ -97,6 +97,56 @@ func TestTenantAPIKeyRepositoryUpdateIsTenantScoped(t *testing.T) {
 	require.False(t, full.FullAccess)
 }
 
+// TestTenantAPIKeyRepositoryRotateIsAtomic pins the single-transaction
+// contract: when the old-key revoke cannot match, the replacement insert must
+// roll back with it; on success the old row is revoked and the replacement is
+// live.
+func TestTenantAPIKeyRepositoryRotateIsAtomic(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&types.TenantAPIKey{}))
+	repo := NewTenantAPIKeyRepository(db)
+	ctx := context.Background()
+	tenant := uint64(42)
+	old := &types.TenantAPIKey{
+		TenantID: &tenant, ScopeType: types.APIKeyScopeTenant,
+		Name: "integration", KeyHash: "hash-old", APIKey: "sk-old",
+		Capabilities: types.StringArray{"retrieve"},
+	}
+	require.NoError(t, repo.CreateAPIKey(ctx, old))
+
+	// Wrong tenant: revoking the old key affects zero rows, so the create
+	// must roll back with it.
+	failed := &types.TenantAPIKey{
+		TenantID: &tenant, ScopeType: types.APIKeyScopeTenant,
+		Name: "integration", KeyHash: "hash-failed", APIKey: "sk-failed",
+	}
+	err = repo.RotateAPIKey(ctx, 99, old.ID, failed)
+	require.ErrorIs(t, err, ErrTenantAPIKeyNotFound)
+	var failedCount int64
+	require.NoError(t, db.Model(&types.TenantAPIKey{}).
+		Where("key_hash = ?", "hash-failed").Count(&failedCount).Error)
+	require.Zero(t, failedCount, "replacement insert must roll back with the failed revoke")
+	stillLive, err := repo.GetAPIKeyByID(ctx, tenant, old.ID)
+	require.NoError(t, err)
+	require.Equal(t, "hash-old", stillLive.KeyHash)
+
+	replacement := &types.TenantAPIKey{
+		TenantID: &tenant, ScopeType: types.APIKeyScopeTenant,
+		Name: "integration", KeyHash: "hash-rotated", APIKey: "sk-rotated",
+		Capabilities: types.StringArray{"retrieve"},
+	}
+	require.NoError(t, repo.RotateAPIKey(ctx, tenant, old.ID, replacement))
+	require.NotZero(t, replacement.ID)
+	_, err = repo.GetAPIKeyByID(ctx, tenant, old.ID)
+	require.ErrorIs(t, err, ErrTenantAPIKeyNotFound, "old key must be revoked")
+	fresh, err := repo.GetAPIKeyByID(ctx, tenant, replacement.ID)
+	require.NoError(t, err)
+	require.Equal(t, "hash-rotated", fresh.KeyHash)
+	require.Equal(t, "sk-rotated", fresh.APIKey)
+	require.Equal(t, types.StringArray{"retrieve"}, fresh.Capabilities)
+}
+
 // TestTenantAPIKeyRepositoryGetByIDIsTenantScoped covers the lookup rotation
 // uses: only a live key of the caller's own tenant may be loaded.
 func TestTenantAPIKeyRepositoryGetByIDIsTenantScoped(t *testing.T) {

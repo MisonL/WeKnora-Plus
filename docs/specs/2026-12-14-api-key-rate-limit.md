@@ -26,18 +26,22 @@
 - 存储：`tenant_api_keys` 新增两列；迁移 `versioned/000148`、`sqlite/000063`，
   均带 `DEFAULT 0`，旧密钥行为不变。
 - 鉴权上下文：`middleware.Auth` 构造 `TenantAPIKeyScope` 时带上两项限额。
-- 执行点：`middleware.APIKeyRateLimit` 挂在 `/api/v1` 组、`APIKeyRouteAuthorizer`
-  之后，因此无权限路由不会消耗额度；`/files` 文件代理上挂在
-  `AllowFileServeAPIKey` 之后，同一把 key 的文件读取也受限额约束；JWT 请求直接放行。
+- 执行点：`middleware.NewAPIKeyRateLimiters` 在 `NewRouter` 创建一次，同一实例的
+  middleware 挂在 `/api/v1` 组（`APIKeyRouteAuthorizer` 之后）和 `/files` 文件代理
+  （`AllowFileServeAPIKey` 之后），因此无权限路由不会消耗额度，且两处共享同一份
+  分钟/日额度（含无 Redis 时的进程内兜底计数）；JWT 请求直接放行。
 - 限流器复用 `internal/ratelimit`（Redis 滑动窗口 + 进程内兜底），Redis 不可用时
   退化为单实例内存计数。
+- Redis 键前缀包含 `WEKNORA_REDIS_NAMESPACE`（设置时追加为
+  `apikey:ratelimit:min:<ns>:<keyId>` / `apikey:quota:day:<ns>:<keyId>`），多个部署
+  共用同一 Redis 时不会因数字 key ID 相同而互相占用额度。
 - 管理接口：创建/更新接受两项限额（负值或超过上限（每分钟 10000、每 24 小时 100000）拒绝，400）；列表/详情返回。
 
 ## 边界
 
 - 覆盖 `/api/v1` 组与 `/files` 文件代理；`/embed`、`/r/` 等路由走各自的限流/鉴权，不在此限额内。
 - 每日窗口为滚动 24 小时，和报表里的「自然日」口径不同。
-- 限流键按密钥 ID，跨租户共用同一 Redis 前缀但不冲突。
+- 限流键按密钥 ID，前缀带部署命名空间。
 
 ## 测试
 

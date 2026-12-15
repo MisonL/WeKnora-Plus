@@ -210,8 +210,10 @@ func (s *ChannelIdentityService) applyLabels(
 	}
 }
 
-// SessionExists reports whether sessionID is a readable session in the
-// caller's workspace. The console uses it before recording export audit rows.
+// SessionExists reports whether sessionID is a WeCom channel session in the
+// caller's workspace. The console uses it before recording export audit rows;
+// a plain web session or another IM platform must not be audited as a channel
+// session export.
 func (s *ChannelIdentityService) SessionExists(ctx context.Context, sessionID string) (bool, error) {
 	if s == nil || s.sessions == nil || strings.TrimSpace(sessionID) == "" {
 		return false, nil
@@ -223,7 +225,17 @@ func (s *ChannelIdentityService) SessionExists(ctx context.Context, sessionID st
 		}
 		return false, err
 	}
-	return session != nil, nil
+	if session == nil {
+		return false, nil
+	}
+	platform, _, err := s.sessions.GetChannelSender(ctx, sessionID)
+	if err != nil {
+		if errors.Is(err, apperrors.ErrSessionNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return platform == "wecom", nil
 }
 
 // SetLabel stores an operator remark for the sender of sessionID and returns

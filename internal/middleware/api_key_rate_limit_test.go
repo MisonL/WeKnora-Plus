@@ -153,3 +153,48 @@ func TestAPIKeyRateLimitUsesRedisBudget(t *testing.T) {
 		t.Fatalf("expected redis key %q, got %v", apiKeyMinuteLimitKeyPrefix+"11", mini.Keys())
 	}
 }
+
+func TestAPIKeyRateLimitSharesLimiterAcrossSurfaces(t *testing.T) {
+	// /api/v1 and /files share one NewAPIKeyRateLimiters instance. Two routes
+	// built from separate Middleware() calls on that instance must draw from
+	// the same local budget.
+	limiter := NewAPIKeyRateLimiters(nil)
+	gin.SetMode(gin.TestMode)
+	build := func() *gin.Engine {
+		r := gin.New()
+		r.Use(withAPIKeyScope(&types.TenantAPIKeyScope{KeyID: 121, RateLimitPerMinute: 1}))
+		r.GET("/x", limiter.Middleware(), func(c *gin.Context) { c.Status(http.StatusOK) })
+		return r
+	}
+	if w := requestRateLimited(build()); w.Code != http.StatusOK {
+		t.Fatalf("first surface status = %d, want 200", w.Code)
+	}
+	if w := requestRateLimited(build()); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("second surface status = %d, want 429 (shared budget)", w.Code)
+	}
+}
+
+func TestAPIKeyRateLimitRedisKeysCarryNamespace(t *testing.T) {
+	t.Setenv("WEKNORA_REDIS_NAMESPACE", "stg-42")
+	mini := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mini.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(withAPIKeyScope(&types.TenantAPIKeyScope{KeyID: 13, RateLimitPerMinute: 1}))
+	r.GET("/x", APIKeyRateLimit(client), func(c *gin.Context) { c.Status(http.StatusOK) })
+	if w := requestRateLimited(r); w.Code != http.StatusOK {
+		t.Fatalf("first request status = %d, want 200", w.Code)
+	}
+	if w := requestRateLimited(r); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("second request status = %d, want 429", w.Code)
+	}
+	want := apiKeyMinuteLimitKeyPrefix + "stg-42:13"
+	for _, key := range mini.Keys() {
+		if key == want {
+			return
+		}
+	}
+	t.Fatalf("expected namespaced redis key %q, got %v", want, mini.Keys())
+}

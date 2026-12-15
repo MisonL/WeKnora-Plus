@@ -243,6 +243,20 @@ func serveFilesWithResources(
 	resourceCatalog interfaces.ResourceCatalog,
 	redisClients ...*redis.Client,
 ) {
+	serveFilesWithRateLimiter(r, globalFileService, storageResolver, resourceCatalog, nil, redisClients...)
+}
+
+// serveFilesWithRateLimiter is serveFilesWithResources with an explicit
+// limiter shared with /api/v1. When limiter is nil a standalone one is built
+// from redisClients.
+func serveFilesWithRateLimiter(
+	r getRouteRegistrar,
+	globalFileService interfaces.FileService,
+	storageResolver interfaces.StorageBackendResolver,
+	resourceCatalog interfaces.ResourceCatalog,
+	limiter *middleware.APIKeyRateLimiters,
+	redisClients ...*redis.Client,
+) {
 	logger.Infof(context.Background(), "[Router] Serving files from /files")
 	// /files sits outside the /api/v1 APIKeyGate, so it carries its own
 	// API-key guard. A KB-restricted key is denied (a raw storage path cannot
@@ -257,10 +271,13 @@ func serveFilesWithResources(
 	if len(redisClients) > 0 {
 		redisClient = redisClients[0]
 	}
+	if limiter == nil {
+		limiter = middleware.NewAPIKeyRateLimiters(redisClient)
+	}
 	r.GET(
 		"/files",
 		middleware.AllowFileServeAPIKey(),
-		middleware.APIKeyRateLimit(redisClient),
+		limiter.Middleware(),
 		newFileServeHandler(globalFileService, storageResolver, resourceCatalog),
 	)
 }

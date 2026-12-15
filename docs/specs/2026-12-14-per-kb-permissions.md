@@ -115,6 +115,11 @@
   `listChunksByIDWithShared`、`resolveKBReadTenant`）统一按实际 KB 过滤。
   同空间智能体（含默认 all 模式内置智能体与 selected 配置）同样受 restricted 约束，
   需成员授权；仅跨空间共享智能体的既有授权（`SharedAgentGrant`）按共享范围委托。
+- 四轮修正（2026-12-16）：`kbWritableIDs` 改为加载 KB 元数据并用
+  `KBPermissions.CheckWriteKB` 判定（同空间 restricted 需 Admin/creator/机器主体或
+  Editor 成员授权，viewer grant 不能经智能体 wiki 工具获得写权限）；元数据加载失败
+  时 fail closed（不再回退到 caller 租户）；embed 渠道按本节「本期不做」保持原有
+  只读放行，不随 restricted 收紧。
 
 ## 影响面（实现前逐项核对）
 
