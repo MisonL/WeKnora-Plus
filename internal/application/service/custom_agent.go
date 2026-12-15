@@ -1345,13 +1345,13 @@ func (s *customAgentService) groupKBIDsByEffectiveTenant(
 			kbByID[kb.ID] = kb
 		}
 	}
-	permissions := access.NewKBPermissions(ctx, s.kbShareService)
+	permissions := access.NewKBPermissions(ctx, s.kbShareService, s.kbPermissionService)
 	for _, kbID := range kbIDs {
 		kb := kbByID[kbID]
 		if kb == nil {
 			continue
 		}
-		ok, err := permissions.Check(kbID, kb.TenantID, types.OrgRoleViewer)
+		ok, err := permissions.CheckKB(kb, types.OrgRoleViewer)
 		if err != nil || !ok {
 			continue
 		}

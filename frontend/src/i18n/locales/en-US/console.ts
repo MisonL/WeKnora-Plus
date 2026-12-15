@@ -43,6 +43,7 @@ export default {
       colUpdated: 'Last active',
       colSessionId: 'Session ID',
       contentSearchPlaceholder: 'Search message text',
+      contentSearchAction: 'Search messages',
       contentSearchHits: '{count} matching messages',
       contentSearchEmpty: 'No matching message text',
       contentSearchClear: 'Clear text search',

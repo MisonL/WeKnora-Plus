@@ -1,6 +1,6 @@
 # 知识库级权限（per-KB permissions）
 
-- 状态：implemented（方案 A，r41）
+- 状态：implemented（方案 A，随 r40 发布）
 - 实施日期：2026-12-15
 - 日期：2026-12-14
 - 关联：待办 #36 第三项；现状 `kb_shares`（组织级共享）
@@ -58,7 +58,8 @@
 - 列表与全局检索：`ListKnowledgeBases` 用 `FilterVisible`；`/knowledge/batch`
   与 `/knowledge/search` 在服务返回后按行过滤，保证 restricted 库文档不出现
   （分页 total/has_more 可能偏大，属已知取舍）。
-- 管理接口（仅空间 Admin）：
+- 管理接口（JWT 仅空间 Admin；带 `manage_kbs` 或 full-access 的 API key 也可调用，
+  与 KB 管理其他接口同一策略）：
   - `GET /knowledge-bases/:id/access`（模式、创建者、授权成员及用户名/邮箱）
   - `PUT /knowledge-bases/:id/grants/:user_id`（viewer/editor）
   - `DELETE /knowledge-bases/:id/grants/:user_id`
@@ -104,6 +105,16 @@
   `GenerateKnowledgeBaseProfile` 增加 `ensureKBAdministrationTenant`，与
   `DeleteKnowledgeBase` 同口径把跨空间编辑器挡在 handler；跨空间 share admin
   保持既有可管理能力，storage 重绑定仍仅限所有者空间。
+- 三轮修正（2026-12-16）：`KBPermissions` 新增 `CheckKB`（带 KB 的 `access_mode` /
+  `creator_id`），同空间 restricted 库不再以「同空间 Viewer」放行，而是按
+  Admin/creator/machine 放行 + 成员 grant 判定（`KBPermissionService` 作为
+  `KBGrantLookup` 注入 session/knowledge/tag 服务）；`Check` 仅保留给只持有 KB ID
+  的历史调用。`resolveKnowledgeBasesFromAgent("all")`、`buildSearchTargets`、
+  `selectChatModelID`、建议问题的 `groupKBIDsByEffectiveTenant` 与共享文档/分块读取
+  （`GetKnowledgeBatchWithSharedAccess`、`fetchKnowledgeDataWithShared`、
+  `listChunksByIDWithShared`、`resolveKBReadTenant`）统一按实际 KB 过滤。
+  同空间智能体（含默认 all 模式内置智能体与 selected 配置）同样受 restricted 约束，
+  需成员授权；仅跨空间共享智能体的既有授权（`SharedAgentGrant`）按共享范围委托。
 
 ## 影响面（实现前逐项核对）
 
@@ -117,7 +128,6 @@
 
 - 组织共享与成员授权的级别合并仍按现有 `kb_shares` 规则叠加，不新增「取较高者」。
 - 分享链接与 embed 不随 KB 模式收紧（与 `kb_shares` 一致，另行评审）。
-- 智能体绑定的知识库不走成员授权（智能体绑定即委托，按智能体分享范围判定）。
 - 列表/搜索在过滤后的分页总数不做精确重算。
 
 ## 风险

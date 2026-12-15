@@ -43,6 +43,7 @@ export default {
       colUpdated: '最終アクティブ',
       colSessionId: 'セッション ID',
       contentSearchPlaceholder: 'メッセージ本文を検索',
+      contentSearchAction: '本文を検索',
       contentSearchHits: '本文の一致 {count} 件',
       contentSearchEmpty: '一致する本文はありません',
       contentSearchClear: '本文検索を終了',

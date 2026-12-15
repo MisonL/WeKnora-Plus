@@ -117,3 +117,65 @@ func TestListSessionsFullAccessAPIKeyChannelRead(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, page.Total)
 }
+
+// TestListSessionsOrdinaryListHidesIMChannelSessions pins the channel-metadata
+// boundary for the unfiltered session list and the agent_id filter. A Viewer or
+// chat-capability API key must not discover IM channel sessions (whose
+// sessions.user_id is empty, matching the legacy ownerless fallback) nor filter
+// by their IM agent; only Admin+ or a full-access API key may do either.
+func TestListSessionsOrdinaryListHidesIMChannelSessions(t *testing.T) {
+	svc, db := newTestSessionService(t)
+	require.NoError(t, db.AutoMigrate(&testListSessionsIMChannelSession{}))
+
+	channel := &types.Session{TenantID: 1, Title: "customer question title"}
+	own := &types.Session{TenantID: 1, UserID: "viewer-user", Title: "own web chat"}
+	require.NoError(t, db.Create(channel).Error)
+	require.NoError(t, db.Create(own).Error)
+	require.NoError(t, db.Create(&testListSessionsIMChannelSession{
+		SessionID: channel.ID, Platform: "wecom", AgentID: "builtin-quick-answer",
+		UserID: "wecom-open-id",
+	}).Error)
+
+	viewerCtx := context.WithValue(
+		testSessionScopeContext(1, "viewer-user"), types.TenantRoleContextKey, types.TenantRoleViewer,
+	)
+	page, err := svc.ListSessions(viewerCtx, &types.SessionListQuery{})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, page.Total, "unfiltered viewer list must not include IM channel sessions")
+	items := page.Data.([]*types.SessionListItem)
+	require.Len(t, items, 1)
+	require.Equal(t, own.ID, items[0].ID)
+
+	for _, query := range []*types.SessionListQuery{
+		{AgentID: "builtin-quick-answer"},
+		{SessionID: channel.ID},
+	} {
+		_, err = svc.ListSessions(viewerCtx, query)
+		require.Error(t, err, "viewer must not reach channel filters")
+	}
+
+	apiKeyCtx := types.WithTenantAPIKeyScope(viewerCtx, types.TenantAPIKeyScope{KeyID: 7})
+	page, err = svc.ListSessions(apiKeyCtx, &types.SessionListQuery{})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, page.Total,
+		"chat-capability API key must not see IM channel sessions in the ordinary list")
+	require.Equal(t, own.ID, page.Data.([]*types.SessionListItem)[0].ID)
+
+	_, err = svc.ListSessions(apiKeyCtx, &types.SessionListQuery{AgentID: "builtin-quick-answer"})
+	require.Error(t, err, "chat-capability API key must not filter by IM agent")
+
+	adminCtx := context.WithValue(
+		testSessionScopeContext(1, "admin-user"), types.TenantRoleContextKey, types.TenantRoleAdmin,
+	)
+	page, err = svc.ListSessions(adminCtx, &types.SessionListQuery{AgentID: "builtin-quick-answer"})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, page.Total, "admin may filter channel sessions by agent")
+	require.Equal(t, channel.ID, page.Data.([]*types.SessionListItem)[0].ID)
+
+	fullKeyCtx := types.WithTenantAPIKeyScope(viewerCtx, types.TenantAPIKeyScope{
+		KeyID: 8, FullAccess: true, RateLimitPerMinute: 60,
+	})
+	page, err = svc.ListSessions(fullKeyCtx, &types.SessionListQuery{AgentID: "builtin-quick-answer"})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, page.Total, "full-access API key may filter channel sessions by agent")
+}

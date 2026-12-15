@@ -54,29 +54,30 @@ var (
 // knowledgeService implements the knowledge service interface
 // service 实现知识服务接口
 type knowledgeService struct {
-	config          *config.Config
-	retrieveEngine  interfaces.RetrieveEngineRegistry
-	ownership       retriever.TenantStoreOwnership
-	repo            interfaces.KnowledgeRepository
-	kbService       interfaces.KnowledgeBaseService
-	tenantRepo      interfaces.TenantRepository
-	tenantService   interfaces.TenantService
-	documentReader  interfaces.DocumentReader
-	chunkService    interfaces.ChunkService
-	chunkRepo       interfaces.ChunkRepository
-	tagRepo         interfaces.KnowledgeTagRepository
-	tagService      interfaces.KnowledgeTagService
-	fileSvc         interfaces.FileService
-	storageResolver interfaces.StorageBackendResolver
-	resourceCatalog interfaces.ResourceCatalog
-	modelService    interfaces.ModelService
-	task            interfaces.TaskEnqueuer
-	taskInspector   interfaces.TaskInspector
-	graphEngine     interfaces.RetrieveGraphRepository
-	redisClient     *redis.Client
-	kbShareService  interfaces.KBShareService
-	imageResolver   *docparser.ImageResolver
-	taskPendingRepo interfaces.TaskPendingOpsRepository
+	config              *config.Config
+	retrieveEngine      interfaces.RetrieveEngineRegistry
+	ownership           retriever.TenantStoreOwnership
+	repo                interfaces.KnowledgeRepository
+	kbService           interfaces.KnowledgeBaseService
+	tenantRepo          interfaces.TenantRepository
+	tenantService       interfaces.TenantService
+	documentReader      interfaces.DocumentReader
+	chunkService        interfaces.ChunkService
+	chunkRepo           interfaces.ChunkRepository
+	tagRepo             interfaces.KnowledgeTagRepository
+	tagService          interfaces.KnowledgeTagService
+	fileSvc             interfaces.FileService
+	storageResolver     interfaces.StorageBackendResolver
+	resourceCatalog     interfaces.ResourceCatalog
+	modelService        interfaces.ModelService
+	task                interfaces.TaskEnqueuer
+	taskInspector       interfaces.TaskInspector
+	graphEngine         interfaces.RetrieveGraphRepository
+	redisClient         *redis.Client
+	kbShareService      interfaces.KBShareService
+	kbPermissionService interfaces.KBPermissionService
+	imageResolver       *docparser.ImageResolver
+	taskPendingRepo     interfaces.TaskPendingOpsRepository
 
 	// In-memory fallbacks for Lite mode (no Redis)
 	memFAQProgress sync.Map // progress key -> *types.FAQImportProgress
@@ -132,35 +133,37 @@ func NewKnowledgeService(
 	taskPendingRepo interfaces.TaskPendingOpsRepository,
 	spanTracker SpanTracker,
 	audit interfaces.AuditLogService,
+	kbPermissionService interfaces.KBPermissionService,
 ) (interfaces.KnowledgeService, error) {
 	return &knowledgeService{
-		config:          config,
-		repo:            repo,
-		kbService:       kbService,
-		tenantRepo:      tenantRepo,
-		tenantService:   tenantService,
-		documentReader:  documentReader,
-		chunkService:    chunkService,
-		chunkRepo:       chunkRepo,
-		tagRepo:         tagRepo,
-		tagService:      tagService,
-		fileSvc:         fileSvc,
-		storageResolver: storageResolver,
-		resourceCatalog: resourceCatalog,
-		modelService:    modelService,
-		task:            task,
-		taskInspector:   taskInspector,
-		graphEngine:     graphEngine,
-		retrieveEngine:  retrieveEngine,
-		ownership:       ownership,
-		redisClient:     redisClient,
-		kbShareService:  kbShareService,
-		imageResolver:   imageResolver,
-		wikiRepo:        wikiRepo,
-		wikiService:     wikiService,
-		taskPendingRepo: taskPendingRepo,
-		spanTracker:     spanTracker,
-		audit:           audit,
+		config:              config,
+		repo:                repo,
+		kbService:           kbService,
+		tenantRepo:          tenantRepo,
+		tenantService:       tenantService,
+		documentReader:      documentReader,
+		chunkService:        chunkService,
+		chunkRepo:           chunkRepo,
+		tagRepo:             tagRepo,
+		tagService:          tagService,
+		fileSvc:             fileSvc,
+		storageResolver:     storageResolver,
+		resourceCatalog:     resourceCatalog,
+		modelService:        modelService,
+		task:                task,
+		taskInspector:       taskInspector,
+		graphEngine:         graphEngine,
+		retrieveEngine:      retrieveEngine,
+		ownership:           ownership,
+		redisClient:         redisClient,
+		kbShareService:      kbShareService,
+		kbPermissionService: kbPermissionService,
+		imageResolver:       imageResolver,
+		wikiRepo:            wikiRepo,
+		wikiService:         wikiService,
+		taskPendingRepo:     taskPendingRepo,
+		spanTracker:         spanTracker,
+		audit:               audit,
 	}, nil
 }
 
@@ -941,41 +944,52 @@ func (s *knowledgeService) GetKnowledgeBatchWithSharedAccess(ctx context.Context
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	permissions := kbReadPermissions(ctx, s.kbShareService)
 	rows, err := s.repo.GetKnowledgeBatch(ctx, tenantID, ids)
 	if err != nil {
 		return nil, err
 	}
-	ownList := make([]*types.Knowledge, 0, len(rows))
-	foundSet := make(map[string]bool)
-	appendAllowed := func(k *types.Knowledge) {
-		if k == nil || foundSet[k.ID] {
-			return
-		}
-		allowed, err := permissions.Check(k.KnowledgeBaseID, k.TenantID, types.OrgRoleViewer)
-		if err == nil && allowed {
-			ownList = append(ownList, k)
-			foundSet[k.ID] = true
-		}
-	}
+	candidates := make([]*types.Knowledge, 0, len(ids))
+	seenRowID := make(map[string]bool, len(ids))
 	for _, k := range rows {
-		appendAllowed(k)
-		if k != nil {
-			foundSet[k.ID] = true
+		if k == nil {
+			continue
 		}
+		seenRowID[k.ID] = true
+		candidates = append(candidates, k)
 	}
 	for _, id := range ids {
-		if foundSet[id] {
+		if seenRowID[id] {
 			continue
 		}
 		k, err := s.repo.GetKnowledgeByIDOnly(ctx, id)
 		if err != nil && !errors.Is(err, repository.ErrKnowledgeNotFound) {
 			return nil, err
 		}
-		if err == nil {
-			appendAllowed(k)
+		if err == nil && k != nil {
+			candidates = append(candidates, k)
 		}
-		foundSet[id] = true
+		seenRowID[id] = true
+	}
+	loaded := s.kbService != nil
+	var lookup kbByIDsLookup
+	if loaded {
+		lookup = s.kbService
+	}
+	kbByID, err := loadKBMapByIDs(ctx, lookup, uniqueKnowledgeBaseIDsFromKnowledge(candidates))
+	if err != nil {
+		return nil, err
+	}
+	permissions := kbReadPermissions(ctx, s.kbShareService, s.kbPermissionService)
+	ownList := make([]*types.Knowledge, 0, len(candidates))
+	seen := make(map[string]bool, len(candidates))
+	for _, k := range candidates {
+		if k == nil || seen[k.ID] {
+			continue
+		}
+		seen[k.ID] = true
+		if checkLoadedKBReadAccess(permissions, kbByID, k.KnowledgeBaseID, k.TenantID, loaded) {
+			ownList = append(ownList, k)
+		}
 	}
 	return ownList, nil
 }

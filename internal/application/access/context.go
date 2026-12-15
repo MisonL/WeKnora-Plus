@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"sync"
 
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -84,32 +85,111 @@ type KBPermissions struct {
 	ctx    context.Context
 	caller types.Caller
 	shares *KBSharePermissions
+	grants KBGrantLookup
+
+	mu         sync.Mutex
+	grantCache map[string]kbGrantCacheEntry
 }
 
-// NewKBPermissions resolves reads for one caller and operation.
-func NewKBPermissions(ctx context.Context, shares KBShareLookup) *KBPermissions {
+type kbGrantCacheEntry struct {
+	permission types.OrgMemberRole
+	found      bool
+	err        error
+}
+
+// NewKBPermissions resolves reads for one caller and operation. An optional
+// KBGrantLookup supplies member grants for same-workspace restricted KBs.
+func NewKBPermissions(ctx context.Context, shares KBShareLookup, grantLookups ...KBGrantLookup) *KBPermissions {
 	caller := types.CallerFromContext(ctx)
+	var grants KBGrantLookup
+	if len(grantLookups) > 0 {
+		grants = grantLookups[0]
+	}
 	return &KBPermissions{
 		ctx:    ctx,
 		caller: caller,
 		shares: NewKBSharePermissions(ctx, shares, caller.TenantID, caller.Role),
+		grants: grants,
 	}
 }
 
-// Check combines caller ownership, exact grants and organization sharing.
+// Check combines caller ownership, exact grants and organization sharing for a
+// caller that only holds a KB ID. It treats the KB as workspace-visible because
+// the access mode is unknown; callers that loaded a KB must use CheckKB so
+// restricted knowledge bases enforce their member grants.
 func (p *KBPermissions) Check(kbID string, ownerTenantID uint64, required types.OrgMemberRole) (bool, error) {
+	return p.check(kbID, ownerTenantID, types.KBAccessModeWorkspace, "", required)
+}
+
+// CheckKB combines caller ownership, exact grants, access mode and organization
+// sharing for a loaded knowledge base.
+func (p *KBPermissions) CheckKB(kb *types.KnowledgeBase, required types.OrgMemberRole) (bool, error) {
+	if kb == nil {
+		return false, nil
+	}
+	return p.check(kb.ID, kb.TenantID, kb.AccessMode, kb.CreatorID, required)
+}
+
+func (p *KBPermissions) check(
+	kbID string, ownerTenantID uint64, accessMode, creatorID string, required types.OrgMemberRole,
+) (bool, error) {
 	if kbID == "" || ownerTenantID == 0 || !required.IsValid() {
 		return false, nil
 	}
 	if err := types.AuthorizeTenantAPIKeyKnowledgeBases(p.ctx, kbID); err != nil {
 		return false, err
 	}
-	if (p.caller.TenantID == ownerTenantID && required == types.OrgRoleViewer) ||
-		HasKBGrant(p.ctx, kbID, ownerTenantID, required) {
+	if HasKBGrant(p.ctx, kbID, ownerTenantID, required) {
 		return true, nil
 	}
-	if p.caller.TenantID == 0 || p.caller.TenantID == ownerTenantID {
+	if p.caller.TenantID == ownerTenantID {
+		return p.checkSameTenant(kbID, accessMode, creatorID, required)
+	}
+	if p.caller.TenantID == 0 {
 		return false, nil
 	}
 	return p.shares.Check(kbID, required)
+}
+
+func (p *KBPermissions) checkSameTenant(
+	kbID, accessMode, creatorID string, required types.OrgMemberRole,
+) (bool, error) {
+	if types.NormalizeKBAccessMode(accessMode) != types.KBAccessModeRestricted {
+		return required == types.OrgRoleViewer, nil
+	}
+	// Mirrors resolveSameTenantKB in ResolveKB: workspace admins and the
+	// creator keep access; machine principals are bounded by their own scope.
+	if p.caller.Role.HasPermission(types.TenantRoleAdmin) ||
+		(creatorID != "" && creatorID == p.caller.UserID) {
+		return true, nil
+	}
+	if _, isAPIKey := types.TenantAPIKeyScopeFromContext(p.ctx); isAPIKey ||
+		p.caller.UserID == "" || types.IsSyntheticUserID(p.caller.UserID) {
+		return true, nil
+	}
+	if p.grants == nil {
+		return false, nil
+	}
+	permission, found, err := p.permissionForUser(kbID)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return false, nil
+	}
+	return permission.HasPermission(required), nil
+}
+
+func (p *KBPermissions) permissionForUser(kbID string) (types.OrgMemberRole, bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if entry, ok := p.grantCache[kbID]; ok {
+		return entry.permission, entry.found, entry.err
+	}
+	permission, found, err := p.grants.PermissionForUser(p.ctx, kbID, p.caller.UserID)
+	if p.grantCache == nil {
+		p.grantCache = make(map[string]kbGrantCacheEntry)
+	}
+	p.grantCache[kbID] = kbGrantCacheEntry{permission: permission, found: found, err: err}
+	return permission, found, err
 }

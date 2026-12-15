@@ -1,6 +1,6 @@
-# 渠道会话记录台产品化（调研与设计草案）
+# 渠道会话记录台产品化
 
-- 状态：draft
+- 状态：implemented（随 r40 发布）
 - 日期：2026-12-14
 - 负责人：梁明森
 - 关联：`tools/agent-history`（临时只读看板 nora-history，需求原型来源）
@@ -286,6 +286,10 @@ GET  /api/v1/channel-sessions/filters   # 新增：平台/Agent/时间范围等�
     否则 identities/labels 在真实数据上全部返回 unsupported。
   - `chat_id`/`chat_kind` 过滤要求空间 Admin+，且清空 per-user scope；Viewer 与 API key 不得借
     普通会话列表翻渠道转录。
+  - 三轮修正（2026-12-16）：`agent_id` 过滤与 `chat_id`/`chat_kind` 同门禁；非 Admin 的按用户
+    普通会话列表查询排除 `im_channel_sessions` 映射行，不再通过空 `sessions.user_id` 兜底
+    看到渠道会话元数据/首问标题；测试补生产形态（渠道会话 `user_id` 为空）的无过滤/Agent
+    过滤拒绝断言。
   - 单聊/群聊分类：`thread_id <> ''`，或企微用户模式（`platform=wecom` 且 `chat_id <> ''`）视为群；
     前端 `isGroupChat` 按同一规则。
   - 通讯录请求错误经 `RedactRequestError` 脱敏后再记录，避免 corpsecret/access_token 进日志。

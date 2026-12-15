@@ -61,7 +61,7 @@
           :disabled="!contentQuery.trim()"
           @click="runContentSearch"
         >
-          {{ t('console.channelSessions.searchPlaceholder') }}
+          {{ t('console.channelSessions.contentSearchAction') }}
         </t-button>
         <t-checkbox
           v-model="unresolvedOnly"
@@ -426,7 +426,12 @@ function renderAssistant(content: string): string {
   }
 }
 
+let listRequestSeq = 0
+let sessionOpenSeq = 0
+let contentSearchSeq = 0
+
 async function loadPage(nextPage: number) {
+  const seq = ++listRequestSeq
   loadingList.value = true
   listError.value = ''
   try {
@@ -439,6 +444,7 @@ async function loadPage(nextPage: number) {
       days: daysFilter.value ? Number(daysFilter.value) : undefined,
       keyword: keyword.value.trim() || undefined,
     })
+    if (seq !== listRequestSeq) return
     page.value = nextPage
     total.value = res?.total ?? res?.data?.length ?? 0
     rows.value = res?.data ?? []
@@ -447,6 +453,7 @@ async function loadPage(nextPage: number) {
     // (the directory lookup can take up to its 10s timeout).
     void loadIdentities(rows.value)
   } catch (error: any) {
+    if (seq !== listRequestSeq) return
     rows.value = []
     total.value = 0
     if (error?.status === 403) {
@@ -456,7 +463,7 @@ async function loadPage(nextPage: number) {
       MessagePlugin.error(listError.value)
     }
   } finally {
-    loadingList.value = false
+    if (seq === listRequestSeq) loadingList.value = false
   }
 }
 
@@ -472,6 +479,22 @@ async function loadIdentities(items: ChannelSessionItem[]) {
   }
 }
 
+// Remarks are stored per sender, not per session, so every loaded thread from
+// the same sender needs a fresh identity lookup after a label change.
+function sameSenderItems(sessionId: string): ChannelSessionItem[] {
+  const all = [...rows.value, ...groupSiblings.value]
+  if (selected.value) all.push(selected.value)
+  const target = all.find((item) => item.id === sessionId)
+  const senderId = target?.im_user_id
+  if (!senderId) return []
+  const seen = new Set<string>()
+  return all.filter((item) => {
+    if (item.id === sessionId || item.im_user_id !== senderId || seen.has(item.id)) return false
+    seen.add(item.id)
+    return true
+  })
+}
+
 function reloadFromFirstPage() {
   void loadPage(1)
 }
@@ -481,6 +504,7 @@ function onPageChange(next: number) {
 }
 
 async function openSession(item: ChannelSessionItem) {
+  const seq = ++sessionOpenSeq
   selected.value = item
   transcript.value = []
   groupSiblings.value = []
@@ -489,15 +513,16 @@ async function openSession(item: ChannelSessionItem) {
   const openId = item.id
   try {
     const res = await getMessageList({ session_id: item.id, limit: MESSAGE_PAGE, created_at: '' })
-    if (selected.value?.id !== openId) return
+    if (seq !== sessionOpenSeq || selected.value?.id !== openId) return
     transcript.value = [...(res?.data ?? [])].reverse()
     hasMoreMessages.value = (res?.data?.length ?? 0) >= MESSAGE_PAGE
   } catch {
+    if (seq !== sessionOpenSeq || selected.value?.id !== openId) return
     MessagePlugin.error(t('console.channelSessions.loadFailed'))
   } finally {
-    loadingMessages.value = false
+    if (seq === sessionOpenSeq) loadingMessages.value = false
   }
-  if (isGroupChat(item) && groupKey(item)) {
+  if (seq === sessionOpenSeq && isGroupChat(item) && groupKey(item)) {
     void loadGroupSiblings(item)
   }
 }
@@ -566,24 +591,29 @@ async function copySessionLink(item: ChannelSessionItem) {
 async function runContentSearch() {
   const query = contentQuery.value.trim()
   if (!query || contentSearching.value) return
+  const seq = ++contentSearchSeq
   contentSearching.value = true
   try {
     const res = await searchChannelMessages(query)
+    if (seq !== contentSearchSeq) return
     contentHits.value = res?.data?.items ?? []
     contentTotal.value = res?.data?.total ?? contentHits.value.length
     contentSearchActive.value = true
   } catch (error: any) {
+    if (seq !== contentSearchSeq) return
     MessagePlugin.error(
       error?.status === 403
         ? t('console.channelSessions.forbiddenHint')
         : t('console.channelSessions.contentSearchFailed'),
     )
   } finally {
-    contentSearching.value = false
+    if (seq === contentSearchSeq) contentSearching.value = false
   }
 }
 
 function clearContentSearch() {
+  contentSearchSeq++
+  contentSearching.value = false
   contentQuery.value = ''
   contentHits.value = []
   contentTotal.value = 0
@@ -600,6 +630,8 @@ async function openHit(hit: ChannelSearchHit) {
     updated_at: '',
     im_platform: 'wecom',
   }
+  // Leave the hits panel so the transcript pane can render for this session.
+  contentSearchActive.value = false
   await openSession(item)
   await loadIdentities([item])
 }
@@ -625,6 +657,7 @@ async function saveLabel() {
       ...identities.value,
       [target]: res.data || { display_name: name, resolved: true, source: 'label' },
     }
+    await loadIdentities(sameSenderItems(target))
     MessagePlugin.success(t('console.channelSessions.labelSaved'))
     labelDialogVisible.value = false
   } catch {
@@ -650,7 +683,7 @@ function clearLabel(item: ChannelSessionItem) {
         const next = { ...identities.value }
         delete next[item.id]
         identities.value = next
-        await loadIdentities([item])
+        await loadIdentities([item, ...sameSenderItems(item.id)])
       } catch {
         MessagePlugin.error(t('console.channelSessions.labelFailed'))
       }
@@ -764,7 +797,10 @@ onMounted(async () => {
       // nothing. Access errors fall back to the list with its own message.
       try {
         const res = await getChannelSession(sid)
-        if (res?.data) void openSession(res.data)
+        if (res?.data) {
+          void openSession(res.data)
+          void loadIdentities([res.data])
+        }
       } catch {
         MessagePlugin.error(t('console.channelSessions.loadFailed'))
       }
@@ -774,7 +810,9 @@ onMounted(async () => {
 
 </script>
 
-<style scoped>
+<style scoped lang="less">
+@import '../../components/css/chat-markdown.less';
+
 .cs-page {
   display: flex;
   flex-direction: column;
@@ -884,7 +922,7 @@ onMounted(async () => {
 .cs-row__meta {
   margin-top: 2px;
   font-size: var(--app-text-xs);
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
 }
 .cs-pagination {
   padding: 8px;
@@ -900,6 +938,7 @@ onMounted(async () => {
 }
 .cs-detail__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
@@ -936,7 +975,7 @@ onMounted(async () => {
   display: flex;
   gap: 8px;
   font-size: var(--app-text-xs);
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
   margin-bottom: 4px;
 }
 .cs-msg--user {
@@ -958,6 +997,9 @@ onMounted(async () => {
 }
 .cs-msg__content--assistant {
   background: var(--td-bg-color-secondarycontainer);
+  max-width: 92%;
+  .chat-markdown-typography();
+  .chat-markdown-images();
 }
 .cs-detail__more {
   display: flex;

@@ -43,6 +43,7 @@ export default {
       colUpdated: 'Последняя активность',
       colSessionId: 'ID сеанса',
       contentSearchPlaceholder: 'Поиск по тексту сообщений',
+      contentSearchAction: 'Искать в тексте',
       contentSearchHits: 'Совпадений в тексте: {count}',
       contentSearchEmpty: 'В тексте ничего не найдено',
       contentSearchClear: 'Сбросить поиск по тексту',

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/infrastructure/wecomcontact"
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -26,7 +27,7 @@ func (f *fakeChannelSessions) GetSession(_ context.Context, id string) (*types.S
 	if s, ok := f.sessions[id]; ok {
 		return s, nil
 	}
-	return nil, errors.New("not found")
+	return nil, apperrors.ErrSessionNotFound
 }
 
 // GetChannelSender mirrors im_channel_sessions. Existing fixtures that only set

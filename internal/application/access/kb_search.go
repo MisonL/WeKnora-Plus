@@ -48,9 +48,28 @@ func AuthorizeKBAccess(
 		if HasKBGrant(ctx, kb.ID, kb.TenantID, types.OrgRoleViewer) {
 			continue
 		}
-		_, permErr := ResolveKB(ctx, request, kb, types.OrgRoleViewer, shares, nil, grantLookups...)
+		recorded := &shareLookupRecorder{}
+		var lookup KBShareLookup
+		if shares != nil {
+			recorded.inner = shares
+			lookup = recorded
+		}
+		_, permErr := ResolveKB(ctx, request, kb, types.OrgRoleViewer, lookup, nil, grantLookups...)
 		if permErr == nil {
 			continue
+		}
+		// ResolveKB deliberately fails closed to Forbidden when the share
+		// lookup errors so an independent agent grant can still apply. Here
+		// there is no agent fallback, and an infrastructure failure must stay
+		// distinguishable from a plain permission denial.
+		if recorded.err != nil {
+			logger.ErrorWithFields(ctx, recorded.err, map[string]interface{}{
+				"caller_tenant_id": requestTenantID,
+				"kb_tenant_id":     kb.TenantID,
+				"kb_id":            kb.ID,
+				"reason":           "shared-KB permission lookup failed",
+			})
+			return apperrors.NewInternalServerError("failed to verify knowledge base access")
 		}
 		if !stderrors.Is(permErr, ErrForbidden) &&
 			!stderrors.Is(permErr, ErrNotFound) &&
@@ -72,4 +91,22 @@ func AuthorizeKBAccess(
 		return apperrors.NewNotFoundError("knowledge base not found")
 	}
 	return nil
+}
+
+// shareLookupRecorder captures organization-share lookup errors so callers
+// that must distinguish infrastructure failures from denials can inspect them
+// without changing ResolveKB's fail-closed behavior.
+type shareLookupRecorder struct {
+	inner KBShareLookup
+	err   error
+}
+
+func (r *shareLookupRecorder) CheckTenantKBPermission(
+	ctx context.Context, kbID string, tenantID uint64, role types.TenantRole,
+) (types.OrgMemberRole, bool, error) {
+	permission, shared, err := r.inner.CheckTenantKBPermission(ctx, kbID, tenantID, role)
+	if err != nil && r.err == nil {
+		r.err = err
+	}
+	return permission, shared, err
 }

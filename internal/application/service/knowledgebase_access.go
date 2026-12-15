@@ -11,11 +11,13 @@ import (
 
 // Service reads accept exact upstream grants. Otherwise cross-tenant reads
 // require a user and organization permission resolved for the original caller.
-func kbReadPermissions(ctx context.Context, shares access.KBShareLookup) *access.KBPermissions {
+func kbReadPermissions(
+	ctx context.Context, shares access.KBShareLookup, grants ...access.KBGrantLookup,
+) *access.KBPermissions {
 	if types.CallerFromContext(ctx).UserID == "" {
 		shares = nil
 	}
-	return access.NewKBPermissions(ctx, shares)
+	return access.NewKBPermissions(ctx, shares, grants...)
 }
 
 // kbWritableIDs returns the target KBs the caller may modify: those of its own
@@ -61,9 +63,12 @@ func kbWritableIDs(
 	return ids
 }
 
-func resolveKBReadTenant(ctx context.Context, kb *types.KnowledgeBase, shares access.KBShareLookup) (uint64, error) {
+func resolveKBReadTenant(
+	ctx context.Context, kb *types.KnowledgeBase, shares access.KBShareLookup,
+	grants ...access.KBGrantLookup,
+) (uint64, error) {
 	if kb != nil {
-		allowed, err := kbReadPermissions(ctx, shares).Check(kb.ID, kb.TenantID, types.OrgRoleViewer)
+		allowed, err := kbReadPermissions(ctx, shares, grants...).CheckKB(kb, types.OrgRoleViewer)
 		if err == nil && allowed {
 			return kb.TenantID, nil
 		}
@@ -114,4 +119,83 @@ func withKBWriteTenantInfo(
 		return ctx, apperrors.NewNotFoundError("知识库所属空间不存在")
 	}
 	return context.WithValue(ctx, types.TenantInfoContextKey, tenant), nil
+}
+
+// kbByIDsLookup is the narrow KB batch loader used to enrich permission checks
+// with access_mode metadata. Services whose test harnesses omit the loader keep
+// the legacy ID-only check.
+type kbByIDsLookup interface {
+	GetKnowledgeBasesByIDsOnly(ctx context.Context, ids []string) ([]*types.KnowledgeBase, error)
+}
+
+func loadKBMapByIDs(
+	ctx context.Context, lookup kbByIDsLookup, ids []string,
+) (map[string]*types.KnowledgeBase, error) {
+	out := make(map[string]*types.KnowledgeBase, len(ids))
+	if lookup == nil || len(ids) == 0 {
+		return out, nil
+	}
+	kbs, err := lookup.GetKnowledgeBasesByIDsOnly(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, kb := range kbs {
+		if kb != nil {
+			out[kb.ID] = kb
+		}
+	}
+	return out, nil
+}
+
+// checkLoadedKBReadAccess checks a KB reference using the loaded KB metadata
+// when available. A missing KB row is treated as denied.
+func checkLoadedKBReadAccess(
+	permissions *access.KBPermissions,
+	kbByID map[string]*types.KnowledgeBase,
+	kbID string,
+	tenantID uint64,
+	loaded bool,
+) bool {
+	if loaded {
+		kb := kbByID[kbID]
+		if kb == nil {
+			return false
+		}
+		allowed, err := permissions.CheckKB(kb, types.OrgRoleViewer)
+		return err == nil && allowed
+	}
+	allowed, err := permissions.Check(kbID, tenantID, types.OrgRoleViewer)
+	return err == nil && allowed
+}
+
+func uniqueKnowledgeBaseIDsFromKnowledge(rows []*types.Knowledge) []string {
+	seen := make(map[string]struct{}, len(rows))
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row == nil || row.KnowledgeBaseID == "" {
+			continue
+		}
+		if _, ok := seen[row.KnowledgeBaseID]; ok {
+			continue
+		}
+		seen[row.KnowledgeBaseID] = struct{}{}
+		ids = append(ids, row.KnowledgeBaseID)
+	}
+	return ids
+}
+
+func uniqueKnowledgeBaseIDsFromChunks(rows []*types.Chunk) []string {
+	seen := make(map[string]struct{}, len(rows))
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row == nil || row.KnowledgeBaseID == "" {
+			continue
+		}
+		if _, ok := seen[row.KnowledgeBaseID]; ok {
+			continue
+		}
+		seen[row.KnowledgeBaseID] = struct{}{}
+		ids = append(ids, row.KnowledgeBaseID)
+	}
+	return ids
 }

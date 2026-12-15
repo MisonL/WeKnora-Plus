@@ -169,12 +169,14 @@ type tenantAPIKeyUpdateRequest struct {
 	FullAccess       bool     `json:"full_access"`
 	KnowledgeBaseIDs []string `json:"knowledge_base_ids"`
 	Capabilities     []string `json:"capabilities"`
-	// AgentID optionally binds the key to one agent; empty clears the binding.
-	AgentID string `json:"agent_id"`
-	// RateLimitPerMinute and DailyQuota replace the stored limits; zero removes
-	// the respective limit.
-	RateLimitPerMinute int    `json:"rate_limit_per_minute"`
-	DailyQuota         int    `json:"daily_quota"`
+	// AgentID optionally binds the key to one agent; an empty string clears the
+	// binding and omitting it keeps the stored binding (r40 fields must not be
+	// wiped by older callers that do not send them).
+	AgentID *string `json:"agent_id"`
+	// RateLimitPerMinute and DailyQuota replace the stored limits when present;
+	// zero removes the respective limit and omission keeps the stored limit.
+	RateLimitPerMinute *int   `json:"rate_limit_per_minute"`
+	DailyQuota         *int   `json:"daily_quota"`
 	ExpiresAt          *int64 `json:"expires_at_unix"`
 }
 
@@ -748,13 +750,28 @@ func (h *TenantHandler) UpdateAPIKey(c *gin.Context) {
 		c.Error(errors.NewValidationError("Invalid request data").WithDetails(err.Error()))
 		return
 	}
-	if appErr := validateTenantAPIKeyRequest(ctx, h.kbService, tenantID, tenantAPIKeyCreateRequest(req)); appErr != nil {
+	validationReq := tenantAPIKeyCreateRequest{
+		Name: req.Name, FullAccess: req.FullAccess,
+		KnowledgeBaseIDs: req.KnowledgeBaseIDs, Capabilities: req.Capabilities,
+	}
+	if req.AgentID != nil {
+		validationReq.AgentID = *req.AgentID
+	}
+	if req.RateLimitPerMinute != nil {
+		validationReq.RateLimitPerMinute = *req.RateLimitPerMinute
+	}
+	if req.DailyQuota != nil {
+		validationReq.DailyQuota = *req.DailyQuota
+	}
+	if appErr := validateTenantAPIKeyRequest(ctx, h.kbService, tenantID, validationReq); appErr != nil {
 		c.Error(appErr)
 		return
 	}
-	if appErr := validateTenantAPIKeyAgentBinding(ctx, h.agentService, tenantID, req.AgentID); appErr != nil {
-		_ = c.Error(appErr)
-		return
+	if req.AgentID != nil {
+		if appErr := validateTenantAPIKeyAgentBinding(ctx, h.agentService, tenantID, *req.AgentID); appErr != nil {
+			_ = c.Error(appErr)
+			return
+		}
 	}
 	var expiresAt *time.Time
 	if req.ExpiresAt != nil {

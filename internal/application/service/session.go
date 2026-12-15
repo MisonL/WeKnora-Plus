@@ -156,6 +156,7 @@ type sessionService struct {
 	webSearchStateRepo    interfaces.WebSearchStateService       // Service for web search state
 	webSearchProviderRepo interfaces.WebSearchProviderRepository // Repository for web search provider entities
 	kbShareService        interfaces.KBShareService              // Service for KB sharing operations
+	kbPermissionService   interfaces.KBPermissionService         // Member grants for restricted KBs
 	suggestionRepo        interfaces.MessageSuggestionRepository
 	sandboxMgr            sandbox.Manager // Default sandbox backend; used to reclaim per-session MicroVMs on delete
 	sandboxResolver       sandbox.TenantSandboxResolver
@@ -210,6 +211,7 @@ func NewSessionService(cfg *config.Config,
 	tenantSkillRepo repository.TenantSkillRepository,
 	busyGate *SessionBusyGate,
 	backgroundWork *BackgroundWork,
+	kbPermissionService interfaces.KBPermissionService,
 ) interfaces.SessionService {
 	return &sessionService{
 		cfg:                   cfg,
@@ -225,6 +227,7 @@ func NewSessionService(cfg *config.Config,
 		webSearchStateRepo:    webSearchStateRepo,
 		webSearchProviderRepo: webSearchProviderRepo,
 		kbShareService:        kbShareService,
+		kbPermissionService:   kbPermissionService,
 		suggestionRepo:        suggestionRepo,
 		sandboxMgr:            sandboxMgr,
 		sandboxResolver:       sandboxResolver,
@@ -440,16 +443,17 @@ func (s *sessionService) ListSessions(
 	// visitor, or IM identity; everyone else stays scoped to their own principal.
 	if query.Kind == types.SessionKindAssistant {
 		query.UserID = types.SessionOwnerIDFromContext(ctx)
-	} else if query.SessionID != "" || query.ChatID != "" || query.ChatKind != "" {
-		// Chat filters address IM channel conversations, whose sessions.user_id
-		// is empty. They belong to the admin channel view: without this gate a
-		// Viewer or API-key principal could page channel transcripts through the
-		// ordinary session list. A single-session lookup (channel console deep
-		// link) shares the same admin-only boundary.
+	} else if query.SessionID != "" || query.ChatID != "" || query.ChatKind != "" || query.AgentID != "" {
+		// Channel filters (session id, chat, agent) address IM channel
+		// conversations, whose sessions.user_id is empty. They belong to the
+		// admin channel view: without this gate a Viewer or API-key principal
+		// could page channel transcripts through the ordinary session list. A
+		// single-session lookup (channel console deep link) shares the same
+		// admin-only boundary.
 		if !types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) {
 			if err := authorizeFullAccessAPIKeyRead(ctx); err != nil {
 				return nil, apperrors.NewForbiddenError(
-					"filtering sessions by chat requires tenant admin or owner role",
+					"filtering sessions by channel requires tenant admin or owner role",
 				)
 			}
 		}

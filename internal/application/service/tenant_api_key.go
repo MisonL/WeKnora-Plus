@@ -157,14 +157,32 @@ func (s *tenantAPIKeyService) UpdateAPIKey(
 		utc := expiresAt.UTC()
 		expiresAt = &utc
 	}
+	existing, err := s.repo.GetAPIKeyByID(ctx, req.TenantID, req.APIKeyID)
+	if err != nil {
+		return nil, err
+	}
+	// r40 added agent binding and limits to PUT; older callers that omit them
+	// must keep the stored values instead of silently clearing them.
+	agentID := existing.AgentID
+	if req.AgentID != nil {
+		agentID = strings.TrimSpace(*req.AgentID)
+	}
+	rateLimit := existing.RateLimitPerMinute
+	if req.RateLimitPerMinute != nil {
+		rateLimit = *req.RateLimitPerMinute
+	}
+	dailyQuota := existing.DailyQuota
+	if req.DailyQuota != nil {
+		dailyQuota = *req.DailyQuota
+	}
 	key := &types.TenantAPIKey{
 		Name:               name,
 		FullAccess:         req.FullAccess,
 		KnowledgeBaseIDs:   normalizeAPIKeyIDs(req.KnowledgeBaseIDs),
 		Capabilities:       capabilities,
-		AgentID:            strings.TrimSpace(req.AgentID),
-		RateLimitPerMinute: req.RateLimitPerMinute,
-		DailyQuota:         req.DailyQuota,
+		AgentID:            agentID,
+		RateLimitPerMinute: rateLimit,
+		DailyQuota:         dailyQuota,
 		ExpiresAt:          expiresAt,
 	}
 	if key.FullAccess {

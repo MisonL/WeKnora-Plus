@@ -43,6 +43,7 @@ export default {
       colUpdated: '최근 활동',
       colSessionId: '세션 ID',
       contentSearchPlaceholder: '메시지 본문 검색',
+      contentSearchAction: '본문 검색',
       contentSearchHits: '본문 일치 {count}건',
       contentSearchEmpty: '일치하는 본문이 없습니다',
       contentSearchClear: '본문 검색 해제',

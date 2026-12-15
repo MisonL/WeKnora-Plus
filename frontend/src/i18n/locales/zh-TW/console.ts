@@ -43,6 +43,7 @@ export default {
       colUpdated: '最後活躍',
       colSessionId: '會話 ID',
       contentSearchPlaceholder: '搜尋會話正文',
+      contentSearchAction: '搜尋正文',
       contentSearchHits: '正文命中 {count} 筆',
       contentSearchEmpty: '沒有符合的正文',
       contentSearchClear: '結束正文搜尋',

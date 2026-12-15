@@ -27,14 +27,15 @@
   均带 `DEFAULT 0`，旧密钥行为不变。
 - 鉴权上下文：`middleware.Auth` 构造 `TenantAPIKeyScope` 时带上两项限额。
 - 执行点：`middleware.APIKeyRateLimit` 挂在 `/api/v1` 组、`APIKeyRouteAuthorizer`
-  之后，因此无权限路由不会消耗额度；JWT 请求直接放行。
+  之后，因此无权限路由不会消耗额度；`/files` 文件代理上挂在
+  `AllowFileServeAPIKey` 之后，同一把 key 的文件读取也受限额约束；JWT 请求直接放行。
 - 限流器复用 `internal/ratelimit`（Redis 滑动窗口 + 进程内兜底），Redis 不可用时
   退化为单实例内存计数。
 - 管理接口：创建/更新接受两项限额（负值或超过上限（每分钟 10000、每 24 小时 100000）拒绝，400）；列表/详情返回。
 
 ## 边界
 
-- 只覆盖 `/api/v1`。文件代理等非 `/api/v1` 路由不受密钥级限额约束。
+- 覆盖 `/api/v1` 组与 `/files` 文件代理；`/embed`、`/r/` 等路由走各自的限流/鉴权，不在此限额内。
 - 每日窗口为滚动 24 小时，和报表里的「自然日」口径不同。
 - 限流键按密钥 ID，跨租户共用同一 Redis 前缀但不冲突。
 
@@ -42,6 +43,7 @@
 
 - `internal/middleware`：无 scope/无限额放行；每分钟与每日超限返回 429 与
   `Retry-After`；不同密钥额度互不影响。
+- `internal/router`：`/files` 第二次请求返回 429 且带 `Retry-After`（`router_files_test.go`）。
 - `internal/handler`：限额取值边界校验。
 - `internal/application/service`：创建、更新、轮换携带限额。
 - `internal/database`：SQLite 迁移到 63 并具备新列。

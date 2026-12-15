@@ -197,23 +197,30 @@ function onModeChange(value: unknown) {
   })
 }
 
+let memberSearchSeq = 0
+
 async function searchMembers(keyword: string) {
-  const tenantId = authStore.selectedTenantId
+  const tenantId = authStore.effectiveTenantId
   if (!tenantId) return
+  const seq = ++memberSearchSeq
   memberLoading.value = true
   try {
     const resp = await listMembers(tenantId, { q: keyword?.trim() || undefined, page_size: 20 })
+    if (seq !== memberSearchSeq) return
     const granted = new Set(grants.value.map((grant) => grant.user_id))
     memberOptions.value = (resp.data?.members || [])
       .filter((member) => !granted.has(member.user_id))
       .map((member) => ({
         value: member.user_id,
-        label: member.username ? `${member.username}（${member.email}）` : member.email,
+        label:
+          member.username && member.email
+            ? `${member.username}（${member.email}）`
+            : member.username || member.email || member.user_id,
       }))
   } catch {
-    memberOptions.value = []
+    if (seq === memberSearchSeq) memberOptions.value = []
   } finally {
-    memberLoading.value = false
+    if (seq === memberSearchSeq) memberLoading.value = false
   }
 }
 
@@ -307,7 +314,7 @@ watch(() => props.kbId, loadAccess, { immediate: true })
   margin: 0;
   font-size: var(--app-text-sm);
   line-height: 20px;
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
 }
 
 .kb-access-mode {
@@ -370,7 +377,7 @@ watch(() => props.kbId, loadAccess, { immediate: true })
   padding: 20px 0;
   text-align: center;
   font-size: var(--app-text-sm);
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
 }
 
 .kb-access-list {

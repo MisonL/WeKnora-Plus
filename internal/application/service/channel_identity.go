@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/infrastructure/wecomcontact"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -216,10 +217,13 @@ func (s *ChannelIdentityService) SessionExists(ctx context.Context, sessionID st
 		return false, nil
 	}
 	session, err := s.sessions.GetSession(ctx, sessionID)
-	if err != nil || session == nil {
-		return false, nil
+	if err != nil {
+		if errors.Is(err, apperrors.ErrSessionNotFound) {
+			return false, nil
+		}
+		return false, err
 	}
-	return true, nil
+	return session != nil, nil
 }
 
 // SetLabel stores an operator remark for the sender of sessionID and returns
@@ -280,11 +284,23 @@ func (s *ChannelIdentityService) labelTarget(
 		return "", 0, errors.New("session id is required")
 	}
 	session, err := s.sessions.GetSession(ctx, sessionID)
-	if err != nil || session == nil {
+	if err != nil {
+		if errors.Is(err, apperrors.ErrSessionNotFound) {
+			return "", 0, ErrChannelSessionNotFound
+		}
+		return "", 0, err
+	}
+	if session == nil {
 		return "", 0, ErrChannelSessionNotFound
 	}
 	platform, senderID, err := s.sessions.GetChannelSender(ctx, sessionID)
-	if err != nil || platform != "wecom" || strings.TrimSpace(senderID) == "" {
+	if err != nil {
+		if errors.Is(err, apperrors.ErrSessionNotFound) {
+			return "", 0, ErrChannelLabelUnsupported
+		}
+		return "", 0, err
+	}
+	if platform != "wecom" || strings.TrimSpace(senderID) == "" {
 		return "", 0, ErrChannelLabelUnsupported
 	}
 	tenantID, ok := types.TenantIDFromContext(ctx)

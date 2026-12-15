@@ -223,6 +223,14 @@ func (r *sessionRepository) QueryPaged(
 			db = db.Where("s.user_id = ? AND s.user_id <> ''", q.UserID)
 		} else if q.UserID != "" {
 			db = db.Where("(s.user_id = ? OR s.user_id IS NULL OR s.user_id = '')", q.UserID)
+			// IM channel sessions leave sessions.user_id empty, so the legacy
+			// ownerless fallback above would otherwise expose channel rows to
+			// every unfiltered per-user listing. Channel traffic is only
+			// visible through the admin-gated source/channel filters.
+			if strings.TrimSpace(q.Source) == "" {
+				db = db.Where(
+					"NOT EXISTS (SELECT 1 FROM im_channel_sessions ics_owner WHERE ics_owner.session_id = s.id)")
+			}
 		}
 		// Skill image maintenance runs in a real session so its transcript can
 		// be read back, but it is not a conversation. Excluding it here rather

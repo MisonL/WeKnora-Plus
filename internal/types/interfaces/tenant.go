@@ -106,12 +106,13 @@ type TenantAPIKeyUpdateRequest struct {
 	FullAccess       bool
 	KnowledgeBaseIDs []string
 	Capabilities     []string
-	// AgentID optionally binds the key to one agent; empty clears the binding.
-	AgentID string
-	// RateLimitPerMinute and DailyQuota replace the stored limits; 0 removes
-	// that limit.
-	RateLimitPerMinute int
-	DailyQuota         int
+	// AgentID optionally binds the key to one agent; a non-nil empty string
+	// clears the binding and nil keeps the stored binding.
+	AgentID *string
+	// RateLimitPerMinute and DailyQuota replace the stored limits when non-nil;
+	// a non-nil zero removes that limit and nil keeps the stored limit.
+	RateLimitPerMinute *int
+	DailyQuota         *int
 	ExpiresAt          *time.Time
 }
 

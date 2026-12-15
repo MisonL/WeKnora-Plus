@@ -150,13 +150,16 @@ func TestTenantAPIKeyServiceUpdateNormalizesConfiguration(t *testing.T) {
 	}
 
 	expiresAt := time.Date(2026, 9, 1, 12, 0, 0, 0, time.FixedZone("UTC+8", 8*60*60))
+	agentID := " agent-a "
+	rateLimit := 60
+	dailyQuota := 5000
 	updated, err := svc.UpdateAPIKey(ctx, interfaces.TenantAPIKeyUpdateRequest{
 		TenantID: 42, APIKeyID: created.APIKey.ID,
 		Name: " updated ", Capabilities: []string{"retrieve", "chat", "retrieve"},
 		KnowledgeBaseIDs:   []string{" kb-1 ", "", "kb-2", "kb-1"},
-		AgentID:            " agent-a ",
-		RateLimitPerMinute: 60,
-		DailyQuota:         5000,
+		AgentID:            &agentID,
+		RateLimitPerMinute: &rateLimit,
+		DailyQuota:         &dailyQuota,
 		ExpiresAt:          &expiresAt,
 	})
 	if err != nil {
@@ -191,6 +194,26 @@ func TestTenantAPIKeyServiceUpdateNormalizesConfiguration(t *testing.T) {
 	if !full.FullAccess || len(full.KnowledgeBaseIDs) != 0 || len(full.Capabilities) != 0 {
 		t.Fatalf("full access scope = full:%v kbs:%v caps:%v, want true/empty/empty",
 			full.FullAccess, full.KnowledgeBaseIDs, full.Capabilities)
+	}
+	// Omitting the r40 fields keeps the stored binding and limits.
+	if full.AgentID != "agent-a" || full.RateLimitPerMinute != 60 || full.DailyQuota != 5000 {
+		t.Fatalf("omitted fields lost: agent=%q limits=%d/%d, want agent-a 60/5000",
+			full.AgentID, full.RateLimitPerMinute, full.DailyQuota)
+	}
+
+	// Sending explicit empty/zero clears the same fields.
+	empty := ""
+	zero := 0
+	cleared, err := svc.UpdateAPIKey(ctx, interfaces.TenantAPIKeyUpdateRequest{
+		TenantID: 42, APIKeyID: created.APIKey.ID, Name: "full", FullAccess: true,
+		AgentID: &empty, RateLimitPerMinute: &zero, DailyQuota: &zero,
+	})
+	if err != nil {
+		t.Fatalf("clearing r40 fields returned error: %v", err)
+	}
+	if cleared.AgentID != "" || cleared.RateLimitPerMinute != 0 || cleared.DailyQuota != 0 {
+		t.Fatalf("explicit clear = agent:%q limits:%d/%d, want empty/0/0",
+			cleared.AgentID, cleared.RateLimitPerMinute, cleared.DailyQuota)
 	}
 }
 

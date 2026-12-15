@@ -43,6 +43,7 @@ export default {
       colUpdated: '最后活跃',
       colSessionId: '会话 ID',
       contentSearchPlaceholder: '搜索会话正文',
+      contentSearchAction: '搜索正文',
       contentSearchHits: '正文命中 {count} 条',
       contentSearchEmpty: '没有匹配的正文',
       contentSearchClear: '退出正文搜索',
