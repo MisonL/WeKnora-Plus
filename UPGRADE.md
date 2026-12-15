@@ -37,6 +37,32 @@ image-only rollback: revert the image tags and restart the app/UI containers.
    backup. Large upstream migrations are usually not downward compatible; do
    not assume the old image can run against the new schema.
 
+## r40 (channel console, API-key limits, per-KB permissions) — additive migrations
+
+r40 adds four additive migrations: 000147 (API-key agent binding column),
+000148 (API-key per-minute/daily limits), 000149 (the `kb_grants` table for
+member access to restricted libraries) and 000150 (the `im_contact_labels`
+table for operator remarks on channel senders). SQLite mirrors are 062–065.
+No existing column is rewritten and no stored value changes meaning.
+
+- Before deploy: back up `/opt/nora/.env`, the PostgreSQL database, and record
+  the current r39 image tags/digests and DB version 146/061.
+- Upgrade: change `NORA_IMAGE_TAG`/`NORA_UI_IMAGE_TAG`, then
+  `bin/nora-up.sh up -d --no-deps app frontend`. Migrations run at boot.
+  Verify `/system/info` reports `0.9.1-r40` with DB 150, and check the two
+  WeCom long connections and the channel console pages.
+- Preferred rollback: restore the pre-r40 database dump and the r39 images, as
+  in the full state-restore procedure above.
+- Emergency image swap: because the four migrations are additive, an r39 image
+  can run against the r40 schema with `AUTO_MIGRATE=false`. Stop the app, set
+  `AUTO_MIGRATE=false`, restore the r39 image tags, and restart. Channel
+  remarks, member grants and API-key limits written by r40 are simply not read
+  by r39; re-upgrading replays the same additive migrations and keeps them.
+  Do not use this path if any later release adds a destructive migration.
+- Gate check: `scripts/validate-release.sh --rollback weknora-plus-v0.9.1-r39`
+  reports a migration diff, so the image-only default does not apply; use
+  either rollback path above deliberately.
+
 ## r34 (WeKnora-Plus rename) — image-only rollback
 
 r34 changes branding, release identity, CI, Helm overlays, license packaging,

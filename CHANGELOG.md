@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [WeKnora-Plus r40] - 2026-12-15
+
 ### New
 
 - **An integration credential can be limited to one assistant** — When a connected system should only ever reach a single assistant, its credential can now be pinned to that assistant on the API keys page. A pinned credential cannot start a conversation with any other assistant, cannot fall back to the workspace default by leaving the assistant out of the request, and cannot reach a shared assistant. Credentials created before this release keep today's open behaviour until they are pinned, and clearing the pin restores it.
