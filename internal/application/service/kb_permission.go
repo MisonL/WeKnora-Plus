@@ -189,6 +189,12 @@ func (s *kbPermissionService) FilterVisible(
 	if _, isAPIKey := types.TenantAPIKeyScopeFromContext(ctx); isAPIKey {
 		return kbs, nil
 	}
+	// Embed channels stay outside the restricted-mode tightening this round
+	// (docs/specs/2026-12-14-per-kb-permissions.md); the channel/agent scope
+	// owns their visibility.
+	if types.PrincipalAuthSourceFromContext(ctx) == types.AuthSourceEmbed {
+		return kbs, nil
+	}
 	if caller.UserID == "" || types.IsSyntheticUserID(caller.UserID) ||
 		caller.Role.HasPermission(types.TenantRoleAdmin) {
 		return kbs, nil

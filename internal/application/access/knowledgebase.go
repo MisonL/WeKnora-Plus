@@ -209,6 +209,16 @@ func resolveSameTenantKB(
 		access, err := grant(types.OrgRoleAdmin)
 		return access, true, err
 	}
+	// Embed channels stay outside the restricted-mode tightening this round
+	// (docs/specs/2026-12-14-per-kb-permissions.md): read-only viewer access,
+	// never write.
+	if types.PrincipalAuthSourceFromContext(ctx) == types.AuthSourceEmbed {
+		if required != types.OrgRoleViewer {
+			return nil, true, ErrForbidden
+		}
+		access, err := grant(types.OrgRoleViewer)
+		return access, true, err
+	}
 	// Workspace admins and the creator manage every restricted KB. Machine
 	// principals (API keys, synthetic/system callers) keep their existing
 	// path: their scope is enforced by the API-key allowlist and the service

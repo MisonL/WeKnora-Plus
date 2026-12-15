@@ -546,7 +546,7 @@ func (s *sessionService) buildSearchTargets(
 				continue
 			}
 			// Track KB -> TenantID mapping from knowledge items
-			if kbTenantMap[k.KnowledgeBaseID] == 0 {
+			if _, seen := kbTenantMap[k.KnowledgeBaseID]; !seen {
 				kbTenantMap[k.KnowledgeBaseID] = k.TenantID
 			}
 			// Skip if this KB is already fully searched without a tag scope.
@@ -561,9 +561,12 @@ func (s *sessionService) buildSearchTargets(
 			if len(tagIDsByKB[kbID]) > 0 {
 				continue
 			}
-			kbTenant := kbTenantMap[kbID]
+			kbTenant, seen := kbTenantMap[kbID]
+			if !seen {
+				kbTenant = tenantID // fallback for knowledge-only targets
+			}
 			if kbTenant == 0 {
-				kbTenant = tenantID // fallback
+				continue
 			}
 			targets = append(targets, &types.SearchTarget{
 				Type:                    types.SearchTargetTypeKnowledge,
@@ -586,10 +589,7 @@ func (s *sessionService) buildSearchTargets(
 		kb := kbByID[kbID]
 		explicitKnowledgeIDs := uniqueNonEmptyStrings(kbToKnowledgeIDs[kbID])
 
-		useDocumentTagResolution := kb == nil || kb.Type != types.KnowledgeBaseTypeFAQ
-		if kb == nil {
-			logger.Warnf(ctx, "Knowledge base metadata missing for tag scope, kb_id=%s, using document tag resolution", kbID)
-		}
+		useDocumentTagResolution := kb.Type != types.KnowledgeBaseTypeFAQ
 		if useDocumentTagResolution {
 			tagKnowledgeIDs, err := s.knowledgeService.ListKnowledgeIDsByTagIDs(ctx, kbTenant, kbID, tagIDs)
 			if err != nil {

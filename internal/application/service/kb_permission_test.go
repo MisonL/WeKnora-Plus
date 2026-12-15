@@ -220,4 +220,10 @@ func TestKBPermissionFilterVisible(t *testing.T) {
 	if err != nil || len(visible) != len(kbs) {
 		t.Fatalf("machine visible = %d (err %v), want all %d", len(visible), err, len(kbs))
 	}
+	embedCtx := types.WithPrincipalAuthSource(ctx, types.AuthSourceEmbed)
+	embedCaller := types.Caller{TenantID: 42, UserID: "embed-ch1", Role: types.TenantRoleViewer}
+	visible, err = svc.FilterVisible(embedCtx, kbs, embedCaller)
+	if err != nil || len(visible) != len(kbs) {
+		t.Fatalf("embed visible = %d (err %v), want all %d", len(visible), err, len(kbs))
+	}
 }

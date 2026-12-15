@@ -150,4 +150,13 @@ func TestKBPermissionsCheckWriteKBHonorsRestrictedGrants(t *testing.T) {
 	if err != nil || writable {
 		t.Fatalf("embed write = %v, %v; want denied", writable, err)
 	}
+
+	caller := types.Caller{TenantID: 42, UserID: "embed-ch1", Role: types.TenantRoleViewer}
+	grant, err := ResolveKB(embedCtx, KBRequest{Caller: caller}, kb, types.OrgRoleViewer, nil, nil)
+	if err != nil || grant == nil {
+		t.Fatalf("ResolveKB embed viewer = %v, %v; want allowed", grant, err)
+	}
+	if _, err := ResolveKB(embedCtx, KBRequest{Caller: caller}, kb, types.OrgRoleEditor, nil, nil); err == nil {
+		t.Fatal("ResolveKB embed editor must be denied")
+	}
 }

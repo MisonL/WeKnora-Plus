@@ -19,6 +19,17 @@ func (s *restrictedKBListService) ListKnowledgeBases(context.Context) ([]*types.
 	return s.kbs, nil
 }
 
+func (s *restrictedKBListService) GetKnowledgeBaseByIDOnly(
+	_ context.Context, id string,
+) (*types.KnowledgeBase, error) {
+	for _, kb := range s.kbs {
+		if kb.ID == id {
+			return kb, nil
+		}
+	}
+	return nil, errors.New("not found")
+}
+
 func (s *restrictedKBListService) GetKnowledgeBasesByIDsOnly(
 	_ context.Context, ids []string,
 ) ([]*types.KnowledgeBase, error) {
@@ -95,6 +106,21 @@ func TestRestrictedKBMetadataErrorFailsClosed(t *testing.T) {
 	groups := agentSvc.groupKBIDsByEffectiveTenant(viewerCtx,
 		[]string{"kb-open", "kb-secret", "kb-granted"})
 	require.Empty(t, groups, "metadata errors must not fall back to caller-tenant suggestions")
+}
+
+func TestSuggestionEmbedAuthorizedForRestrictedKB(t *testing.T) {
+	_, kbService, grants := restrictedKBFixture()
+	svc := &customAgentService{
+		kbService:           kbService,
+		kbPermissionService: grants,
+	}
+	embedCtx := restrictedCallerContext(types.TenantRoleViewer, "embed-ch1")
+	embedCtx = types.WithPrincipalAuthSource(embedCtx, types.AuthSourceEmbed)
+	require.NoError(t, svc.authorizeSuggestionTargets(embedCtx, []string{"kb-secret"}, nil, nil),
+		"embed suggested-question targets keep prior read access to restricted KBs")
+
+	memberCtx := restrictedCallerContext(types.TenantRoleViewer, "member")
+	require.Error(t, svc.authorizeSuggestionTargets(memberCtx, []string{"kb-secret"}, nil, nil))
 }
 
 func TestRestrictedKBEmbedKeepsExistingReadAccess(t *testing.T) {

@@ -119,7 +119,8 @@
   `KBPermissions.CheckWriteKB` 判定（同空间 restricted 需 Admin/creator/机器主体或
   Editor 成员授权，viewer grant 不能经智能体 wiki 工具获得写权限）；元数据加载失败
   时 fail closed（不再回退到 caller 租户）；embed 渠道按本节「本期不做」保持原有
-  只读放行，不随 restricted 收紧。
+  只读放行，不随 restricted 收紧（`KBPermissions`、`ResolveKB`、`FilterVisible`
+  同步豁免）。
 
 ## 影响面（实现前逐项核对）
 

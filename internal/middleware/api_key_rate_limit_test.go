@@ -128,6 +128,7 @@ func TestAPIKeyRateLimitBudgetsArePerKey(t *testing.T) {
 }
 
 func TestAPIKeyRateLimitUsesRedisBudget(t *testing.T) {
+	t.Setenv("WEKNORA_REDIS_NAMESPACE", "")
 	mini := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: mini.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
