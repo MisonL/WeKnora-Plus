@@ -78,7 +78,12 @@ func (h *Handler) TranscribeVoiceInput(c *gin.Context) {
 		_ = c.Error(apperrors.NewBadRequestError("agent_id is required"))
 		return
 	}
-	agent, resourceTenantID, _ := h.resolveAgent(ctx, c, agentID, sourceTenantID)
+	effectiveAgentID, bindErr := types.EnforceTenantAPIKeyAgentBinding(ctx, agentID, sourceTenantID)
+	if bindErr != nil {
+		_ = c.Error(bindErr)
+		return
+	}
+	agent, resourceTenantID, _ := h.resolveAgent(ctx, c, effectiveAgentID, sourceTenantID)
 	if agent == nil {
 		_ = c.Error(apperrors.NewNotFoundError("Agent not found"))
 		return

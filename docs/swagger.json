@@ -3430,6 +3430,298 @@
                 "x-agent-hint": "Lists an automation's runs, newest first, with status, error and the start of the answer."
             }
         },
+        "/channel-sessions": {
+            "get": {
+                "description": "分页列出企微渠道会话，支持 Agent、关键字、群/单聊与最近 N 天筛选。JWT 需要空间管理员，API key 需要 full-access。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "渠道会话"
+                ],
+                "summary": "列出企微渠道会话",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "页码",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "每页数量（最多 100）",
+                        "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按 Agent 过滤",
+                        "name": "agent_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "标题关键字",
+                        "name": "keyword",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按群/单聊 ID 过滤",
+                        "name": "chat_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "direct 或 group",
+                        "name": "chat_kind",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "最近 N 天（1-365）",
+                        "name": "days",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.ChannelSessionListResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "需要空间管理员或 full-access API key",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/channel-sessions/exports": {
+            "post": {
+                "description": "管理员在渠道会话台导出 CSV 或单会话 Markdown/JSON 时上报一条审计事件（记录操作人、会话与条数）。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "渠道会话"
+                ],
+                "summary": "记录渠道会话导出审计",
+                "parameters": [
+                    {
+                        "description": "{kind, session_id, count}",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.ChannelExportRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "已记录",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "400": {
+                        "description": "参数错误",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "需要空间管理员权限",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/channel-sessions/identities": {
+            "get": {
+                "description": "把企微渠道会话的加密 open_userid 解析为成员姓名（仅管理员）。未配置通讯录应用、\n成员不在应用可见范围或解析失败时返回 reason，前端按未解析展示。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "渠道会话"
+                ],
+                "summary": "批量解析渠道会话发送人身份",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "会话 ID 列表（逗号分隔，最多 50 个）",
+                        "name": "ids",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.ChannelIdentityResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "请求参数错误",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "需要空间管理员权限",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/channel-sessions/labels": {
+            "put": {
+                "description": "给渠道会话的发送人设置一个仅管理员可见的备注名，优先于企微通讯录解析结果（仅管理员）。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "渠道会话"
+                ],
+                "summary": "设置渠道会话发送人备注名",
+                "parameters": [
+                    {
+                        "description": "{session_id, display_name}",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.SetChannelLabelRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "备注已保存",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.ChannelLabelResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "参数错误或该会话无法解析发送人",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "需要空间管理员权限",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "404": {
+                        "description": "会话不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/channel-sessions/labels/{session_id}": {
+            "delete": {
+                "description": "移除某个渠道会话发送人的备注名，之后回退到企微通讯录解析（仅管理员）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "渠道会话"
+                ],
+                "summary": "清除渠道会话发送人备注名",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "会话 ID",
+                        "name": "session_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "已清除或本来就没有",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.ClearChannelLabelResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "需要空间管理员权限",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "404": {
+                        "description": "会话不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/channel-sessions/{session_id}": {
+            "get": {
+                "description": "按会话 ID 打开一条企微渠道会话（用于复制链接深链），返回与列表一致的行（仅管理员）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "渠道会话"
+                ],
+                "summary": "获取单个渠道会话",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "会话 ID",
+                        "name": "session_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.ChannelSessionResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "需要空间管理员权限",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "404": {
+                        "description": "会话不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
         "/chunker/preview": {
             "post": {
                 "description": "对提交的文本运行自适应分块器并返回分块预览，不写入数据库不生成 embedding。文本最大 64k 字符",
@@ -6915,6 +7207,88 @@
                 "x-agent-hint": "Changes the settings you send; a field left out is kept, including one indexing flag or one chunking field. Model ids come from model.list. embedding_model_id cannot change after documents exist. vector_store_id cannot be changed. Parsing settings (strategy, enable_parent_child, parent_chunk_size, child_chunk_size, VLM/ASR and question_generation_enabled/question_count) affect future parses; existing documents need an explicit knowledge.reparse or knowledge.batch_reparse. Read current settings first. For parser routing send parser_file_types and parser_engine from knowledge_base.list_parser_engines; empty parser_engine restores defaults. Use image_pipeline=smartocr for adaptive OCR, or default plus image_caption_enabled/image_ocr_enabled for manual image processing. Graph node types stay in the knowledge base editor."
             }
         },
+        "/knowledge-bases/{id}/access": {
+            "get": {
+                "description": "返回知识库的访问模式与成员授权列表（仅空间管理员与知识库创建者）",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "知识库"
+                ],
+                "summary": "查看知识库访问权限",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "知识库 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
+        "/knowledge-bases/{id}/access-mode": {
+            "patch": {
+                "description": "workspace（空间内全部可见，默认）或 restricted（仅管理员、创建者与授权成员可见）",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "知识库"
+                ],
+                "summary": "切换知识库访问模式",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "知识库 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "访问模式",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.kbAccessModeRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
         "/knowledge-bases/{id}/activity": {
             "get": {
                 "description": "返回知识库的重要变更与后台任务入口。仅知识库创建者或所属空间管理员可读，共享空间不可读。\n按 id 倒序；把 next_cursor 作为 after_id 取下一页，返回空列表表示没有更多。",
@@ -8106,6 +8480,99 @@
                     },
                     {
                         "ApiKeyAuth": []
+                    }
+                ]
+            }
+        },
+        "/knowledge-bases/{id}/grants/{user_id}": {
+            "put": {
+                "description": "给成员授予 viewer 或 editor 权限（仅空间管理员）",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "知识库"
+                ],
+                "summary": "新增或修改知识库成员权限",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "知识库 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "成员 ID",
+                        "name": "user_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "权限",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.kbGrantUpsertRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            },
+            "delete": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "知识库"
+                ],
+                "summary": "移除知识库成员权限",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "知识库 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "成员 ID",
+                        "name": "user_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
                     }
                 ]
             }
@@ -19152,6 +19619,30 @@
                         "description": "按 Agent 过滤（仅对 IM 会话生效）",
                         "name": "agent_id",
                         "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按 IM 会话所在群/单聊 ID 过滤（渠道会话台同群提问人）",
+                        "name": "chat_id",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "direct",
+                            "group"
+                        ],
+                        "type": "string",
+                        "description": "IM 会话类型过滤：direct 单聊 / group 群聊",
+                        "name": "chat_kind",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 365,
+                        "minimum": 1,
+                        "type": "integer",
+                        "description": "仅返回最近 N 天内活跃的会话（1-365）",
+                        "name": "days",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -26197,6 +26688,24 @@
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_application_service.ChannelIdentity": {
+            "type": "object",
+            "properties": {
+                "display_name": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "resolved": {
+                    "type": "boolean"
+                },
+                "source": {
+                    "description": "Source marks where the name came from: \"label\" for an operator-assigned\nremark, empty for the WeCom directory lookup.",
+                    "type": "string"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_application_service.ConfigEnvGroup": {
             "type": "object",
             "properties": {
@@ -28487,7 +28996,15 @@
                 "kb.share_added",
                 "kb.share_permission_changed",
                 "kb.share_removed",
+                "kb.access_mode_changed",
+                "kb.grant_added",
+                "kb.grant_permission_changed",
+                "kb.grant_removed",
                 "wiki.content_changed",
+                "channel.label_set",
+                "channel.label_cleared",
+                "channel.messages_searched",
+                "channel.exported",
                 "faq.import_started",
                 "faq.import_completed",
                 "faq.import_failed"
@@ -28557,7 +29074,15 @@
                 "AuditActionKBShareAdded",
                 "AuditActionKBSharePermissionChanged",
                 "AuditActionKBShareRemoved",
+                "AuditActionKBAccessModeChanged",
+                "AuditActionKBGrantAdded",
+                "AuditActionKBGrantPermissionChanged",
+                "AuditActionKBGrantRemoved",
                 "AuditActionWikiContentChanged",
+                "AuditActionChannelLabelSet",
+                "AuditActionChannelLabelCleared",
+                "AuditActionChannelMessagesSearched",
+                "AuditActionChannelExported",
                 "AuditActionFAQImportStarted",
                 "AuditActionFAQImportCompleted",
                 "AuditActionFAQImportFailed"
@@ -32298,6 +32823,14 @@
                 "name"
             ],
             "properties": {
+                "access_mode": {
+                    "description": "AccessMode is \"workspace\" (default; every workspace member may read) or\n\"restricted\" (only Admin/Owner, the creator, and explicit member grants).\nIt only affects reads inside the owning workspace; cross-tenant sharing\nstill goes through organization shares.",
+                    "type": "string",
+                    "enum": [
+                        "workspace",
+                        "restricted"
+                    ]
+                },
                 "asr_config": {
                     "description": "ASR config (Automatic Speech Recognition)",
                     "allOf": [
@@ -40157,6 +40690,96 @@
                 }
             }
         },
+        "internal_handler.ChannelExportRequest": {
+            "type": "object",
+            "required": [
+                "kind"
+            ],
+            "properties": {
+                "count": {
+                    "description": "Number of rows or messages included in the export.",
+                    "type": "integer"
+                },
+                "kind": {
+                    "description": "One of csv / markdown / json.",
+                    "type": "string"
+                },
+                "session_id": {
+                    "description": "Session id for single-transcript exports; empty for list CSV.",
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.ChannelIdentityResponse": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_service.ChannelIdentity"
+                    }
+                },
+                "success": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "internal_handler.ChannelLabelResponse": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_service.ChannelIdentity"
+                },
+                "success": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "internal_handler.ChannelSessionListResponse": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.SessionListItem"
+                    }
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
+                },
+                "success": {
+                    "type": "boolean"
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_handler.ChannelSessionResponse": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.SessionListItem"
+                },
+                "success": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "internal_handler.ClearChannelLabelResponse": {
+            "type": "object",
+            "properties": {
+                "removed": {
+                    "type": "boolean"
+                },
+                "success": {
+                    "type": "boolean"
+                }
+            }
+        },
         "internal_handler.ClearResponse": {
             "type": "object",
             "properties": {
@@ -41399,6 +42022,14 @@
                 "name"
             ],
             "properties": {
+                "access_mode": {
+                    "description": "AccessMode is \"workspace\" (default; every workspace member may read) or\n\"restricted\" (only Admin/Owner, the creator, and explicit member grants).\nIt only affects reads inside the owning workspace; cross-tenant sharing\nstill goes through organization shares.",
+                    "type": "string",
+                    "enum": [
+                        "workspace",
+                        "restricted"
+                    ]
+                },
                 "asr_config": {
                     "description": "ASR config (Automatic Speech Recognition)",
                     "allOf": [
@@ -43456,6 +44087,13 @@
                     "type": "string",
                     "x-agent": true
                 },
+                "scope": {
+                    "description": "Search scope: empty = the caller's own sessions; \"channel\" = admin\nchannel-console search over IM transcripts (Admin+/Owner only).",
+                    "type": "string",
+                    "enum": [
+                        "channel"
+                    ]
+                },
                 "session_ids": {
                     "description": "Filter by specific session IDs (optional)",
                     "type": "array",
@@ -43502,6 +44140,23 @@
                     "type": "integer"
                 },
                 "query": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.SetChannelLabelRequest": {
+            "type": "object",
+            "required": [
+                "display_name",
+                "session_id"
+            ],
+            "properties": {
+                "display_name": {
+                    "description": "Operator-assigned display name, 1-64 visible characters.",
+                    "type": "string"
+                },
+                "session_id": {
+                    "description": "Session whose sender receives the remark (the sender is resolved from\nthe session server-side; the raw open_userid is never accepted).",
                     "type": "string"
                 }
             }
@@ -44881,6 +45536,22 @@
                 }
             }
         },
+        "internal_handler.kbAccessModeRequest": {
+            "type": "object",
+            "properties": {
+                "access_mode": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.kbGrantUpsertRequest": {
+            "type": "object",
+            "properties": {
+                "permission": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.OrgMemberRole"
+                }
+            }
+        },
         "internal_handler.meEnvVarRequest": {
             "type": "object",
             "properties": {
@@ -45191,6 +45862,9 @@
         "internal_handler.tenantAPIKeyCreateResponse": {
             "type": "object",
             "properties": {
+                "agent_id": {
+                    "type": "string"
+                },
                 "api_key": {
                     "type": "string"
                 },
@@ -45202,6 +45876,9 @@
                 },
                 "created_at": {
                     "type": "string"
+                },
+                "daily_quota": {
+                    "type": "integer"
                 },
                 "expires_at": {
                     "type": "string"
@@ -45223,6 +45900,9 @@
                 },
                 "name": {
                     "type": "string"
+                },
+                "rate_limit_per_minute": {
+                    "type": "integer"
                 },
                 "scope_type": {
                     "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.APIKeyScopeType"
@@ -45235,6 +45915,9 @@
         "internal_handler.tenantAPIKeyResponse": {
             "type": "object",
             "properties": {
+                "agent_id": {
+                    "type": "string"
+                },
                 "api_key": {
                     "type": "string"
                 },
@@ -45246,6 +45929,9 @@
                 },
                 "created_at": {
                     "type": "string"
+                },
+                "daily_quota": {
+                    "type": "integer"
                 },
                 "expires_at": {
                     "type": "string"
@@ -45267,6 +45953,9 @@
                 },
                 "name": {
                     "type": "string"
+                },
+                "rate_limit_per_minute": {
+                    "type": "integer"
                 },
                 "scope_type": {
                     "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.APIKeyScopeType"

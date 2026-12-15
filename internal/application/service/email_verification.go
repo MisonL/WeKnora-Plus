@@ -179,7 +179,7 @@ func (s *emailVerificationService) SendForUser(
 		"ExpiresHours": strconv.Itoa(int(emailVerificationTTL / time.Hour)),
 	}
 	if err := s.mailSvc.EnqueueAsync(ctx, interfaces.MailMessage{
-		To: user.Email, Template: mailer.TemplateEmailVerification, Locale: "zh", Vars: vars,
+		To: user.Email, Template: mailer.TemplateEmailVerification, Locale: s.mailLocale(ctx), Vars: vars,
 		// The link is a bearer credential; keep it encrypted while the
 		// task sits in Redis.
 		SealVars: true,
@@ -198,6 +198,12 @@ func (s *emailVerificationService) SendForUser(
 	logger.Infof(ctx, "[email-verification] link issued for user %s (email hash %s)",
 		user.ID, emailHashPrefix(email))
 	return nil
+}
+
+// mailLocale reads the operator-configured outbound-mail language. The
+// mailer catalog renders anything that is not zh-prefixed as English.
+func (s *emailVerificationService) mailLocale(ctx context.Context) string {
+	return s.settings.GetString(ctx, "mail.locale", "WEKNORA_MAIL_LOCALE", "zh")
 }
 
 // Verify consumes a plaintext token and marks the owning account verified.

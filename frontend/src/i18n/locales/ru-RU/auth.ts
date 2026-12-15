@@ -158,7 +158,15 @@ export default {
         'rbac.invitation_accepted': 'Приглашение принято',
         'rbac.invitation_declined': 'Приглашение отклонено',
         'rbac.invitation_revoked': 'Приглашение отозвано',
-        'rbac.invitation_expired': 'Приглашение истекло'
+        'rbac.invitation_expired': 'Приглашение истекло',
+
+        'channel.label_set': 'Заметка канала сохранена',
+
+        'channel.label_cleared': 'Заметка канала удалена',
+
+        'channel.messages_searched': 'Поиск по сообщениям канала',
+
+        'channel.exported': 'Выгрузка истории канала'
       },
       columns: {
         time: 'Время',

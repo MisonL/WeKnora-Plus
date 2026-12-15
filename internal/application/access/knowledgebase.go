@@ -33,6 +33,10 @@ type KBAccess struct {
 	Caller            types.Caller
 	EffectiveTenantID uint64
 	Permission        types.OrgMemberRole
+	// ExplicitGrant marks access delegated by a member grant or a KB share,
+	// rather than the workspace-wide default. Write guards use it to let a
+	// granted editor through the legacy creator-or-admin ownership check.
+	ExplicitGrant bool
 	// A read resolution must not mint a write grant even for the KB owner.
 	operationPermission types.OrgMemberRole
 }
@@ -65,7 +69,13 @@ func (a *KBAccess) WithGrant(ctx context.Context) context.Context {
 	}
 	grants = append(
 		append([]kbGrant(nil), grants...),
-		kbGrant{caller: caller, kbID: a.KnowledgeBase.ID, tenantID: a.EffectiveTenantID, permission: permission},
+		kbGrant{
+			caller:     caller,
+			kbID:       a.KnowledgeBase.ID,
+			tenantID:   a.EffectiveTenantID,
+			permission: permission,
+			explicit:   a.ExplicitGrant,
+		},
 	)
 	return context.WithValue(types.WithCaller(ctx, caller), types.KBGrantsContextKey, grants)
 }
@@ -86,6 +96,13 @@ type AgentShareLookup interface {
 	TenantCanAccessKBViaSomeSharedAgent(context.Context, uint64, types.TenantRole, *types.KnowledgeBase) (bool, error)
 }
 
+// KBGrantLookup resolves a member's explicit permission on a restricted
+// knowledge base. Only same-tenant human callers consult it; cross-tenant
+// access keeps using organization shares.
+type KBGrantLookup interface {
+	PermissionForUser(ctx context.Context, kbID string, userID string) (types.OrgMemberRole, bool, error)
+}
+
 // ResolveKB authorizes a server-loaded KB (or a document's persisted KB/tenant
 // reference). Its tenant is authoritative; resolving the owner from a share
 // record again would add a lookup and a second source of truth. It never treats
@@ -93,7 +110,7 @@ type AgentShareLookup interface {
 // Share lookup errors do not grant access; an independent agent grant may still
 // allow reading. An explicit agent selector never falls back to another agent.
 func ResolveKB(ctx context.Context, request KBRequest, kb *types.KnowledgeBase, required types.OrgMemberRole,
-	shares KBShareLookup, agents AgentShareLookup,
+	shares KBShareLookup, agents AgentShareLookup, grantLookups ...KBGrantLookup,
 ) (*KBAccess, error) {
 	if request.Caller.TenantID == 0 {
 		return nil, ErrUnauthorized
@@ -114,14 +131,35 @@ func ResolveKB(ctx context.Context, request KBRequest, kb *types.KnowledgeBase, 
 			EffectiveTenantID: kb.TenantID, Permission: permission, operationPermission: required,
 		}, nil
 	}
-	if kb.TenantID == request.Caller.TenantID {
-		return grant(types.OrgRoleAdmin)
+	// grantExplicit marks delegation (a member grant or a KB share) so write
+	// guards can distinguish it from the workspace-wide default.
+	grantExplicit := func(permission types.OrgMemberRole) (*KBAccess, error) {
+		access, err := grant(permission)
+		if access != nil {
+			access.ExplicitGrant = true
+		}
+		return access, err
 	}
-	if shares != nil {
+	var grantLookup KBGrantLookup
+	if len(grantLookups) > 0 {
+		grantLookup = grantLookups[0]
+	}
+	if kb.TenantID == request.Caller.TenantID {
+		access, handled, err := resolveSameTenantKB(
+			ctx, request, kb, required, grant, grantExplicit, grantLookup,
+		)
+		if handled {
+			return access, err
+		}
+	}
+	// Organization shares only bridge other workspaces. A share back to the
+	// owning workspace's own organization must not re-admit members that the
+	// restricted access mode just excluded.
+	if shares != nil && kb.TenantID != request.Caller.TenantID {
 		permissions := NewKBSharePermissions(ctx, shares, request.Caller.TenantID, request.Caller.Role)
 		permission, shared, err := permissions.Permission(kb.ID)
 		if err == nil && shared && permission.HasPermission(required) {
-			return grant(permission)
+			return grantExplicit(permission)
 		}
 	}
 	if required != types.OrgRoleViewer || agents == nil {
@@ -153,4 +191,53 @@ func ResolveKB(ctx context.Context, request KBRequest, kb *types.KnowledgeBase, 
 		}
 	}
 	return nil, ErrForbidden
+}
+
+// resolveSameTenantKB applies the access mode of a knowledge base inside its
+// owning workspace. handled=false means the caller may still be admitted
+// through the agent-share fallback below (restricted KB, viewer-level need).
+func resolveSameTenantKB(
+	ctx context.Context,
+	request KBRequest,
+	kb *types.KnowledgeBase,
+	required types.OrgMemberRole,
+	grant func(types.OrgMemberRole) (*KBAccess, error),
+	grantExplicit func(types.OrgMemberRole) (*KBAccess, error),
+	grants KBGrantLookup,
+) (*KBAccess, bool, error) {
+	if types.NormalizeKBAccessMode(kb.AccessMode) != types.KBAccessModeRestricted {
+		access, err := grant(types.OrgRoleAdmin)
+		return access, true, err
+	}
+	// Workspace admins and the creator manage every restricted KB. Machine
+	// principals (API keys, synthetic/system callers) keep their existing
+	// path: their scope is enforced by the API-key allowlist and the service
+	// layer, not by a human member grant.
+	if request.Caller.Role.HasPermission(types.TenantRoleAdmin) ||
+		(kb.CreatorID != "" && kb.CreatorID == request.Caller.UserID) {
+		access, err := grant(types.OrgRoleAdmin)
+		return access, true, err
+	}
+	if _, isAPIKey := types.TenantAPIKeyScopeFromContext(ctx); isAPIKey ||
+		request.Caller.UserID == "" || types.IsSyntheticUserID(request.Caller.UserID) {
+		access, err := grant(types.OrgRoleAdmin)
+		return access, true, err
+	}
+	if grants != nil {
+		permission, found, err := grants.PermissionForUser(ctx, kb.ID, request.Caller.UserID)
+		if err != nil {
+			return nil, true, err
+		}
+		if found {
+			if !permission.HasPermission(required) {
+				return nil, true, ErrForbidden
+			}
+			access, err := grantExplicit(permission)
+			return access, true, err
+		}
+	}
+	if required != types.OrgRoleViewer {
+		return nil, true, ErrForbidden
+	}
+	return nil, false, nil
 }

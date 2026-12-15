@@ -76,6 +76,17 @@ func RequireRole(min types.TenantRole, cfg *config.Config) gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		if min == types.TenantRoleContributor {
+			if grant, ok := KBAccessFromContext(c); ok && grant.ExplicitGrant &&
+				grant.Permission.HasPermission(types.OrgRoleEditor) &&
+				grant.Caller.Normalize() == types.CallerFromContext(ctx).Normalize() {
+				// Editor of this KB through a member grant or share: the KB
+				// access guard already admitted the write, so the workspace
+				// Contributor floor must not reject it.
+				c.Next()
+				return
+			}
+		}
 		role := types.CallerFromContext(ctx).Role
 		if role.HasPermission(min) {
 			c.Next()
@@ -213,9 +224,35 @@ func RequireSystemAdmin(cfg *config.Config) gin.HandlerFunc {
 //     already know role < min from step 1).
 //  8. lookup returns a non-empty creator that is not the caller -> 403.
 func RequireOwnershipOrRole(min types.TenantRole, lookup CreatorLookup, cfg *config.Config) gin.HandlerFunc {
+	return requireOwnershipOrRole(min, lookup, cfg, true)
+}
+
+// RequireStrictOwnershipOrRole is RequireOwnershipOrRole without the KB
+// editor-grant bypass. Use it for knowledge base administration endpoints
+// (settings, re-initialization) that a member grant must never reach: a
+// grant delegates content access, not control over the KB itself.
+func RequireStrictOwnershipOrRole(min types.TenantRole, lookup CreatorLookup, cfg *config.Config) gin.HandlerFunc {
+	return requireOwnershipOrRole(min, lookup, cfg, false)
+}
+
+func requireOwnershipOrRole(
+	min types.TenantRole, lookup CreatorLookup, cfg *config.Config, allowExplicitGrant bool,
+) gin.HandlerFunc {
 	warnOnNilConfig(cfg)
 	return func(c *gin.Context) {
 		ctx := c.Request.Context()
+		if allowExplicitGrant {
+			if grant, ok := KBAccessFromContext(c); ok && grant.ExplicitGrant &&
+				grant.Permission.HasPermission(types.OrgRoleEditor) &&
+				grant.Caller.Normalize() == types.CallerFromContext(ctx).Normalize() {
+				// The KB access guard already resolved access to this resource (it
+				// runs first on these routes). A member grant or KB share with
+				// editor rights is the delegation the legacy creator-or-admin rule
+				// is meant to protect; let it through.
+				c.Next()
+				return
+			}
+		}
 		request := ownershipRequestFromContext(ctx, cfg)
 		var resolveCreator func() (string, error)
 		if lookup != nil {

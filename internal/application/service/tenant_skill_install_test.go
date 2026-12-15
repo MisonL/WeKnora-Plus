@@ -3287,6 +3287,10 @@ func (s *installSessionService) GetSession(context.Context, string) (*types.Sess
 	return nil, nil
 }
 
+func (s *installSessionService) GetChannelSender(context.Context, string) (string, string, error) {
+	return "", "", nil
+}
+
 func (s *installSessionService) GetOwnedSession(context.Context, string) (*types.Session, error) {
 	return nil, nil
 }

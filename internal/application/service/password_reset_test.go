@@ -129,14 +129,22 @@ func (s *fakeResetMailSvc) EnqueueAsync(_ context.Context, msg interfaces.MailMe
 	return nil
 }
 
-// fakeResetSettings only answers mail.enabled.
+// fakeResetSettings answers mail.enabled and mail.locale.
 type fakeResetSettings struct {
 	interfaces.SystemSettingService
 	mailEnabled bool
+	locale      string
 }
 
 func (s *fakeResetSettings) GetBool(_ context.Context, key, _ string, _ bool) bool {
 	return key == "mail.enabled" && s.mailEnabled
+}
+
+func (s *fakeResetSettings) GetString(_ context.Context, key, _ string, def string) string {
+	if key == "mail.locale" && s.locale != "" {
+		return s.locale
+	}
+	return def
 }
 
 func newResetTestService(t *testing.T) (
@@ -156,7 +164,6 @@ func newResetTestService(t *testing.T) (
 
 func TestRequestResetSendsLinkForKnownEmail(t *testing.T) {
 	svc, repo, _, mailSvc, _ := newResetTestService(t)
-
 	if err := svc.RequestReset(context.Background(), "user@example.com", "https://nora.example.com/"); err != nil {
 		t.Fatalf("RequestReset: %v", err)
 	}
@@ -166,6 +173,9 @@ func TestRequestResetSendsLinkForKnownEmail(t *testing.T) {
 	msg := mailSvc.msgs[0]
 	if msg.To != "user@example.com" || msg.Template != "password_reset" {
 		t.Fatalf("unexpected message: %+v", msg)
+	}
+	if msg.Locale != "zh" {
+		t.Fatalf("default mail locale: %q", msg.Locale)
 	}
 	url := msg.Vars["ResetURL"]
 	if !strings.HasPrefix(url, "https://nora.example.com/reset-password?token=") {
@@ -184,6 +194,18 @@ func TestRequestResetSendsLinkForKnownEmail(t *testing.T) {
 	}
 	if hashResetToken(plain) == plain {
 		t.Fatal("token must not be stored in plaintext")
+	}
+}
+
+func TestRequestResetUsesConfiguredMailLocale(t *testing.T) {
+	svc, _, _, mailSvc, settings := newResetTestService(t)
+	settings.locale = "en"
+
+	if err := svc.RequestReset(context.Background(), "user@example.com", "https://nora.example.com"); err != nil {
+		t.Fatalf("RequestReset: %v", err)
+	}
+	if len(mailSvc.msgs) != 1 || mailSvc.msgs[0].Locale != "en" {
+		t.Fatalf("configured mail locale must reach the queued message: %+v", mailSvc.msgs)
 	}
 }
 

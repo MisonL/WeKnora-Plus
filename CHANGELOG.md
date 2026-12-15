@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### New
+
+- **An integration credential can be limited to one assistant** — When a connected system should only ever reach a single assistant, its credential can now be pinned to that assistant on the API keys page. A pinned credential cannot start a conversation with any other assistant, cannot fall back to the workspace default by leaving the assistant out of the request, and cannot reach a shared assistant. Credentials created before this release keep today's open behaviour until they are pinned, and clearing the pin restores it.
+- **A long-lived credential can be rotated in place** — The API keys page can replace a credential's secret with one click while keeping its name, permissions, knowledge-library scope, assistant binding and expiry, so an integration can be re-secured without retyping its configuration. The previous secret stops working immediately and the new one is shown for copying; if the replacement cannot be completed the old secret stays valid rather than leaving two working secrets.
+- **Outbound mail language can be chosen** — the mail settings now include a language option (Chinese or English) covering invitations, password-reset, email-confirmation and test messages, so English-speaking colleagues no longer receive Chinese mail.
+- **Integration credentials have usage limits** — an API key can now carry a per-minute request limit and a rolling 24-hour quota, editable on the API keys page. A caller over the limit is told to wait and when to retry; keys without limits behave as before, and a request refused by the gateway does not use up quota.
+- **Knowledge libraries can be private** — a library can be switched to restricted access, where only workspace administrators, its creator and the people it names can open it. Named members get view or edit rights from a new access panel on the library, and the choice is enforced in library lists, global search, chat and suggested questions, assistant tools and channel answers — not just on the library page.
+- **Channel conversations can be reviewed in the product** — administrators get a read-only console over WeCom bot conversations: sender names resolved from the company directory, full transcripts, the other askers in a group, keyword search across channel messages, and CSV, Markdown or JSON export. An operator can attach a private remark to a sender, stored as a digest rather than the raw external account, and every review action is written to the audit trail. A full-access integration credential can read the same conversation listing, single conversation and resolved sender names through the API; remarks and export records remain administrator-only.
+
+### Improved
+
+- **A retried upload waits as long as the server asks** — when the server refuses an upload because too many are in flight, the command line's automatic retry now waits for the advertised cool-down before trying again, instead of being refused a second time straight away. The wait is capped at 15 seconds and is abandoned cleanly if the command is interrupted.
+
+### Fixed
+
+- **The Lite desktop account is never locked out** — enabling the mailbox-confirmation requirement can no longer strand the single desktop account created by one-time setup; that account starts confirmed just like an administrator-created one.
+
 ## [WeKnora-Plus r39] - 2026-12-14
 
 ### New

@@ -60,3 +60,32 @@ func TestValidateTenantAPIKeyKnowledgeBaseOwnership(t *testing.T) {
 		t.Fatal("expected missing knowledge base to be rejected")
 	}
 }
+
+func TestValidateTenantAPIKeyRequestLimits(t *testing.T) {
+	base := tenantAPIKeyCreateRequest{Name: "integration", FullAccess: true}
+	withLimits := func(perMinute, daily int) tenantAPIKeyCreateRequest {
+		req := base
+		req.RateLimitPerMinute = perMinute
+		req.DailyQuota = daily
+		return req
+	}
+	valid := [][2]int{{0, 0}, {60, 1440}, {maxAPIKeyRateLimitPerMinute, maxAPIKeyDailyQuota}}
+	for _, limits := range valid {
+		req := withLimits(limits[0], limits[1])
+		if err := validateTenantAPIKeyRequest(context.Background(), nil, 1, req); err != nil {
+			t.Fatalf("limits %v rejected: %v", limits, err)
+		}
+	}
+	invalid := [][2]int{
+		{-1, 0},
+		{0, -1},
+		{maxAPIKeyRateLimitPerMinute + 1, 0},
+		{0, maxAPIKeyDailyQuota + 1},
+	}
+	for _, limits := range invalid {
+		req := withLimits(limits[0], limits[1])
+		if err := validateTenantAPIKeyRequest(context.Background(), nil, 1, req); err == nil {
+			t.Fatalf("limits %v accepted, want validation error", limits)
+		}
+	}
+}

@@ -116,7 +116,17 @@ func (s *verificationUserSvcStub) GetUserByEmail(
 
 type verificationSettingsStub struct {
 	interfaces.SystemSettingService
-	bools map[string]bool
+	bools   map[string]bool
+	strings map[string]string
+}
+
+func (s *verificationSettingsStub) GetString(
+	_ context.Context, key, _ string, def string,
+) string {
+	if v, ok := s.strings[key]; ok {
+		return v
+	}
+	return def
 }
 
 func (s *verificationSettingsStub) GetBool(
@@ -233,6 +243,7 @@ func TestSendForUserIssuesTokenAndMailsLink(t *testing.T) {
 	msg := mail.messages[0]
 	assert.Equal(t, "alice@example.com", msg.To)
 	assert.Equal(t, mailer.TemplateEmailVerification, msg.Template)
+	assert.Equal(t, "zh", msg.Locale, "the default outbound-mail language stays Chinese")
 	assert.True(t, msg.SealVars, "the verification link is a bearer credential and must travel sealed")
 	assert.Equal(t, "24", msg.Vars["ExpiresHours"])
 
@@ -244,6 +255,21 @@ func TestSendForUserIssuesTokenAndMailsLink(t *testing.T) {
 	require.NotEmpty(t, plain)
 	assert.Equal(t, stored.TokenHash, hashResetToken(plain),
 		"the mailed token must be the plaintext behind the stored hash")
+}
+
+func TestSendForUserUsesConfiguredMailLocale(t *testing.T) {
+	repo := &verificationRepoStub{}
+	mail := &verificationMailStub{}
+	settings := activeVerificationSettings()
+	settings.strings = map[string]string{"mail.locale": "en"}
+	svc := newVerificationTestService(repo, &verificationUserSvcStub{}, mail, settings)
+
+	err := svc.SendForUser(context.Background(),
+		&types.User{ID: "u1", Email: "alice@example.com"}, "https://app.example")
+	require.NoError(t, err)
+	require.Len(t, mail.messages, 1)
+	assert.Equal(t, "en", mail.messages[0].Locale,
+		"operators can switch outbound mail to English")
 }
 
 func TestSendForUserRejectsRelativeFrontendBaseURL(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,11 +20,15 @@ import (
 )
 
 // retryProbeSvc fails a scripted number of times, then succeeds. It records
-// the operation id of every attempt and the call count.
+// the operation id of every attempt and the call count. A non-zero
+// rateLimited makes that many first attempts fail with a 429 carrying
+// retryAfter (default 1s) so the backoff path is exercised.
 type retryProbeSvc struct {
-	failFirst int
-	calls     int
-	opIDs     []string
+	failFirst   int
+	rateLimited int
+	retryAfter  int
+	calls       int
+	opIDs       []string
 }
 
 func (s *retryProbeSvc) CreateKnowledgeFromFile(
@@ -36,7 +41,16 @@ func (s *retryProbeSvc) CreateKnowledgeFromFile(
 ) (*sdk.Knowledge, error) {
 	s.calls++
 	s.opIDs = append(s.opIDs, sdk.OperationIDFromContext(ctx))
-	if s.calls <= s.failFirst {
+	if s.calls <= s.rateLimited {
+		after := s.retryAfter
+		if after <= 0 {
+			after = 1
+		}
+		return nil, &sdk.APIError{
+			StatusCode: http.StatusTooManyRequests, Body: "busy", RetryAfter: after,
+		}
+	}
+	if s.calls <= s.rateLimited+s.failFirst {
 		return nil, &sdk.APIError{StatusCode: http.StatusServiceUnavailable, Body: "busy"}
 	}
 	return &sdk.Knowledge{ID: "doc_ok", FileName: "a.md"}, nil
@@ -116,4 +130,41 @@ func TestUploadRetryableClassification(t *testing.T) {
 	for _, tc := range cases {
 		assert.Equalf(t, tc.want, uploadRetryable(tc.err), "%s", tc.name)
 	}
+}
+
+// A retry refused by the admission gate must wait the advertised Retry-After:
+// retrying immediately gets refused again while the slot is still held.
+func TestUploadHonorsRetryAfterBeforeRetrying(t *testing.T) {
+	_, _ = iostreams.SetForTest(t)
+	path := writeTempFile(t, "rate.md")
+	svc := &retryProbeSvc{rateLimited: 1}
+	start := time.Now()
+
+	err := runUpload(context.Background(), &UploadOptions{},
+		&cmdutil.FormatOptions{Mode: cmdutil.FormatText}, svc, "kb_xxx", path)
+	require.NoError(t, err)
+	assert.Equal(t, 2, svc.calls)
+	assert.GreaterOrEqual(t, time.Since(start), 900*time.Millisecond,
+		"the retry must pause for the server-advertised Retry-After")
+}
+
+func TestUploadRetryWaitIsBounded(t *testing.T) {
+	assert.Equal(t, time.Duration(0), retryWait(errors.New("connection reset")),
+		"only an explicit Retry-After sets a wait")
+	assert.Equal(t, 3*time.Second, retryWait(&sdk.APIError{StatusCode: 429, RetryAfter: 3}))
+	assert.Equal(t, maxRetryAfterWait, retryWait(&sdk.APIError{StatusCode: 429, RetryAfter: 3600}),
+		"a hostile header must not stall the CLI")
+}
+
+func TestUploadAbortsRetryWhenContextCancelledDuringWait(t *testing.T) {
+	_, _ = iostreams.SetForTest(t)
+	path := writeTempFile(t, "cancel.md")
+	svc := &retryProbeSvc{rateLimited: 1, retryAfter: 3}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	err := runUpload(ctx, &UploadOptions{},
+		&cmdutil.FormatOptions{Mode: cmdutil.FormatText}, svc, "kb_xxx", path)
+	require.Error(t, err)
+	assert.Equal(t, 1, svc.calls, "cancellation during the wait must not fire another attempt")
 }

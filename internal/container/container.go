@@ -93,6 +93,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/im/yunzhijia"
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	infra_web_search "github.com/Tencent/WeKnora/internal/infrastructure/web_search"
+	"github.com/Tencent/WeKnora/internal/infrastructure/wecomcontact"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/mcp"
 	"github.com/Tencent/WeKnora/internal/mcpserver"
@@ -201,6 +202,8 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(repository.NewCustomAgentRepository))
 	must(container.Provide(repository.NewOrganizationRepository))
 	must(container.Provide(repository.NewKBShareRepository))
+	must(container.Provide(repository.NewKBGrantRepository))
+	must(container.Provide(repository.NewIMContactLabelRepository))
 	must(container.Provide(repository.NewAgentShareRepository))
 	must(container.Provide(repository.NewEmbedChannelRepository))
 	must(container.Provide(repository.NewMCPEndpointRepository))
@@ -275,6 +278,13 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(
 		container.Provide(service.NewKBShareService),
 	) // KBShareService must be registered before KnowledgeService and KnowledgeTagService
+	must(container.Provide(func(kbRepo interfaces.KnowledgeBaseRepository) interfaces.KBGrantKBUpdater {
+		return kbRepo
+	}))
+	must(container.Provide(func(users interfaces.UserRepository) interfaces.KBGrantUserLookup {
+		return users
+	}))
+	must(container.Provide(service.NewKBPermissionService))
 	must(container.Provide(service.NewAgentShareService))
 	must(container.Provide(service.NewKnowledgeService))
 	// The tombstone refund retry needs the knowledge service's engine
@@ -729,6 +739,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(handler.NewTenantInvitationHandler))
 	must(container.Provide(handler.NewAuditLogHandler))
 	must(container.Provide(handler.NewKnowledgeBaseHandler))
+	must(container.Provide(handler.NewKBGrantHandler))
 	must(container.Provide(handler.NewGraphSearchHandler))
 	must(container.Provide(handler.NewKnowledgeHandler))
 	must(container.Provide(handler.NewChunkHandler))
@@ -737,6 +748,9 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(session.NewHandler))
 	must(container.Provide(handler.NewMessageHandler))
 	must(container.Provide(handler.NewMessageSuggestionHandler))
+	must(container.Provide(wecomcontact.NewResolver))
+	must(container.Provide(service.NewChannelIdentityService))
+	must(container.Provide(handler.NewChannelSessionHandler))
 	must(container.Provide(handler.NewModelHandler))
 	must(container.Provide(handler.NewSandboxConfigHandler))
 	must(container.Provide(func(
@@ -863,6 +877,20 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(handler.NewMCPEndpointHandler))
 	must(container.Provide(handler.NewWeKnoraCloudHandler))
 	logger.Debugf(ctx, "[Container] HTTP handlers registered")
+	// Per-KB member grants are enforced from the handler-level access helper
+	// as well as the route guard, so wire the service into both handlers.
+	must(container.Invoke(func(
+		kbHandler *handler.KnowledgeBaseHandler,
+		knowledgeHandler *handler.KnowledgeHandler,
+		sessionHandler *session.Handler,
+		permissions interfaces.KBPermissionService,
+		knowledgeService interfaces.KnowledgeService,
+	) {
+		kbHandler.WithKBPermissionService(permissions)
+		knowledgeHandler.WithKBPermissionService(permissions)
+		sessionHandler.WithKBPermissionService(permissions)
+		sessionHandler.WithKnowledgeLookup(knowledgeService)
+	}))
 
 	// Wire the chat package's local image resolver so multimodal chat can read
 	// local:// images that live under a tenant's configured storage PathPrefix

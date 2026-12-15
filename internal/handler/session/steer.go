@@ -1106,11 +1106,20 @@ func (h *Handler) applyFollowUpMentions(ctx context.Context, followUp *qaRequest
 	followUp.tagIDs = dedupRequestStrings(append(followUp.tagIDs, mentionedIDsByType(reqs, "tag")...))
 	followUp.tagScopes = mergeTagScopesFromRequestIDs(
 		tagScopesFromMentionedItems(reqs), followUp.tagIDs, followUp.knowledgeBaseIDs)
+	targetKBIDs := append(append([]string(nil), followUp.knowledgeBaseIDs...),
+		tagScopeKnowledgeBaseIDs(followUp.tagScopes)...)
 
 	if err := types.AuthorizeTenantAPIKeyKnowledgeTargets(
-		ctx, followUp.knowledgeBaseIDs, followUp.knowledgeIDs,
+		ctx, targetKBIDs, followUp.knowledgeIDs,
 	); err != nil {
 		logger.Warnf(ctx, "dropping follow-up mentions outside API key KB scope: %v", err)
+		restoreFollowUpMentions(followUp, snapshot)
+		return
+	}
+	if err := h.ensureExplicitKBTargetsVisible(
+		ctx, targetKBIDs, followUp.knowledgeIDs,
+	); err != nil {
+		logger.Warnf(ctx, "dropping follow-up mentions outside knowledge base access: %v", err)
 		restoreFollowUpMentions(followUp, snapshot)
 		return
 	}

@@ -1,0 +1,155 @@
+package middleware
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
+)
+
+func withAPIKeyScope(scope *types.TenantAPIKeyScope) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if scope != nil {
+			c.Request = c.Request.WithContext(types.WithTenantAPIKeyScope(c.Request.Context(), *scope))
+		}
+		c.Next()
+	}
+}
+
+func newRateLimitRouter(scope *types.TenantAPIKeyScope) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(withAPIKeyScope(scope))
+	r.GET("/x", APIKeyRateLimit(nil), func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+	return r
+}
+
+func requestRateLimited(r *gin.Engine) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/x", nil))
+	return w
+}
+
+func TestAPIKeyRateLimitPassesThroughWithoutScopeOrLimits(t *testing.T) {
+	for _, scope := range []*types.TenantAPIKeyScope{nil, {KeyID: 1}} {
+		r := newRateLimitRouter(scope)
+		for i := 0; i < 3; i++ {
+			if w := requestRateLimited(r); w.Code != http.StatusOK {
+				t.Fatalf("scope %+v request %d status = %d, want 200", scope, i+1, w.Code)
+			}
+		}
+	}
+}
+
+func TestAPIKeyRateLimitAfterGateDenialKeepsBudget(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	authorizer := NewAPIKeyRouteAuthorizer()
+	authorizer.Register(http.MethodGet, "/denied",
+		APIKeyRoutePolicy{}.WithCapability(types.APIKeyCapabilityChat))
+	authorizer.Register(http.MethodGet, "/allowed",
+		APIKeyRoutePolicy{}.WithCapability(types.APIKeyCapabilityRetrieve))
+
+	scope := &types.TenantAPIKeyScope{
+		KeyID:              9,
+		Capabilities:       types.StringArray{string(types.APIKeyCapabilityRetrieve)},
+		RateLimitPerMinute: 1,
+	}
+	r := gin.New()
+	r.Use(withAPIKeyScope(scope))
+	ok := func(c *gin.Context) { c.Status(http.StatusOK) }
+	// Both routes must share one limiter instance: a limiter-before-gate
+	// regression then consumes the denied request's token and the allowed
+	// request hits 429. Two separate APIKeyRateLimit() calls would each build
+	// its own local limiter and hide that regression.
+	limiter := APIKeyRateLimit(nil)
+	r.GET("/denied", authorizer.Middleware(), limiter, ok)
+	r.GET("/allowed", authorizer.Middleware(), limiter, ok)
+
+	denied := httptest.NewRecorder()
+	r.ServeHTTP(denied, httptest.NewRequest(http.MethodGet, "/denied", nil))
+	if denied.Code != http.StatusForbidden {
+		t.Fatalf("gate-denied request status = %d, want 403", denied.Code)
+	}
+	allowed := httptest.NewRecorder()
+	r.ServeHTTP(allowed, httptest.NewRequest(http.MethodGet, "/allowed", nil))
+	if allowed.Code != http.StatusOK {
+		t.Fatalf("allowed request status = %d, want 200: a gate-denied call must not consume quota", allowed.Code)
+	}
+}
+
+func TestAPIKeyRateLimitEnforcesMinuteBudget(t *testing.T) {
+	r := newRateLimitRouter(&types.TenantAPIKeyScope{KeyID: 7, RateLimitPerMinute: 2})
+	for i := 0; i < 2; i++ {
+		if w := requestRateLimited(r); w.Code != http.StatusOK {
+			t.Fatalf("request %d status = %d, want 200", i+1, w.Code)
+		}
+	}
+	w := requestRateLimited(r)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429", w.Code)
+	}
+	if got := w.Header().Get("Retry-After"); got != "60" {
+		t.Fatalf("Retry-After = %q, want 60", got)
+	}
+}
+
+func TestAPIKeyRateLimitEnforcesDailyQuota(t *testing.T) {
+	r := newRateLimitRouter(&types.TenantAPIKeyScope{KeyID: 8, DailyQuota: 1})
+	if w := requestRateLimited(r); w.Code != http.StatusOK {
+		t.Fatalf("first request status = %d, want 200", w.Code)
+	}
+	w := requestRateLimited(r)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429", w.Code)
+	}
+	if got := w.Header().Get("Retry-After"); got != "3600" {
+		t.Fatalf("Retry-After = %q, want 3600", got)
+	}
+}
+
+func TestAPIKeyRateLimitBudgetsArePerKey(t *testing.T) {
+	first := newRateLimitRouter(&types.TenantAPIKeyScope{KeyID: 9, RateLimitPerMinute: 1})
+	if w := requestRateLimited(first); w.Code != http.StatusOK {
+		t.Fatalf("first key request status = %d, want 200", w.Code)
+	}
+	if w := requestRateLimited(first); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("first key second request status = %d, want 429", w.Code)
+	}
+	second := newRateLimitRouter(&types.TenantAPIKeyScope{KeyID: 10, RateLimitPerMinute: 1})
+	if w := requestRateLimited(second); w.Code != http.StatusOK {
+		t.Fatalf("second key request status = %d, want 200", w.Code)
+	}
+}
+
+func TestAPIKeyRateLimitUsesRedisBudget(t *testing.T) {
+	mini := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mini.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(withAPIKeyScope(&types.TenantAPIKeyScope{KeyID: 11, RateLimitPerMinute: 1}))
+	r.GET("/x", APIKeyRateLimit(client), func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	if w := requestRateLimited(r); w.Code != http.StatusOK {
+		t.Fatalf("first request status = %d, want 200", w.Code)
+	}
+	if w := requestRateLimited(r); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("second request status = %d, want 429", w.Code)
+	}
+	found := false
+	for _, key := range mini.Keys() {
+		if key == apiKeyMinuteLimitKeyPrefix+"11" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected redis key %q, got %v", apiKeyMinuteLimitKeyPrefix+"11", mini.Keys())
+	}
+}

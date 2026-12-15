@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
 	sdk "github.com/Tencent/WeKnora/client"
@@ -36,6 +37,40 @@ func newUploadOperationID() string {
 		panic(fmt.Sprintf("crypto/rand unavailable: %v", err))
 	}
 	return hex.EncodeToString(buf)
+}
+
+// maxRetryAfterWait caps the pause before a retry so a hostile or
+// misconfigured Retry-After cannot stall the CLI.
+const maxRetryAfterWait = 15 * time.Second
+
+// retryWait returns how long to wait before replaying a failed attempt. Only
+// an explicit Retry-After is honored: the admission gate sends one, and a
+// retry sooner than that gets refused again while the slot is still held.
+func retryWait(err error) time.Duration {
+	var apiErr *sdk.APIError
+	if !errors.As(err, &apiErr) || apiErr.RetryAfter <= 0 {
+		return 0
+	}
+	wait := time.Duration(apiErr.RetryAfter) * time.Second
+	if wait > maxRetryAfterWait {
+		return maxRetryAfterWait
+	}
+	return wait
+}
+
+// waitRetry pauses for d, reporting false when the caller cancelled first.
+func waitRetry(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return true
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 // uploadWithRetry runs one logical upload, retrying transient failures under
@@ -60,6 +95,12 @@ func uploadWithRetry(
 		lastErr = err
 		if !uploadRetryable(err) {
 			return k, err
+		}
+		if attempt == uploadAttempts-1 {
+			break
+		}
+		if !waitRetry(ctx, retryWait(err)) {
+			return nil, lastErr
 		}
 	}
 	return nil, lastErr

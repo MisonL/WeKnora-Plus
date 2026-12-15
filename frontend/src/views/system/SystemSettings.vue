@@ -416,7 +416,7 @@ const savedKey = ref<string | null>(null)
 const saveAnnouncement = ref('')
 let savedKeyTimer: ReturnType<typeof setTimeout> | null = null
 
-type SettingsSection = 'users' | 'access' | 'tenant' | 'runtime' | 'security' | 'mail' | 'other'
+type SettingsSection = 'users' | 'access' | 'tenant' | 'runtime' | 'security' | 'mail' | 'contact' | 'other'
 
 // Product-oriented order, rather than the registry's alphabetical key order.
 // Unknown/out-of-band rows remain visible in a conditional "Other" tab so the
@@ -449,6 +449,7 @@ const SETTINGS_SECTION_KEYS: Record<Exclude<SettingsSection, 'other' | 'users'>,
   mail: [
     'mail.enabled',
     'mail.transport',
+    'mail.locale',
     'mail.smtp.host',
     'mail.smtp.port',
     'mail.smtp.security',
@@ -461,6 +462,11 @@ const SETTINGS_SECTION_KEYS: Record<Exclude<SettingsSection, 'other' | 'users'>,
     'mail.wecom.agent_secret',
     'mail.wecom.timeout_seconds',
     'mail.rate_limit_per_domain_hour',
+  ],
+  contact: [
+    'wecom.contact.corp_id',
+    'wecom.contact.secret',
+    'wecom.contact.timeout_seconds',
   ],
 }
 
@@ -544,12 +550,13 @@ const sectionTabs = computed(() => {
     { key: 'runtime', icon: 'server', label: t('system.globalSettings.sections.runtime.title') },
     { key: 'security', icon: 'secured', label: t('system.globalSettings.sections.security.title') },
     { key: 'mail', icon: 'mail', label: t('system.globalSettings.sections.mail.title') },
+    { key: 'contact', icon: 'user', label: t('system.globalSettings.sections.contact.title') },
   ]
   if (hasUnknownSettings.value) tabs.push({ key: 'other', icon: 'ellipsis', label: t('system.globalSettings.sections.other.title') })
   return tabs
 })
 
-const PANEL_KEYS: readonly SettingsSection[] = ['access', 'users', 'tenant', 'runtime', 'security', 'mail', 'other']
+const PANEL_KEYS: readonly SettingsSection[] = ['access', 'users', 'tenant', 'runtime', 'security', 'mail', 'contact', 'other']
 
 function panelFromQuery(): SettingsSection | null {
   const raw = Array.isArray(route.query.panel) ? route.query.panel[0] : route.query.panel

@@ -158,7 +158,15 @@ export default {
         'rbac.invitation_accepted': '接受邀请',
         'rbac.invitation_declined': '拒绝邀请',
         'rbac.invitation_revoked': '撤销邀请',
-        'rbac.invitation_expired': '邀请过期'
+        'rbac.invitation_expired': '邀请过期',
+
+        'channel.label_set': '设置渠道备注',
+
+        'channel.label_cleared': '清除渠道备注',
+
+        'channel.messages_searched': '检索渠道消息',
+
+        'channel.exported': '导出渠道记录'
       },
       columns: {
         time: '时间',

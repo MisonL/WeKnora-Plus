@@ -623,7 +623,16 @@ func (s *messageService) SearchMessages(ctx context.Context, params *types.Messa
 	// session list is. Sessions are per-user state, and a workspace-wide
 	// keyword search over them let any viewer read a colleague's private
 	// conversations, which is not something a search box should be able to do.
-	if params.OwnerID == "" {
+	//
+	// The admin channel-console scope is the one deliberate exception: it is
+	// tenant-wide, but the repository joins im_channel_sessions so only IM
+	// transcripts are reachable, and vector search is skipped because the
+	// chat-history KB has no channel predicate.
+	channelScope := params.Scope == types.MessageSearchScopeChannel
+	if channelScope {
+		params.OwnerID = ""
+		params.Mode = types.MessageSearchModeKeyword
+	} else if params.OwnerID == "" {
 		params.OwnerID = types.SessionOwnerIDFromContext(ctx)
 	}
 
@@ -641,8 +650,13 @@ func (s *messageService) SearchMessages(ctx context.Context, params *types.Messa
 
 	// Step 1: Keyword search (dialect-aware LIKE in the repository)
 	if params.Mode == types.MessageSearchModeKeyword || params.Mode == types.MessageSearchModeHybrid {
-		keywordResults, err = s.messageRepo.SearchMessagesByKeyword(
-			ctx, tenantID, params.OwnerID, params.Query, params.SessionIDs, params.Limit*3)
+		if channelScope {
+			keywordResults, err = s.messageRepo.SearchChannelMessagesByKeyword(
+				ctx, tenantID, params.Query, params.SessionIDs, params.Limit*3)
+		} else {
+			keywordResults, err = s.messageRepo.SearchMessagesByKeyword(
+				ctx, tenantID, params.OwnerID, params.Query, params.SessionIDs, params.Limit*3)
+		}
 		if err != nil {
 			logger.Errorf(ctx, "Keyword search failed: %v", err)
 			return nil, err

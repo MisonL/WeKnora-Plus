@@ -682,7 +682,15 @@ export default {
         'rbac.invitation_accepted': 'Invitation accepted',
         'rbac.invitation_declined': 'Invitation declined',
         'rbac.invitation_revoked': 'Invitation revoked',
-        'rbac.invitation_expired': 'Invitation expired'
+        'rbac.invitation_expired': 'Invitation expired',
+
+        'channel.label_set': 'Channel remark set',
+
+        'channel.label_cleared': 'Channel remark cleared',
+
+        'channel.messages_searched': 'Channel messages searched',
+
+        'channel.exported': 'Channel transcript exported'
       },
       outcome: {
         success: 'Success',

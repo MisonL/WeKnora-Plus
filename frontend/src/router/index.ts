@@ -179,6 +179,12 @@ const router = createRouter({
           meta: { requiresInit: true, requiresAuth: true }
         },
         {
+          path: "channel-sessions",
+          name: "channelSessions",
+          component: () => import("../views/console/ChannelSessions.vue"),
+          meta: { requiresInit: true, requiresAuth: true },
+        },
+        {
           path: "automations/:automationId?",
           name: "automationList",
           component: () => import("../views/automation/AutomationList.vue"),

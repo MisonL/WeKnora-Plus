@@ -417,9 +417,14 @@ func (h *TenantInvitationHandler) enqueueInvitationEmail(
 	}
 	// The default mail.enabled is false. Avoid hydrating tenant/inviter and
 	// building Vars for an enqueue that would be a no-op anyway.
-	if h.systemSettingSvc != nil &&
-		!h.systemSettingSvc.GetBool(ctx, "mail.enabled", "WEKNORA_MAIL_ENABLED", false) {
-		return
+	// Locale is resolved here, next to the enablement gate, so the detached
+	// goroutine only depends on values captured on the request path.
+	locale := "zh"
+	if h.systemSettingSvc != nil {
+		if !h.systemSettingSvc.GetBool(ctx, "mail.enabled", "WEKNORA_MAIL_ENABLED", false) {
+			return
+		}
+		locale = h.systemSettingSvc.GetString(ctx, "mail.locale", "WEKNORA_MAIL_LOCALE", "zh")
 	}
 	base := frontendBaseURLFor(h.configInfo)
 	parsedBase, err := url.Parse(base)
@@ -471,7 +476,7 @@ func (h *TenantInvitationHandler) enqueueInvitationEmail(
 			"ExpiresAt":   inv.ExpiresAt.Format("2006-01-02 15:04 MST"),
 		}
 		if err := h.mailSvc.EnqueueAsync(notifyCtx, interfaces.MailMessage{
-			To: invitee.Email, Template: mailer.TemplateInvitation, Locale: "zh", Vars: vars,
+			To: invitee.Email, Template: mailer.TemplateInvitation, Locale: locale, Vars: vars,
 			// No SealVars: this template only points at the login page and
 			// carries no bearer secret, and sealing would make invitation
 			// mail depend on an encryption key the deployment may not set.

@@ -334,6 +334,10 @@ export default {
             smtp: 'SMTP',
             wecom: '企业微信应用邮箱'
           },
+          locale: {
+            zh: '中文',
+            en: 'English'
+          },
           smtp: {
             security: {
               starttls: 'STARTTLS（推荐）',
@@ -355,8 +359,16 @@ export default {
         }
       },
       keyDescriptions: {
+        wecom: {
+          contact: {
+            corp_id: '企业微信企业 ID。留空时回退使用出站邮件里的企微 CorpID。',
+            secret: '企微自建应用 Secret，需有通讯录读取权限且成员在应用可见范围内。留空时回退使用出站邮件里的企微 Secret。加密存储，保存后不回显。',
+            timeout_seconds: '单次身份解析（token + 批量转换 + 成员详情）的总超时，范围 1-60 秒。'
+          }
+        },
         mail: {
           transport: '出站邮件通道。smtp = 使用 SMTP 配置发送；wecom = 通过企业微信应用邮箱接口发送（需配置 mail.wecom.*，发件人为应用邮箱账号，无需 SMTP）。修改后立即生效。',
+          locale: '出站邮件语言。zh = 中文邮件；en = 英文邮件（其他值按英文处理）。适用于邀请、密码重置、邮箱验证与测试邮件。修改后对新发送的邮件立即生效。',
           wecom: {
             corp_id: '企业微信企业 ID（我的企业 → 企业信息中的 CorpID）。mail.transport=wecom 时必填。',
             agent_secret: '企微自建应用 secret（该应用须已在管理端「协作 → 邮件」加入可调用接口的应用）。保存时使用 SYSTEM_AES_KEY 加密存储；接口、审计与日志均不回显。',
@@ -409,6 +421,13 @@ export default {
         }
       },
       keyLabels: {
+        wecom: {
+          contact: {
+            corp_id: '企业微信 CorpID',
+            secret: '通讯录应用 Secret',
+            timeout_seconds: '通讯录解析超时（秒）'
+          }
+        },
         mail: {
           transport: '发信通道',
           wecom: {
@@ -670,6 +689,10 @@ export default {
         }
       },
       sections: {
+        contact: {
+          title: '企微通讯录',
+          description: '用于「渠道会话」页把企微渠道会话的加密身份解析为成员姓名。只调用通讯录接口，不涉及会话存档；未配置时页面显示「成员…尾号」。'
+        },
         mail: {
           title: '出站邮件',
           description: '配置邀请、验证码与密码重置邮件的发送通道（SMTP 或企业微信应用邮箱）。口令加密存储，保存后不再回显。'

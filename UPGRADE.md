@@ -155,3 +155,21 @@ as plaintext. A rollback therefore needs the steps below.
   the full state-restore procedure above. The emergency image-swap variant
   (with `AUTO_MIGRATE=false`) is documented for availability incidents where
   restoring the dump is not immediately possible.
+- **Drill (staging, 2026-12-14):** both paths were rehearsed against the
+  staging database, not just reasoned about.
+  - Image swap with `AUTO_MIGRATE=false`: the r38 binary started on the
+    146 schema, reported `/health` 200, then completed register, login and a
+    knowledge-base read. `AUTO_MIGRATE=true` on the same database exited with
+    the documented `no migration found for version 146` error, so the flag is
+    not optional.
+  - State restore: a `pg_dump -Fc` of the 146 database and the pre-r39
+    plain-SQL dump were both restored into fresh databases; r38 ran the same
+    smoke checks against the restored 144 database, and
+    `schema_migrations` stayed at 144 / `dirty=false`.
+  - Restore gotcha: create the target database with `TEMPLATE template0`.
+    A database cloned from `template1` already contains the `paradedb`,
+    `tiger` and `topology` schemas that the ParadeDB image installs, so the
+    dump's `CREATE SCHEMA` statements fail with "already exists". Those three
+    errors are the only ones produced by such a restore and are harmless, but
+    `psql -v ON_ERROR_STOP=1` aborts on the first one and leaves the database
+    empty.

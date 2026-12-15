@@ -52,6 +52,9 @@ type wikiPageService struct {
 	kbShareService  interfaces.KBShareService
 	taskPendingRepo interfaces.TaskPendingOpsRepository
 	redisClient     *redis.Client
+	// kbPermissionService carries per-KB member grants into cross-KB wiki
+	// search authorization.
+	kbPermissionService interfaces.KBPermissionService
 }
 
 const maxWikiSearchKnowledgeBases = 32
@@ -64,14 +67,16 @@ func NewWikiPageService(
 	taskPendingRepo interfaces.TaskPendingOpsRepository,
 	redisClient *redis.Client,
 	kbShareService interfaces.KBShareService,
+	kbPermissionService interfaces.KBPermissionService,
 ) interfaces.WikiPageService {
 	return &wikiPageService{
-		repo:            repo,
-		chunkRepo:       chunkRepo,
-		kbService:       kbService,
-		kbShareService:  kbShareService,
-		taskPendingRepo: taskPendingRepo,
-		redisClient:     redisClient,
+		repo:                repo,
+		chunkRepo:           chunkRepo,
+		kbService:           kbService,
+		kbShareService:      kbShareService,
+		taskPendingRepo:     taskPendingRepo,
+		redisClient:         redisClient,
+		kbPermissionService: kbPermissionService,
 	}
 }
 
@@ -1362,7 +1367,7 @@ func (s *wikiPageService) SearchPagesAcross(
 	}
 	// Authorize before inspecting KB settings so an unauthorized caller gets
 	// the same NotFound for a foreign KB regardless of its wiki setting.
-	if err := access.AuthorizeKBAccess(ctx, s.kbShareService, authorized); err != nil {
+	if err := access.AuthorizeKBAccess(ctx, s.kbShareService, authorized, s.kbPermissionService); err != nil {
 		return nil, err
 	}
 	for _, kb := range authorized {

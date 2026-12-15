@@ -146,6 +146,10 @@ export default {
         tier3: 'To put an item back under environment-variable control, click the "Reset" button on its row.'
       },
       sections: {
+        contact: {
+          title: 'WeCom directory',
+          description: 'Lets the Channel sessions page resolve encrypted WeCom identities to member names. It only calls the contact API and never the conversation archive; without it the page shows "member …last4".'
+        },
         mail: {
           title: 'Outbound mail',
           description: 'Configure the delivery channel (SMTP or the WeCom app mailbox) for invitation, verification-code and password-reset email. Secrets are stored encrypted and never shown again after saving.'
@@ -380,6 +384,13 @@ export default {
         }
       },
       keyLabels: {
+        wecom: {
+          contact: {
+            corp_id: 'WeCom CorpID',
+            secret: 'Directory app secret',
+            timeout_seconds: 'Directory lookup timeout (s)'
+          }
+        },
         mail: {
           transport: 'Mail transport',
           wecom: {
@@ -434,8 +445,16 @@ export default {
         }
       },
       keyDescriptions: {
+        wecom: {
+          contact: {
+            corp_id: 'WeCom enterprise ID. Leave empty to reuse the WeCom CorpID from outbound mail.',
+            secret: 'Secret of a WeCom self-built app with contact read permission and members inside its visible range. Leave empty to reuse the WeCom secret from outbound mail. Stored encrypted and never shown again.',
+            timeout_seconds: 'Total timeout for one identity lookup (token + batch convert + member detail), 1-60 seconds.'
+          }
+        },
         mail: {
           transport: 'Outbound mail transport. smtp sends through the SMTP settings below; wecom sends through the WeCom app-mailbox API (configure mail.wecom.*; the sender is the app mailbox account, no SMTP needed). Takes effect immediately.',
+          locale: 'Outbound mail language. zh sends Chinese mail; en sends English mail (any other value falls back to English). Applies to invitations, password reset, email confirmation and the test message. Takes effect for newly sent mail immediately.',
           wecom: {
             corp_id: 'WeCom corp id (My Enterprise → Enterprise Info → CorpID). Required when mail.transport=wecom.',
             agent_secret: 'Secret of the self-built app (the app must be listed under Collaboration → Mail as a callable app in the admin console). Encrypted with SYSTEM_AES_KEY before saving; the API, audit trail, and logs never echo it.',
@@ -492,6 +511,10 @@ export default {
           transport: {
             smtp: 'SMTP',
             wecom: 'WeCom app mailbox'
+          },
+          locale: {
+            zh: '中文',
+            en: 'English'
           },
           smtp: {
             security: {

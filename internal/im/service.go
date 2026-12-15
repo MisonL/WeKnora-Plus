@@ -394,6 +394,9 @@ type Service struct {
 	// kbService is used by slash-commands (/info) to list and inspect knowledge bases.
 	kbService      interfaces.KnowledgeBaseService
 	kbShareService interfaces.KBShareService
+	// kbPermissionService resolves per-KB member grants, so an IM user who was
+	// granted access to a restricted KB can read it through outbound resources.
+	kbPermissionService interfaces.KBPermissionService
 
 	// oauthManager builds MCP OAuth authorization URLs so IM users can authorize
 	// OAuth-enabled MCP services out-of-band (IM cannot resolve the in-conversation
@@ -956,6 +959,7 @@ func NewService(
 	storageResolver interfaces.StorageBackendResolver,
 	resourceCatalog interfaces.ResourceCatalog,
 	kbShareService interfaces.KBShareService,
+	kbPermissionService interfaces.KBPermissionService,
 ) *Service {
 	// Resolve IM configuration with defaults.
 	workers, maxQueue, maxPerUser, globalMaxWorkers, rlWindow, rlMax := resolveIMConfig(appCfg)
@@ -970,29 +974,30 @@ func NewService(
 
 	instanceID := uuid.New().String()
 	s := &Service{
-		db:               db,
-		sessionService:   sessionService,
-		messageService:   messageService,
-		tenantService:    tenantService,
-		agentService:     agentService,
-		knowledgeService: knowledgeService,
-		kbService:        kbService,
-		streamManager:    streamManager,
-		defaultFileSvc:   defaultFileSvc,
-		documentReader:   documentReader,
-		storageResolver:  storageResolver,
-		resourceCatalog:  resourceCatalog,
-		kbShareService:   kbShareService,
-		oauthManager:     oauthManager,
-		cmdRegistry:      registry,
-		channels:         make(map[string]*channelState),
-		leaderRetries:    make(map[string]*leaderRetryState),
-		adapterFactories: make(map[string]AdapterFactory),
-		rateLimiter:      ratelimit.New(redisClient, RedisKeyRateLimit, rlWindow, instanceID),
-		rateLimitMax:     rlMax,
-		redis:            redisClient,
-		instanceID:       instanceID,
-		stopCh:           make(chan struct{}),
+		db:                  db,
+		sessionService:      sessionService,
+		messageService:      messageService,
+		tenantService:       tenantService,
+		agentService:        agentService,
+		knowledgeService:    knowledgeService,
+		kbService:           kbService,
+		streamManager:       streamManager,
+		defaultFileSvc:      defaultFileSvc,
+		documentReader:      documentReader,
+		storageResolver:     storageResolver,
+		resourceCatalog:     resourceCatalog,
+		kbShareService:      kbShareService,
+		kbPermissionService: kbPermissionService,
+		oauthManager:        oauthManager,
+		cmdRegistry:         registry,
+		channels:            make(map[string]*channelState),
+		leaderRetries:       make(map[string]*leaderRetryState),
+		adapterFactories:    make(map[string]AdapterFactory),
+		rateLimiter:         ratelimit.New(redisClient, RedisKeyRateLimit, rlWindow, instanceID),
+		rateLimitMax:        rlMax,
+		redis:               redisClient,
+		instanceID:          instanceID,
+		stopCh:              make(chan struct{}),
 	}
 
 	// Initialize the QA worker pool and bounded queue.

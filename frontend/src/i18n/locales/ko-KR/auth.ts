@@ -158,7 +158,15 @@ export default {
         'rbac.invitation_accepted': '초대 수락',
         'rbac.invitation_declined': '초대 거절',
         'rbac.invitation_revoked': '초대 취소',
-        'rbac.invitation_expired': '초대 만료'
+        'rbac.invitation_expired': '초대 만료',
+
+        'channel.label_set': '채널 비고 설정',
+
+        'channel.label_cleared': '채널 비고 해제',
+
+        'channel.messages_searched': '채널 메시지 검색',
+
+        'channel.exported': '채널 기록 내보내기'
       },
       columns: {
         time: '시간',

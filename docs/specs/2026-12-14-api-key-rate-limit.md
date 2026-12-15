@@ -1,0 +1,47 @@
+# API Key 调用限流
+
+- 状态：implemented
+- 日期：2026-12-14
+- 关联：待办 #36（API Key 限流）
+
+## 目标
+
+给租户 API Key 增加可选的每分钟与每日调用上限，控制集成方对平台的请求量，
+避免单个密钥把工作区的模型、检索与写入能力打满。不改变现有密钥行为：默认
+`0` 表示不限制。
+
+## 语义
+
+- 字段：`rate_limit_per_minute`、`daily_quota`，均为非负整数，`0` = 不限。
+- 每分钟上限：滑动 60 秒窗口。
+- 每日上限：滚动 24 小时窗口（不是自然日），避免零点瞬间重置；前端文案按
+  「每 24 小时」表述。
+- 超限响应：HTTP 429，`Retry-After`（每分钟超限 60 秒、每日超限 3600 秒），
+  响应体 `{"error": "..."}` 与现有网关一致。
+- 平台级 API Key 不受密钥级限额影响（由运维控制台管理）。
+- 轮换密钥（rotate）沿用原密钥的全部配置，包括两项限额。
+
+## 实现
+
+- 存储：`tenant_api_keys` 新增两列；迁移 `versioned/000148`、`sqlite/000063`，
+  均带 `DEFAULT 0`，旧密钥行为不变。
+- 鉴权上下文：`middleware.Auth` 构造 `TenantAPIKeyScope` 时带上两项限额。
+- 执行点：`middleware.APIKeyRateLimit` 挂在 `/api/v1` 组、`APIKeyRouteAuthorizer`
+  之后，因此无权限路由不会消耗额度；JWT 请求直接放行。
+- 限流器复用 `internal/ratelimit`（Redis 滑动窗口 + 进程内兜底），Redis 不可用时
+  退化为单实例内存计数。
+- 管理接口：创建/更新接受两项限额（负值或超过上限（每分钟 10000、每 24 小时 100000）拒绝，400）；列表/详情返回。
+
+## 边界
+
+- 只覆盖 `/api/v1`。文件代理等非 `/api/v1` 路由不受密钥级限额约束。
+- 每日窗口为滚动 24 小时，和报表里的「自然日」口径不同。
+- 限流键按密钥 ID，跨租户共用同一 Redis 前缀但不冲突。
+
+## 测试
+
+- `internal/middleware`：无 scope/无限额放行；每分钟与每日超限返回 429 与
+  `Retry-After`；不同密钥额度互不影响。
+- `internal/handler`：限额取值边界校验。
+- `internal/application/service`：创建、更新、轮换携带限额。
+- `internal/database`：SQLite 迁移到 63 并具备新列。

@@ -21,6 +21,10 @@ const TENANT_MEMBER_AUDIT_ACTION_LABELS_EN: Record<string, string> = {
   'rbac.invitation_declined': 'Invitation declined',
   'rbac.invitation_revoked': 'Invitation revoked',
   'rbac.invitation_expired': 'Invitation expired',
+  'channel.label_set': 'Channel remark set',
+  'channel.label_cleared': 'Channel remark cleared',
+  'channel.messages_searched': 'Channel messages searched',
+  'channel.exported': 'Channel transcript exported',
 }
 
 const SYSTEM_GLOBAL_AUDIT_ACTION_LABELS_EN: Record<string, string> = {
@@ -69,6 +73,10 @@ const KB_ACTIVITY_ACTION_LABELS_EN: Record<string, string> = {
   'kb.share_added': 'Share added',
   'kb.share_permission_changed': 'Share permission changed',
   'kb.share_removed': 'Share removed',
+  'kb.access_mode_changed': 'Access scope changed',
+  'kb.grant_added': 'Access granted',
+  'kb.grant_permission_changed': 'Grant permission changed',
+  'kb.grant_removed': 'Access revoked',
   'wiki.content_changed': 'Wiki content changed',
   'faq.import_started': 'FAQ import started',
   'faq.import_completed': 'FAQ import completed',

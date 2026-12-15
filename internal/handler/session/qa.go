@@ -294,15 +294,32 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 		return nil, nil, errors.NewForbiddenError("automation conversations do not accept manual messages")
 	}
 
+	// A key bound to one agent may only run that agent. An empty agent_id
+	// resolves to the binding, so omitting the field cannot reach the
+	// workspace default agent.
+	effectiveAgentID, err := types.EnforceTenantAPIKeyAgentBinding(ctx, request.AgentID, request.AgentSourceTenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	request.AgentID = effectiveAgentID
+
 	// Get custom agent if agent_id is provided. Backend resolves shared agent from share relation (no client-provided tenant).
 	customAgent, effectiveTenantID, sharedAgentReadOnly := h.resolveAgent(ctx, c, request.AgentID, request.AgentSourceTenantID)
 	if request.AgentSourceTenantID != 0 && customAgent == nil {
 		return nil, nil, errors.NewNotFoundError("Shared agent not found")
 	}
+	if scope, ok := types.TenantAPIKeyScopeFromContext(ctx); ok &&
+		scope.IsAgentRestricted() && customAgent == nil {
+		return nil, nil, errors.NewForbiddenError(
+			"API key is bound to an agent that is no longer available")
+	}
 
 	// Merge @mentioned items into knowledge_base_ids and knowledge_ids
 	kbIDs, knowledgeIDs := mergeKnowledgeTargets(request.KnowledgeBaseIDs, request.KnowledgeIDs, request.MentionedItems)
 	if err := types.AuthorizeTenantAPIKeyKnowledgeTargets(ctx, kbIDs, knowledgeIDs); err != nil {
+		return nil, nil, err
+	}
+	if err := h.ensureExplicitKBTargetsVisible(ctx, kbIDs, knowledgeIDs); err != nil {
 		return nil, nil, err
 	}
 
@@ -481,6 +498,13 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 		return nil, nil, errors.NewBadRequestError(err.Error())
 	}
 	tagScopes := mergeTagScopesFromRequestIDs(mentionScopes, requestTagIDs, secutils.SanitizeForLogArray(kbIDs))
+	tagKBIDs := tagScopeKnowledgeBaseIDs(tagScopes)
+	if err := types.AuthorizeTenantAPIKeyKnowledgeTargets(ctx, tagKBIDs, nil); err != nil {
+		return nil, nil, err
+	}
+	if err := h.ensureExplicitKBTargetsVisible(ctx, tagKBIDs, nil); err != nil {
+		return nil, nil, err
+	}
 	tagIDs := dedupRequestStrings(append(request.TagIDs, mentionedIDsByType(request.MentionedItems, "tag")...))
 	mcpServiceIDs := dedupRequestStrings(append(request.MCPServiceIDs, mentionedIDsByType(request.MentionedItems, "mcp")...))
 	skillNames := dedupRequestStrings(append(request.SkillNames, mentionedIDsByType(request.MentionedItems, "skill")...))
@@ -998,13 +1022,18 @@ func (h *Handler) SearchKnowledge(c *gin.Context) {
 		return
 	}
 	tagScopes := mergeTagScopesFromRequestIDs(mentionScopes, requestTagIDs, secutils.SanitizeForLogArray(knowledgeBaseIDs))
+	targetKBIDs := append(append([]string(nil), knowledgeBaseIDs...), tagScopeKnowledgeBaseIDs(tagScopes)...)
 
 	if len(knowledgeBaseIDs) == 0 && len(request.KnowledgeIDs) == 0 && len(tagScopes) == 0 {
 		logger.Error(ctx, "No knowledge base IDs, knowledge IDs, or tag scopes provided")
 		c.Error(errors.NewBadRequestError("At least one knowledge_base_id, knowledge_base_ids, knowledge_ids, or scoped tag must be provided"))
 		return
 	}
-	if err := types.AuthorizeTenantAPIKeyKnowledgeTargets(ctx, knowledgeBaseIDs, request.KnowledgeIDs); err != nil {
+	if err := types.AuthorizeTenantAPIKeyKnowledgeTargets(ctx, targetKBIDs, request.KnowledgeIDs); err != nil {
+		c.Error(err)
+		return
+	}
+	if err := h.ensureExplicitKBTargetsVisible(ctx, targetKBIDs, request.KnowledgeIDs); err != nil {
 		c.Error(err)
 		return
 	}

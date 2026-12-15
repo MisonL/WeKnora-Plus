@@ -71,6 +71,11 @@ type KnowledgeBase struct {
 	IsTemporary bool `yaml:"is_temporary"            json:"is_temporary"            gorm:"default:false"`
 	// Description of the knowledge base
 	Description string `yaml:"description"             json:"description" extensions:"x-agent"`
+	// AccessMode is "workspace" (default; every workspace member may read) or
+	// "restricted" (only Admin/Owner, the creator, and explicit member grants).
+	// It only affects reads inside the owning workspace; cross-tenant sharing
+	// still goes through organization shares.
+	AccessMode string `yaml:"access_mode"             json:"access_mode"             gorm:"type:varchar(16);not null;default:'workspace'" enums:"workspace,restricted"`
 	// Workspace ID
 	TenantID uint64 `yaml:"tenant_id"               json:"tenant_id"`
 	// CreatorID records the user ID of whoever originally created the KB.
@@ -1029,6 +1034,7 @@ func (kb *KnowledgeBase) EnsureDefaults() {
 	if kb.Type == "" {
 		kb.Type = KnowledgeBaseTypeDocument
 	}
+	kb.AccessMode = NormalizeKBAccessMode(kb.AccessMode)
 	// Clear type-specific configs that don't belong
 	if kb.Type != KnowledgeBaseTypeFAQ {
 		kb.FAQConfig = nil

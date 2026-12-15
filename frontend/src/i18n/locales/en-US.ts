@@ -7,6 +7,7 @@ import datasource from './en-US/datasource.ts'
 import model from './en-US/model.ts'
 import settings from './en-US/settings.ts'
 import system from './en-US/system.ts'
+import console from './en-US/console.ts'
 
 export default {
   ...common,
@@ -18,4 +19,5 @@ export default {
   ...model,
   ...settings,
   ...system,
+  ...console,
 }

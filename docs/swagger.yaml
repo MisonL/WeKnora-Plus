@@ -149,6 +149,20 @@ definitions:
       version:
         type: integer
     type: object
+  github_com_Tencent_WeKnora_internal_application_service.ChannelIdentity:
+    properties:
+      display_name:
+        type: string
+      reason:
+        type: string
+      resolved:
+        type: boolean
+      source:
+        description: |-
+          Source marks where the name came from: "label" for an operator-assigned
+          remark, empty for the WeCom directory lookup.
+        type: string
+    type: object
   github_com_Tencent_WeKnora_internal_application_service.ConfigEnvGroup:
     properties:
       description:
@@ -1829,7 +1843,15 @@ definitions:
     - kb.share_added
     - kb.share_permission_changed
     - kb.share_removed
+    - kb.access_mode_changed
+    - kb.grant_added
+    - kb.grant_permission_changed
+    - kb.grant_removed
     - wiki.content_changed
+    - channel.label_set
+    - channel.label_cleared
+    - channel.messages_searched
+    - channel.exported
     - faq.import_started
     - faq.import_completed
     - faq.import_failed
@@ -1899,7 +1921,15 @@ definitions:
     - AuditActionKBShareAdded
     - AuditActionKBSharePermissionChanged
     - AuditActionKBShareRemoved
+    - AuditActionKBAccessModeChanged
+    - AuditActionKBGrantAdded
+    - AuditActionKBGrantPermissionChanged
+    - AuditActionKBGrantRemoved
     - AuditActionWikiContentChanged
+    - AuditActionChannelLabelSet
+    - AuditActionChannelLabelCleared
+    - AuditActionChannelMessagesSearched
+    - AuditActionChannelExported
     - AuditActionFAQImportStarted
     - AuditActionFAQImportCompleted
     - AuditActionFAQImportFailed
@@ -4969,6 +4999,16 @@ definitions:
     type: object
   github_com_Tencent_WeKnora_internal_types.KnowledgeBase:
     properties:
+      access_mode:
+        description: |-
+          AccessMode is "workspace" (default; every workspace member may read) or
+          "restricted" (only Admin/Owner, the creator, and explicit member grants).
+          It only affects reads inside the owning workspace; cross-tenant sharing
+          still goes through organization shares.
+        enum:
+        - workspace
+        - restricted
+        type: string
       asr_config:
         allOf:
         - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ASRConfig'
@@ -11240,6 +11280,65 @@ definitions:
     required:
     - ids
     type: object
+  internal_handler.ChannelExportRequest:
+    properties:
+      count:
+        description: Number of rows or messages included in the export.
+        type: integer
+      kind:
+        description: One of csv / markdown / json.
+        type: string
+      session_id:
+        description: Session id for single-transcript exports; empty for list CSV.
+        type: string
+    required:
+    - kind
+    type: object
+  internal_handler.ChannelIdentityResponse:
+    properties:
+      data:
+        additionalProperties:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_service.ChannelIdentity'
+        type: object
+      success:
+        type: boolean
+    type: object
+  internal_handler.ChannelLabelResponse:
+    properties:
+      data:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_application_service.ChannelIdentity'
+      success:
+        type: boolean
+    type: object
+  internal_handler.ChannelSessionListResponse:
+    properties:
+      data:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.SessionListItem'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      success:
+        type: boolean
+      total:
+        type: integer
+    type: object
+  internal_handler.ChannelSessionResponse:
+    properties:
+      data:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.SessionListItem'
+      success:
+        type: boolean
+    type: object
+  internal_handler.ClearChannelLabelResponse:
+    properties:
+      removed:
+        type: boolean
+      success:
+        type: boolean
+    type: object
   internal_handler.ClearResponse:
     properties:
       removed:
@@ -12116,6 +12215,16 @@ definitions:
     type: object
   internal_handler.KnowledgeBaseView:
     properties:
+      access_mode:
+        description: |-
+          AccessMode is "workspace" (default; every workspace member may read) or
+          "restricted" (only Admin/Owner, the creator, and explicit member grants).
+          It only affects reads inside the owning workspace; cross-tenant sharing
+          still goes through organization shares.
+        enum:
+        - workspace
+        - restricted
+        type: string
       asr_config:
         allOf:
         - $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.ASRConfig'
@@ -13642,6 +13751,13 @@ definitions:
         description: Query text for search
         type: string
         x-agent: true
+      scope:
+        description: |-
+          Search scope: empty = the caller's own sessions; "channel" = admin
+          channel-console search over IM transcripts (Admin+/Owner only).
+        enum:
+        - channel
+        type: string
       session_ids:
         description: Filter by specific session IDs (optional)
         items:
@@ -13676,6 +13792,20 @@ definitions:
         type: string
     required:
     - query
+    type: object
+  internal_handler.SetChannelLabelRequest:
+    properties:
+      display_name:
+        description: Operator-assigned display name, 1-64 visible characters.
+        type: string
+      session_id:
+        description: |-
+          Session whose sender receives the remark (the sender is resolved from
+          the session server-side; the raw open_userid is never accepted).
+        type: string
+    required:
+    - display_name
+    - session_id
     type: object
   internal_handler.SetUserStatusRequest:
     properties:
@@ -14627,6 +14757,16 @@ definitions:
       tenant_name:
         type: string
     type: object
+  internal_handler.kbAccessModeRequest:
+    properties:
+      access_mode:
+        type: string
+    type: object
+  internal_handler.kbGrantUpsertRequest:
+    properties:
+      permission:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.OrgMemberRole'
+    type: object
   internal_handler.meEnvVarRequest:
     properties:
       name:
@@ -14856,6 +14996,8 @@ definitions:
     type: object
   internal_handler.tenantAPIKeyCreateResponse:
     properties:
+      agent_id:
+        type: string
       api_key:
         type: string
       capabilities:
@@ -14864,6 +15006,8 @@ definitions:
         type: array
       created_at:
         type: string
+      daily_quota:
+        type: integer
       expires_at:
         type: string
       full_access:
@@ -14878,6 +15022,8 @@ definitions:
         type: string
       name:
         type: string
+      rate_limit_per_minute:
+        type: integer
       scope_type:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.APIKeyScopeType'
       token:
@@ -14885,6 +15031,8 @@ definitions:
     type: object
   internal_handler.tenantAPIKeyResponse:
     properties:
+      agent_id:
+        type: string
       api_key:
         type: string
       capabilities:
@@ -14893,6 +15041,8 @@ definitions:
         type: array
       created_at:
         type: string
+      daily_quota:
+        type: integer
       expires_at:
         type: string
       full_access:
@@ -14907,6 +15057,8 @@ definitions:
         type: string
       name:
         type: string
+      rate_limit_per_minute:
+        type: integer
       scope_type:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.APIKeyScopeType'
     type: object
@@ -17535,6 +17687,200 @@ paths:
         risk: probe
       x-agent-hint: Checks a trigger and returns its next three run times in UTC;
         convert them to the trigger's timezone for the user.
+  /channel-sessions:
+    get:
+      description: 分页列出企微渠道会话，支持 Agent、关键字、群/单聊与最近 N 天筛选。JWT 需要空间管理员，API key 需要 full-access。
+      parameters:
+      - description: 页码
+        in: query
+        name: page
+        type: integer
+      - description: 每页数量（最多 100）
+        in: query
+        name: page_size
+        type: integer
+      - description: 按 Agent 过滤
+        in: query
+        name: agent_id
+        type: string
+      - description: 标题关键字
+        in: query
+        name: keyword
+        type: string
+      - description: 按群/单聊 ID 过滤
+        in: query
+        name: chat_id
+        type: string
+      - description: direct 或 group
+        in: query
+        name: chat_kind
+        type: string
+      - description: 最近 N 天（1-365）
+        in: query
+        name: days
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.ChannelSessionListResponse'
+        "403":
+          description: 需要空间管理员或 full-access API key
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      summary: 列出企微渠道会话
+      tags:
+      - 渠道会话
+  /channel-sessions/{session_id}:
+    get:
+      description: 按会话 ID 打开一条企微渠道会话（用于复制链接深链），返回与列表一致的行（仅管理员）。
+      parameters:
+      - description: 会话 ID
+        in: path
+        name: session_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.ChannelSessionResponse'
+        "403":
+          description: 需要空间管理员权限
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "404":
+          description: 会话不存在
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      summary: 获取单个渠道会话
+      tags:
+      - 渠道会话
+  /channel-sessions/exports:
+    post:
+      consumes:
+      - application/json
+      description: 管理员在渠道会话台导出 CSV 或单会话 Markdown/JSON 时上报一条审计事件（记录操作人、会话与条数）。
+      parameters:
+      - description: '{kind, session_id, count}'
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.ChannelExportRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 已记录
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: 参数错误
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 需要空间管理员权限
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      summary: 记录渠道会话导出审计
+      tags:
+      - 渠道会话
+  /channel-sessions/identities:
+    get:
+      description: |-
+        把企微渠道会话的加密 open_userid 解析为成员姓名（仅管理员）。未配置通讯录应用、
+        成员不在应用可见范围或解析失败时返回 reason，前端按未解析展示。
+      parameters:
+      - description: 会话 ID 列表（逗号分隔，最多 50 个）
+        in: query
+        name: ids
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.ChannelIdentityResponse'
+        "400":
+          description: 请求参数错误
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 需要空间管理员权限
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      summary: 批量解析渠道会话发送人身份
+      tags:
+      - 渠道会话
+  /channel-sessions/labels:
+    put:
+      consumes:
+      - application/json
+      description: 给渠道会话的发送人设置一个仅管理员可见的备注名，优先于企微通讯录解析结果（仅管理员）。
+      parameters:
+      - description: '{session_id, display_name}'
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.SetChannelLabelRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 备注已保存
+          schema:
+            $ref: '#/definitions/internal_handler.ChannelLabelResponse'
+        "400":
+          description: 参数错误或该会话无法解析发送人
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: 需要空间管理员权限
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "404":
+          description: 会话不存在
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      summary: 设置渠道会话发送人备注名
+      tags:
+      - 渠道会话
+  /channel-sessions/labels/{session_id}:
+    delete:
+      description: 移除某个渠道会话发送人的备注名，之后回退到企微通讯录解析（仅管理员）。
+      parameters:
+      - description: 会话 ID
+        in: path
+        name: session_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 已清除或本来就没有
+          schema:
+            $ref: '#/definitions/internal_handler.ClearChannelLabelResponse'
+        "403":
+          description: 需要空间管理员权限
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "404":
+          description: 会话不存在
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      summary: 清除渠道会话发送人备注名
+      tags:
+      - 渠道会话
   /chunker/preview:
     post:
       consumes:
@@ -19697,6 +20043,58 @@ paths:
       summary: 更新知识库
       tags:
       - 知识库
+  /knowledge-bases/{id}/access:
+    get:
+      description: 返回知识库的访问模式与成员授权列表（仅空间管理员与知识库创建者）
+      parameters:
+      - description: 知识库 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - Bearer: []
+      summary: 查看知识库访问权限
+      tags:
+      - 知识库
+  /knowledge-bases/{id}/access-mode:
+    patch:
+      consumes:
+      - application/json
+      description: workspace（空间内全部可见，默认）或 restricted（仅管理员、创建者与授权成员可见）
+      parameters:
+      - description: 知识库 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 访问模式
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.kbAccessModeRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - Bearer: []
+      summary: 切换知识库访问模式
+      tags:
+      - 知识库
   /knowledge-bases/{id}/activity:
     get:
       description: |-
@@ -20481,6 +20879,66 @@ paths:
       summary: 搜索FAQ
       tags:
       - FAQ管理
+  /knowledge-bases/{id}/grants/{user_id}:
+    delete:
+      parameters:
+      - description: 知识库 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 成员 ID
+        in: path
+        name: user_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - Bearer: []
+      summary: 移除知识库成员权限
+      tags:
+      - 知识库
+    put:
+      consumes:
+      - application/json
+      description: 给成员授予 viewer 或 editor 权限（仅空间管理员）
+      parameters:
+      - description: 知识库 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 成员 ID
+        in: path
+        name: user_id
+        required: true
+        type: string
+      - description: 权限
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.kbGrantUpsertRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - Bearer: []
+      summary: 新增或修改知识库成员权限
+      tags:
+      - 知识库
   /knowledge-bases/{id}/graph-search:
     post:
       consumes:
@@ -27683,6 +28141,23 @@ paths:
         in: query
         name: agent_id
         type: string
+      - description: 按 IM 会话所在群/单聊 ID 过滤（渠道会话台同群提问人）
+        in: query
+        name: chat_id
+        type: string
+      - description: IM 会话类型过滤：direct 单聊 / group 群聊
+        enum:
+        - direct
+        - group
+        in: query
+        name: chat_kind
+        type: string
+      - description: 仅返回最近 N 天内活跃的会话（1-365）
+        in: query
+        maximum: 365
+        minimum: 1
+        name: days
+        type: integer
       produces:
       - application/json
       responses:

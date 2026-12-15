@@ -120,6 +120,17 @@ func orphanTagIDsForScope(tagIDs []string, scopes []types.TagScope) []string {
 	return orphan
 }
 
+// tagScopeKnowledgeBaseIDs returns the distinct knowledge base ids carried by
+// scoped tag targets. Tag scopes reach retrieval without entering kb_ids, so
+// they need the same visibility and API-key scope checks.
+func tagScopeKnowledgeBaseIDs(scopes []types.TagScope) []string {
+	ids := make([]string, 0, len(scopes))
+	for _, scope := range scopes {
+		ids = append(ids, scope.KnowledgeBaseID)
+	}
+	return dedupRequestStrings(ids)
+}
+
 // validateUnscopedTagIDs rejects bare tag_ids that cannot be attached to a KB.
 func validateUnscopedTagIDs(orphan []string, kbIDs []string) error {
 	if len(orphan) == 0 {

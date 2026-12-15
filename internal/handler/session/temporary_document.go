@@ -104,7 +104,13 @@ func (h *Handler) UploadTemporaryDocument(c *gin.Context) {
 		c.Error(apperrors.NewBadRequestError(parseErr.Error()))
 		return
 	}
-	agent, resourceTenantID, _ := h.resolveAgent(ctx, c, c.PostForm("agent_id"), sourceTenantID)
+	effectiveAgentID, bindErr := types.EnforceTenantAPIKeyAgentBinding(
+		ctx, c.PostForm("agent_id"), sourceTenantID)
+	if bindErr != nil {
+		_ = c.Error(bindErr)
+		return
+	}
+	agent, resourceTenantID, _ := h.resolveAgent(ctx, c, effectiveAgentID, sourceTenantID)
 	if sourceTenantID != 0 && agent == nil {
 		c.Error(apperrors.NewNotFoundError("Shared agent not found"))
 		return

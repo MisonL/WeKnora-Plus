@@ -146,6 +146,10 @@ export default {
         tier3: '項目を環境変数の管理下に戻すには、その行の「リセット」ボタンをクリックしてください。'
       },
       sections: {
+        contact: {
+          title: 'WeCom 連絡先',
+          description: '「チャネルセッション」ページで WeCom チャネルの暗号化された身元をメンバー名に解決します。連絡先 API のみを呼び、会話アーカイブは使いません。未設定時は「メンバー…末尾4桁」と表示します。'
+        },
         mail: {
           title: '送信メール',
           description: '招待・認証コード・パスワード再設定メールの送信チャネル（SMTP または WeCom アプリメールボックス）を設定します。シークレットは暗号化して保存され、保存後は表示されません。'
@@ -380,6 +384,13 @@ export default {
         }
       },
       keyLabels: {
+        wecom: {
+          contact: {
+            corp_id: 'WeCom CorpID',
+            secret: '連絡先アプリ Secret',
+            timeout_seconds: '連絡先解決タイムアウト（秒）'
+          }
+        },
         mail: {
           transport: '送信チャネル',
           wecom: {
@@ -434,8 +445,16 @@ export default {
         }
       },
       keyDescriptions: {
+        wecom: {
+          contact: {
+            corp_id: 'WeCom の企業 ID。空欄の場合は送信メール設定の WeCom CorpID を使用します。',
+            secret: '連絡先の読み取り権限があり、メンバーがアプリの可視範囲内にある WeCom 自社アプリの Secret。空欄の場合はメール設定の WeCom Secret を使用します。暗号化して保存され、再表示されません。',
+            timeout_seconds: '1 回の身元解決（トークン + 一括変換 + メンバー詳細）の合計タイムアウト。1〜60 秒。'
+          }
+        },
         mail: {
           transport: '送信メールのチャネル。smtp は下の SMTP 設定で送信し、wecom は WeCom アプリメールボックス API で送信します（mail.wecom.* の設定が必要。差出人はアプリのメールボックスアカウントで、SMTP は不要）。変更は即時反映されます。',
+          locale: '送信メールの言語。zh = 中国語、en = 英語（それ以外の値は英語として扱われます）。招待、パスワードリセット、メール認証、テストメールに適用されます。変更は新規送信メールにすぐ反映されます。',
           wecom: {
             corp_id: 'WeCom の企業 ID（マイ企業 → 企業情報の CorpID）。mail.transport=wecom のとき必須です。',
             agent_secret: '自社アプリの secret（管理コンソール「コラボレーション → メール」で呼び出し可能なアプリに登録済みであること）。保存時に SYSTEM_AES_KEY で暗号化され、API・監査ログ・ログには表示されません。',
@@ -492,6 +511,10 @@ export default {
           transport: {
             smtp: 'SMTP',
             wecom: 'WeCom アプリメールボックス'
+          },
+          locale: {
+            zh: '中文',
+            en: 'English'
           },
           smtp: {
             security: {

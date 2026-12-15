@@ -1663,3 +1663,35 @@ func (s *stubResourceCatalog) GetMessageFileBindings(
 ) (*types.MessageFileBindings, error) {
 	return s.fileBindings, nil
 }
+
+// TestServeFilesAppliesAPIKeyRateLimit pins the throttle on the storage proxy
+// that sits outside /api/v1: a full-access key with a per-minute budget gets
+// 429 on the second call without ever reaching the file handler.
+func TestServeFilesAppliesAPIKeyRateLimit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.Use(func(c *gin.Context) {
+		ctx := types.WithTenantAPIKeyScope(c.Request.Context(), types.TenantAPIKeyScope{
+			KeyID: 99, FullAccess: true, RateLimitPerMinute: 1,
+		})
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+	})
+	serveFilesWithResources(engine, &stubFileService{}, nil, nil)
+
+	filePath := "local://42/docs/example.txt"
+	hit := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/files?file_path="+url.QueryEscape(filePath), nil)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		return rec
+	}
+	_ = hit()
+	second := hit()
+	if second.Code != http.StatusTooManyRequests {
+		t.Fatalf("second status = %d body=%s, want 429", second.Code, second.Body.String())
+	}
+	if second.Header().Get("Retry-After") == "" {
+		t.Fatal("429 must carry Retry-After")
+	}
+}

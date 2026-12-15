@@ -177,6 +177,18 @@ var registry = map[string]settingSpec{
 			"wecom = 通过企业微信应用邮箱接口发送（需配置 mail.wecom.*，" +
 			"发件人为应用邮箱账号，无需 SMTP）。修改后立即生效。",
 	},
+	// mail.locale selects the language of outbound mail. The template
+	// catalog ships zh and en; anything that is not zh-prefixed renders
+	// English, so an operator typo can never produce a blank mail.
+	"mail.locale": {
+		Type:     "string",
+		EnvName:  "WEKNORA_MAIL_LOCALE",
+		Default:  "zh",
+		Enum:     []string{"zh", "en"},
+		Category: "mail",
+		Description: "出站邮件的语言。zh = 中文邮件；en = 英文邮件（其他值按英文处理）。" +
+			"适用于邀请、密码重置、邮箱验证与测试邮件。修改后对新发送的邮件立即生效。",
+	},
 	"mail.smtp.host": {
 		Type:        "string",
 		EnvName:     "WEKNORA_SMTP_HOST",
@@ -265,6 +277,31 @@ var registry = map[string]settingSpec{
 		Default:     int64(15),
 		Category:    "mail",
 		Description: "企微邮件接口单次发送（含 token 刷新）的总超时（秒），范围 1-120。超时会计入失败分类 timeout。",
+	},
+	// 企微通讯录解析（渠道会话记录台显示发送人姓名）。只调用通讯录
+	// 接口（gettoken / batch/openuserid_to_userid / user/get），不涉及
+	// 企微「会话存档」。
+	"wecom.contact.corp_id": {
+		Type:        "string",
+		EnvName:     "WECOM_CONTACT_CORP_ID",
+		Default:     "",
+		Category:    "integration",
+		Description: "企业微信企业 ID，用于把渠道会话里的加密 open_userid 解析成成员姓名。留空时回退使用 mail.wecom.corp_id。",
+	},
+	"wecom.contact.secret": {
+		Type:        "string",
+		EnvName:     "WECOM_CONTACT_SECRET",
+		Default:     "",
+		Category:    "integration",
+		Secret:      true,
+		Description: "企微自建应用 secret（需有通讯录读取权限，且成员在应用可见范围内）。留空时回退使用 mail.wecom.agent_secret。保存时加密存储，接口与日志不回显。",
+	},
+	"wecom.contact.timeout_seconds": {
+		Type:        "int",
+		EnvName:     "WECOM_CONTACT_TIMEOUT_SECONDS",
+		Default:     int64(10),
+		Category:    "integration",
+		Description: "通讯录解析单次请求（token + 批量转换 + 成员详情）的总超时（秒），范围 1-60。",
 	},
 	"auth.default_tenant_mode": {
 		Type:     "string",

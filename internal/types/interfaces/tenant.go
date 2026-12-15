@@ -83,7 +83,13 @@ type TenantAPIKeyCreateRequest struct {
 	FullAccess       bool
 	KnowledgeBaseIDs []string
 	Capabilities     []string
-	ExpiresAt        *time.Time
+	// AgentID optionally binds the key to one agent; empty means no binding.
+	AgentID string
+	// RateLimitPerMinute and DailyQuota cap this key's request rate; 0 means
+	// unlimited for that window.
+	RateLimitPerMinute int
+	DailyQuota         int
+	ExpiresAt          *time.Time
 }
 
 type TenantAPIKeyCreateResult struct {
@@ -100,12 +106,21 @@ type TenantAPIKeyUpdateRequest struct {
 	FullAccess       bool
 	KnowledgeBaseIDs []string
 	Capabilities     []string
-	ExpiresAt        *time.Time
+	// AgentID optionally binds the key to one agent; empty clears the binding.
+	AgentID string
+	// RateLimitPerMinute and DailyQuota replace the stored limits; 0 removes
+	// that limit.
+	RateLimitPerMinute int
+	DailyQuota         int
+	ExpiresAt          *time.Time
 }
 
 type TenantAPIKeyRepository interface {
 	CreateAPIKey(ctx context.Context, key *types.TenantAPIKey) error
 	GetAPIKeyByHash(ctx context.Context, hash string) (*types.TenantAPIKey, error)
+	// GetAPIKeyByID loads one live key of the tenant. It scopes the lookup so
+	// rotation cannot read or replace another tenant's key.
+	GetAPIKeyByID(ctx context.Context, tenantID uint64, id uint64) (*types.TenantAPIKey, error)
 	ListAPIKeys(ctx context.Context, tenantID uint64) ([]*types.TenantAPIKey, error)
 	ListPlatformAPIKeys(ctx context.Context) ([]*types.TenantAPIKey, error)
 	UpdateAPIKey(ctx context.Context, tenantID uint64, id uint64, key *types.TenantAPIKey) (*types.TenantAPIKey, error)
@@ -128,6 +143,11 @@ type TenantAPIKeyService interface {
 	ListAPIKeys(ctx context.Context, tenantID uint64) ([]*types.TenantAPIKey, error)
 	ListPlatformAPIKeys(ctx context.Context) ([]*types.TenantAPIKey, error)
 	UpdateAPIKey(ctx context.Context, req TenantAPIKeyUpdateRequest) (*types.TenantAPIKey, error)
+	// RotateAPIKey replaces the secret of one key while keeping its
+	// configuration. The old secret is revoked in the same call; if that
+	// revoke fails the replacement is revoked too, so the caller never ends
+	// up with two live secrets.
+	RotateAPIKey(ctx context.Context, tenantID uint64, id uint64) (*TenantAPIKeyCreateResult, error)
 	RevokeAPIKey(ctx context.Context, tenantID uint64, id uint64) error
 	RevokePlatformAPIKey(ctx context.Context, id uint64) error
 	// BackfillMissingKeyHashes computes and persists the SHA-256 key_hash

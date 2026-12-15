@@ -13,6 +13,7 @@ type kbGrant struct {
 	kbID       string
 	tenantID   uint64
 	permission types.OrgMemberRole
+	explicit   bool
 	task       bool
 }
 
@@ -54,6 +55,26 @@ func HasKBGrant(ctx context.Context, kbID string, tenantID uint64, required type
 	grant, ok := ctx.Value(types.SharedAgentGrantContextKey).(agentGrant)
 	return ok && caller.TenantID != 0 && required == types.OrgRoleViewer && grant.caller == caller &&
 		grant.scope.Allows(kbID, tenantID)
+}
+
+// HasExplicitKBGrant reports whether the context carries a delegated grant
+// (member grant or KB share) for kbID meeting required. Unlike HasKBGrant it
+// ignores the workspace-wide default, so it can stand in for the legacy
+// creator-or-admin write check without widening plain workspace access.
+func HasExplicitKBGrant(ctx context.Context, kbID string, required types.OrgMemberRole) bool {
+	if !required.IsValid() || kbID == "" ||
+		types.AuthorizeTenantAPIKeyKnowledgeBases(ctx, kbID) != nil {
+		return false
+	}
+	caller := types.CallerFromContext(ctx)
+	grants, _ := ctx.Value(types.KBGrantsContextKey).([]kbGrant)
+	for _, grant := range grants {
+		if grant.explicit && grant.caller == caller && grant.kbID == kbID &&
+			grant.permission.HasPermission(required) {
+			return true
+		}
+	}
+	return false
 }
 
 // KBPermissions combines caller ownership, exact context grants and organization

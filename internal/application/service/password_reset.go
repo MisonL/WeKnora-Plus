@@ -158,7 +158,7 @@ func (s *passwordResetService) RequestReset(ctx context.Context, email, frontend
 		"ExpiresMinutes": strconv.Itoa(int(passwordResetTTL / time.Minute)),
 	}
 	if err := s.mailSvc.EnqueueAsync(ctx, interfaces.MailMessage{
-		To: user.Email, Template: mailer.TemplatePasswordReset, Locale: "zh", Vars: vars,
+		To: user.Email, Template: mailer.TemplatePasswordReset, Locale: s.mailLocale(ctx), Vars: vars,
 		// The link is a bearer credential; keep it encrypted while the
 		// task sits in Redis.
 		SealVars: true,
@@ -248,6 +248,12 @@ func (s *passwordResetService) allowEmailRequest(email string) bool {
 	}
 	window.count++
 	return true
+}
+
+// mailLocale reads the operator-configured outbound-mail language. The
+// mailer catalog renders anything that is not zh-prefixed as English.
+func (s *passwordResetService) mailLocale(ctx context.Context) string {
+	return s.settings.GetString(ctx, "mail.locale", "WEKNORA_MAIL_LOCALE", "zh")
 }
 
 // newResetToken returns the URL-safe plaintext token and its stored hash.

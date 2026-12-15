@@ -648,6 +648,11 @@ func attachAPIKeyAuthContext(
 			FullAccess:       fullAccess,
 			KnowledgeBaseIDs: key.KnowledgeBaseIDs,
 			Capabilities:     key.Capabilities,
+			AgentID:          key.AgentID,
+		}
+		if !key.IsPlatform() {
+			session.APIKeyScope.RateLimitPerMinute = key.RateLimitPerMinute
+			session.APIKeyScope.DailyQuota = key.DailyQuota
 		}
 	}
 	applyAuthSession(c, session)

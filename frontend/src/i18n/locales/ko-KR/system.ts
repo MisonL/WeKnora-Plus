@@ -334,6 +334,10 @@ export default {
             smtp: 'SMTP',
             wecom: 'WeCom 앱 메일함'
           },
+          locale: {
+            zh: '中文',
+            en: 'English'
+          },
           smtp: {
             security: {
               starttls: 'STARTTLS (권장)',
@@ -355,8 +359,16 @@ export default {
         }
       },
       keyDescriptions: {
+        wecom: {
+          contact: {
+            corp_id: 'WeCom 기업 ID입니다. 비워 두면 발신 메일 설정의 WeCom CorpID를 사용합니다.',
+            secret: '주소록 읽기 권한이 있고 구성원이 앱 가시 범위에 있어야 하는 WeCom 자체 앱 Secret입니다. 비워 두면 메일 설정의 WeCom Secret을 사용합니다. 암호화되어 저장되며 다시 표시되지 않습니다.',
+            timeout_seconds: '신원 조회 1회(토큰 + 일괄 변환 + 구성원 상세)의 총 제한 시간, 1-60초.'
+          }
+        },
         mail: {
           transport: '발신 메일 채널입니다. smtp는 아래 SMTP 설정으로 전송하고, wecom은 WeCom 앱 메일함 API로 전송합니다(mail.wecom.* 설정 필요, 발신자는 앱 메일함 계정이며 SMTP 불필요). 변경 즉시 적용됩니다.',
+          locale: '발신 메일 언어입니다. zh = 중국어, en = 영어(그 외 값은 영어로 처리). 초대, 비밀번호 재설정, 이메일 인증, 테스트 메일에 적용됩니다. 변경 즉시 새로 발송되는 메일에 적용됩니다.',
           wecom: {
             corp_id: 'WeCom 기업 ID(내 기업 → 기업 정보의 CorpID). mail.transport=wecom일 때 필수입니다.',
             agent_secret: '자체 앱 secret(관리 콘솔 "협업 → 메일"에서 호출 가능 앱으로 등록되어 있어야 합니다). 저장 시 SYSTEM_AES_KEY로 암호화되며 API, 감사 로그, 로그에 표시되지 않습니다.',
@@ -409,6 +421,13 @@ export default {
         }
       },
       keyLabels: {
+        wecom: {
+          contact: {
+            corp_id: 'WeCom CorpID',
+            secret: '주소록 앱 Secret',
+            timeout_seconds: '주소록 조회 제한 시간(초)'
+          }
+        },
         mail: {
           transport: '메일 전송 채널',
           wecom: {
@@ -670,6 +689,10 @@ export default {
         }
       },
       sections: {
+        contact: {
+          title: 'WeCom 주소록',
+          description: '「채널 세션」페이지에서 WeCom 채널 세션의 암호화된 신원을 구성원 이름으로 변환합니다. 주소록 API만 호출하며 대화 아카이브는 사용하지 않습니다. 미설정 시 「구성원…끝 4자리」로 표시됩니다.'
+        },
         mail: {
           title: '발신 메일',
           description: '초대, 인증 코드, 비밀번호 재설정 메일의 발신 채널(SMTP 또는 WeCom 앱 메일함)을 설정합니다. 비밀 값은 암호화되어 저장되며 저장 후 다시 표시되지 않습니다.'

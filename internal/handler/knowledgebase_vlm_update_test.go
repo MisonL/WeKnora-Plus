@@ -56,7 +56,7 @@ func TestUpdateKnowledgeBaseVLMConfigRequiresSettingsAccess(t *testing.T) {
 		wantStatus  int
 	}{
 		{"share editor with vlm_config", 2, types.OrgRoleEditor, withVLM, http.StatusForbidden},
-		{"share editor without vlm_config", 2, types.OrgRoleEditor, `{"name":"n"}`, http.StatusOK},
+		{"share editor without vlm_config", 2, types.OrgRoleEditor, `{"name":"n"}`, http.StatusForbidden},
 		{"share admin with vlm_config", 2, types.OrgRoleAdmin, withVLM, http.StatusOK},
 		{"owner workspace with vlm_config", 1, "", withVLM, http.StatusOK},
 	}

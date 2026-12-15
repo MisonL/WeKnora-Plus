@@ -63,15 +63,18 @@ func (s *tenantAPIKeyService) CreateAPIKey(
 		tenantID = &req.TenantID
 	}
 	key := &types.TenantAPIKey{
-		TenantID:         tenantID,
-		ScopeType:        scopeType,
-		Name:             name,
-		KeyHash:          hashTenantAPIKey(token),
-		APIKey:           token,
-		FullAccess:       req.FullAccess,
-		KnowledgeBaseIDs: normalizeAPIKeyIDs(req.KnowledgeBaseIDs),
-		Capabilities:     capabilities,
-		ExpiresAt:        expiresAt,
+		TenantID:           tenantID,
+		ScopeType:          scopeType,
+		Name:               name,
+		KeyHash:            hashTenantAPIKey(token),
+		APIKey:             token,
+		FullAccess:         req.FullAccess,
+		KnowledgeBaseIDs:   normalizeAPIKeyIDs(req.KnowledgeBaseIDs),
+		Capabilities:       capabilities,
+		AgentID:            strings.TrimSpace(req.AgentID),
+		RateLimitPerMinute: req.RateLimitPerMinute,
+		DailyQuota:         req.DailyQuota,
+		ExpiresAt:          expiresAt,
 	}
 	if key.FullAccess {
 		key.KnowledgeBaseIDs = nil
@@ -155,17 +158,74 @@ func (s *tenantAPIKeyService) UpdateAPIKey(
 		expiresAt = &utc
 	}
 	key := &types.TenantAPIKey{
-		Name:             name,
-		FullAccess:       req.FullAccess,
-		KnowledgeBaseIDs: normalizeAPIKeyIDs(req.KnowledgeBaseIDs),
-		Capabilities:     capabilities,
-		ExpiresAt:        expiresAt,
+		Name:               name,
+		FullAccess:         req.FullAccess,
+		KnowledgeBaseIDs:   normalizeAPIKeyIDs(req.KnowledgeBaseIDs),
+		Capabilities:       capabilities,
+		AgentID:            strings.TrimSpace(req.AgentID),
+		RateLimitPerMinute: req.RateLimitPerMinute,
+		DailyQuota:         req.DailyQuota,
+		ExpiresAt:          expiresAt,
 	}
 	if key.FullAccess {
 		key.KnowledgeBaseIDs = nil
 		key.Capabilities = nil
 	}
 	return s.repo.UpdateAPIKey(ctx, req.TenantID, req.APIKeyID, key)
+}
+
+// RotateAPIKey issues a fresh secret for an existing key and keeps its whole
+// configuration: name, access mode, capabilities, knowledge-base scope, agent
+// binding and expiry. Long-lived integration credentials are rotated by
+// creating a new key and revoking the old one; doing that here means the
+// operator cannot silently drop a scope field while retyping it.
+//
+// The old secret is revoked in the same call. If that revoke fails the
+// replacement is revoked too and the error is returned, so a failed rotation
+// never leaves two live secrets.
+func (s *tenantAPIKeyService) RotateAPIKey(
+	ctx context.Context, tenantID uint64, id uint64,
+) (*interfaces.TenantAPIKeyCreateResult, error) {
+	if tenantID == 0 {
+		return nil, errors.New("tenant_id is required")
+	}
+	if id == 0 {
+		return nil, errors.New("api_key_id is required")
+	}
+	existing, err := s.repo.GetAPIKeyByID(ctx, tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	token, err := generateTenantAPIKeyToken()
+	if err != nil {
+		return nil, err
+	}
+	replacement := &types.TenantAPIKey{
+		TenantID:           &tenantID,
+		ScopeType:          types.APIKeyScopeTenant,
+		Name:               existing.Name,
+		KeyHash:            hashTenantAPIKey(token),
+		APIKey:             token,
+		FullAccess:         existing.FullAccess,
+		KnowledgeBaseIDs:   append(types.StringArray(nil), existing.KnowledgeBaseIDs...),
+		Capabilities:       append(types.StringArray(nil), existing.Capabilities...),
+		AgentID:            strings.TrimSpace(existing.AgentID),
+		RateLimitPerMinute: existing.RateLimitPerMinute,
+		DailyQuota:         existing.DailyQuota,
+		ExpiresAt:          existing.ExpiresAt,
+	}
+	if err := s.repo.CreateAPIKey(ctx, replacement); err != nil {
+		return nil, err
+	}
+	if err := s.repo.RevokeAPIKey(ctx, tenantID, id); err != nil {
+		if revokeErr := s.repo.RevokeAPIKey(ctx, tenantID, replacement.ID); revokeErr != nil {
+			logger.Warnf(ctx,
+				"api key rotation left replacement %d live after the old key %d could not be revoked: %v",
+				replacement.ID, id, revokeErr)
+		}
+		return nil, err
+	}
+	return &interfaces.TenantAPIKeyCreateResult{APIKey: replacement, Token: token}, nil
 }
 
 func (s *tenantAPIKeyService) RevokeAPIKey(ctx context.Context, tenantID uint64, id uint64) error {

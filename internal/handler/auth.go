@@ -1146,16 +1146,16 @@ func (h *AuthHandler) AutoSetup(c *gin.Context) {
 		randomPassword := base64.RawURLEncoding.EncodeToString(randomBytes)
 		randomUsername := fmt.Sprintf("user_%s", base64.RawURLEncoding.EncodeToString(randomBytes[:6]))
 
-		// This bootstrap account goes through Register and therefore has no
-		// email_verified_at. A Lite deployment that also enables
-		// auth.require_email_verification would block its future logins once
-		// the one-time setup session ends; keep the gate off in Lite (or
-		// mark the account verified here) until that combination is
-		// designed.
+		// The bootstrap account is created by the desktop app itself with a
+		// synthetic address, exactly like an administrator-provisioned
+		// account: it starts verified so enabling
+		// auth.require_email_verification can never lock the one-time setup
+		// user out once the setup session ends.
 		_, err := h.userService.Register(ctx, &types.RegisterRequest{
-			Username: randomUsername,
-			Email:    defaultEmail,
-			Password: randomPassword,
+			Username:             randomUsername,
+			Email:                defaultEmail,
+			Password:             randomPassword,
+			EmailAlreadyVerified: true,
 		})
 		if err != nil {
 			logger.Errorf(ctx, "Auto-setup: failed to register default user: %v", err)

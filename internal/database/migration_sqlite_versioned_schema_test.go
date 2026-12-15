@@ -49,6 +49,8 @@ var versionedSQLiteTables = []string{
 	"sandbox_user_machines",
 	"credential_vault_items",
 	"email_verification_tokens",
+	"kb_grants",
+	"im_contact_labels",
 }
 
 // versionedSQLiteColumns maps each existing table to the columns that the
@@ -64,9 +66,9 @@ var versionedSQLiteColumns = map[string][]string{
 		"is_system_admin", "oidc_issuer", "oidc_subject",
 		"sessions_generation", "email_verified_at", // 000053, 000137, 000059, 000061
 	},
-	"auth_tokens":     {"reuse_marked", "generation"},                        // 000054, 000059
-	"knowledges":      {"pending_subtasks_count", "profile", "operation_id"}, // 000056, 000101, 000060
-	"knowledge_bases": {"profile_config", "generated_profile"},               // 000101
+	"auth_tokens":     {"reuse_marked", "generation"},                         // 000054, 000059
+	"knowledges":      {"pending_subtasks_count", "profile", "operation_id"},  // 000056, 000101, 000060
+	"knowledge_bases": {"profile_config", "generated_profile", "access_mode"}, // 000101, 000064
 	// 000034/085/097/105/119
 	"messages": {"attachments", "usage", "sandbox_checkpoint", "context_checkpoint", "run_state"},
 	"sessions": {
@@ -92,9 +94,10 @@ var versionedSQLiteColumns = map[string][]string{
 	"tenant_user_env_vars": {
 		"principal_type", "principal_id", "sandbox_config_id", "skill_id", "name", "value",
 	}, // 000028
+	"tenant_api_keys": {"agent_id", "rate_limit_per_minute", "daily_quota"}, // 000062, 000063
 }
 
-const expectedSQLiteMigrationVersion = 61
+const expectedSQLiteMigrationVersion = 65
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)

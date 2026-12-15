@@ -609,6 +609,14 @@
         <DataSourceSettings :kb-id="activeKbId" @count="dsCount = $event" />
       </div>
 
+      <!-- 访问权限（仅编辑模式，Owner/Admin） -->
+      <div
+        v-if="editorMode === 'edit' && activeKbId && currentSection === 'access'"
+        class="section"
+      >
+        <KBAccessSettings :kb-id="activeKbId" />
+      </div>
+
       <!-- 共享设置（仅编辑模式） -->
       <div v-if="editorMode === 'edit' && activeKbId && currentSection === 'share'" class="section">
         <KBShareSettings :kb-id="activeKbId" :can-share="canShareKB" />
@@ -711,6 +719,7 @@ import KBAdvancedSettings from './settings/KBAdvancedSettings.vue'
 import ModelSelector from '@/components/ModelSelector.vue'
 import GraphSettings from './settings/GraphSettings.vue'
 import KBShareSettings from './settings/KBShareSettings.vue'
+import KBAccessSettings from './settings/KBAccessSettings.vue'
 import DataSourceSettings from './settings/DataSourceSettings.vue'
 import KnowledgeBaseActivitySettings from './settings/KnowledgeBaseActivitySettings.vue'
 import ImagePipelineSettings from './ImagePipelineSettings.vue'
@@ -828,6 +837,11 @@ const canShareKB = computed(() => {
   return authStore.hasRole('admin')
 })
 
+// Grant management is tenant-Admin only: the backend exposes
+// /knowledge-bases/:id/access and /grants under the Admin guard, so the
+// section must not appear for creators or org-admins.
+const isWorkspaceAdmin = computed(() => authStore.hasRole('admin'))
+
 const isKbOwner = computed(() => {
   const userId = authStore.user?.id || ''
   return Boolean(kbCreatorId.value && userId && kbCreatorId.value === userId)
@@ -861,7 +875,7 @@ const DEFAULT_CHUNKING_PRESET = {
 
 // 这些分区的操作在点击时即时生效（共享 / 数据源 / 活动记录），不经过底部「保存」，
 // 因此底部只显示「关闭」并提示，避免用户以为需要再点保存或以为「取消」能撤销。
-const INSTANT_SECTIONS = new Set(['datasource', 'share', 'activity'])
+const INSTANT_SECTIONS = new Set(['datasource', 'share', 'access', 'activity'])
 const isInstantSection = computed(() => INSTANT_SECTIONS.has(currentSection.value))
 
 const navItems = computed(() => {
@@ -888,6 +902,9 @@ const navItems = computed(() => {
     if (editorMode.value === 'edit' && activeKbId.value) {
       items.push({ key: 'datasource', icon: 'cloud-download', label: t('knowledgeEditor.sidebar.datasource'), badge: dsCount.value || undefined })
     }
+  }
+  if (editorMode.value === 'edit' && activeKbId.value && isWorkspaceAdmin.value) {
+    items.push({ key: 'access', icon: 'lock-on', label: t('knowledgeEditor.sidebar.access') })
   }
   if (editorMode.value === 'edit' && activeKbId.value && !authStore.isLiteMode) {
     items.push({ key: 'share', icon: 'share', label: t('knowledgeEditor.sidebar.share') })
@@ -922,7 +939,7 @@ const navGroups = computed(() => {
     {
       key: 'integration',
       label: t('knowledgeEditor.navGroups.integration'),
-      items: pickItems(['share']),
+      items: pickItems(['access', 'share']),
     },
     {
       key: 'management',

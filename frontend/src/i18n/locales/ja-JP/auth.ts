@@ -682,7 +682,15 @@ export default {
         'rbac.invitation_accepted': '招待承諾',
         'rbac.invitation_declined': '招待辞退',
         'rbac.invitation_revoked': '招待取り消し',
-        'rbac.invitation_expired': '招待期限切れ'
+        'rbac.invitation_expired': '招待期限切れ',
+
+        'channel.label_set': 'チャネル備考を設定',
+
+        'channel.label_cleared': 'チャネル備考を解除',
+
+        'channel.messages_searched': 'チャネルメッセージを検索',
+
+        'channel.exported': 'チャネル履歴をエクスポート'
       },
       outcome: {
         success: '成功',

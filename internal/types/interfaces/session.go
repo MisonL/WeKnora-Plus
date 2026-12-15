@@ -16,6 +16,10 @@ type SessionService interface {
 	// Admin+ read fallback for tenant channel sessions (API / IM / embed).
 	// Use only for read paths.
 	GetSession(ctx context.Context, id string) (*types.Session, error)
+	// GetChannelSender returns the platform and sender identity of the session's
+	// IM mapping in the caller's tenant. IM rows leave sessions.user_id empty,
+	// so this is the only source for the sender behind a channel session.
+	GetChannelSender(ctx context.Context, sessionID string) (platform, senderID string, err error)
 	// GetOwnedSession gets a session strictly within the caller's owner scope
 	// (no Admin+ API-key fallback). Write/mutation endpoints must use this so a
 	// tenant admin cannot alter API-key sessions they can only read.
@@ -95,6 +99,10 @@ type SessionRepository interface {
 	// im_channel_sessions, or "" when the session has no IM mapping. Used to
 	// classify a session's origin folder on read without a full list query.
 	GetIMPlatform(ctx context.Context, tenantID uint64, sessionID string) (string, error)
+	// GetChannelSender returns the IM platform and sender identity recorded on
+	// the session's im_channel_sessions mapping. sessions.user_id is empty for
+	// IM-origin rows, so the mapping is the only source for the sender.
+	GetChannelSender(ctx context.Context, tenantID uint64, sessionID string) (platform, senderID string, err error)
 	// GetByTenantID gets all sessions visible to the tenant/user scope.
 	GetByTenantID(ctx context.Context, tenantID uint64, userID string) ([]*types.Session, error)
 	// GetPagedByTenantID gets paged sessions visible to the tenant/user scope.

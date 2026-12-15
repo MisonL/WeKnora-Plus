@@ -174,6 +174,12 @@ type MessageRepository interface {
 	GetMessagesByRequestIDs(
 		ctx context.Context, sessionID string, requestIDs []string,
 	) ([]*types.MessageWithSession, error)
+	// SearchChannelMessagesByKeyword runs the admin channel-console search:
+	// tenant-wide keyword matching restricted to IM channel sessions. It never
+	// returns web sessions, so it cannot leak a colleague's private chat.
+	SearchChannelMessagesByKeyword(
+		ctx context.Context, tenantID uint64, keyword string, sessionIDs []string, limit int,
+	) ([]*types.MessageWithSession, error)
 	// GetKnowledgeIDsBySessionID retrieves all knowledge IDs for messages in a session
 	GetKnowledgeIDsBySessionID(ctx context.Context, sessionID string) ([]string, error)
 	// UpdateMessageKnowledgeID updates the knowledge_id field for a message

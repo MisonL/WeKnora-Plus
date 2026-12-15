@@ -58,12 +58,14 @@ func (s *inviteMailSvc) waitSent(t *testing.T, want int) []interfaces.MailMessag
 	}
 }
 
-// inviteSettingsSvc controls both mail.enabled (the new pre-check) and
-// tenant.auto_accept_invitation (the branch that must never send mail).
+// inviteSettingsSvc controls mail.enabled (the pre-check),
+// tenant.auto_accept_invitation (the branch that must never send mail),
+// and mail.locale (the outbound template language).
 type inviteSettingsSvc struct {
 	interfaces.SystemSettingService
 	mailEnabled bool
 	autoAccept  bool
+	locale      string
 }
 
 func (s *inviteSettingsSvc) GetBool(_ context.Context, key, _ string, _ bool) bool {
@@ -74,6 +76,18 @@ func (s *inviteSettingsSvc) GetBool(_ context.Context, key, _ string, _ bool) bo
 		return s.autoAccept
 	}
 	return false
+}
+
+// GetString must exist on the stub: the handler calls it on the request
+// path, and the embedded nil interface would otherwise panic.
+func (s *inviteSettingsSvc) GetString(_ context.Context, key, _ string, fallback string) string {
+	if key == "mail.locale" {
+		if s.locale != "" {
+			return s.locale
+		}
+		return "zh"
+	}
+	return fallback
 }
 
 // inviteUserSvc resolves the invitee by email and the inviter by id.
@@ -203,6 +217,38 @@ func TestCreateInvitationSendsEmail(t *testing.T) {
 	}
 	// The rendered template must not fail: required variables are present.
 	if _, _, err := mailer.Render(msg.Template, msg.Locale, msg.Vars); err != nil {
+		t.Fatalf("queued message must render: %v", err)
+	}
+	if msg.Locale != "zh" {
+		t.Fatalf("default locale: %q, want zh", msg.Locale)
+	}
+}
+
+// TestCreateInvitationEmailHonorsMailLocale proves the configured
+// mail.locale reaches the queued message; a stub without GetString
+// previously panicked inside the notify goroutine and silently dropped
+// the enqueue.
+func TestCreateInvitationEmailHonorsMailLocale(t *testing.T) {
+	t.Setenv("FRONTEND_BASE_URL", "https://nora.example.com/")
+	mail := &inviteMailSvc{}
+	h, _ := newInviteEmailHandler(mail)
+	h.systemSettingSvc = &inviteSettingsSvc{mailEnabled: true, locale: "en"}
+	router := newInviteEmailRouter(h)
+
+	body := []byte(`{"email":"invitee@example.com","role":"viewer"}`)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/tenants/42/invitations", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status: %d body=%s", rec.Code, rec.Body.String())
+	}
+	msgs := mail.waitSent(t, 1)
+	if msgs[0].Locale != "en" {
+		t.Fatalf("locale: %q, want en", msgs[0].Locale)
+	}
+	if _, _, err := mailer.Render(msgs[0].Template, msgs[0].Locale, msgs[0].Vars); err != nil {
 		t.Fatalf("queued message must render: %v", err)
 	}
 }

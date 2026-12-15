@@ -6,14 +6,15 @@
 # (UPLOAD_MAX_CONCURRENCY / UPLOAD_MAX_INFLIGHT_BYTES / per-tenant and per-IP
 # caps) can be observed under load instead of only reasoned about.
 #
-# Every request uses a unique fileName, so the server performs a full
-# store-and-parse instead of short-circuiting on the duplicate-file check.
+# Every request carries unique content (a unique name plus a per-request
+# nonce appended to the fixture), so the server performs a full store-and-parse
+# instead of short-circuiting on the content-hash duplicate check.
 # Each request therefore leaves a document and a parse job behind: run this
 # against staging at low load and clean up the soak documents afterwards.
 #
 # Usage:
 #   scripts/soak-upload.sh --base-url http://staging:8080 --token "$JWT" \
-#     --kb <knowledge-base-id> --file ./fixture.bin \
+#     --kb <knowledge-base-id> --file ./fixture.md \
 #     [--requests 20] [--concurrency 4] [--prefix soak] [--yes]
 #
 # Exit status: 0 when every request reached the server (429 refusals are a
@@ -84,6 +85,14 @@ esac
 TMPDIR_SOAK=$(mktemp -d "${TMPDIR:-/tmp}/upload-soak.XXXXXX") || exit 1
 trap 'rm -rf "$TMPDIR_SOAK"' EXIT INT TERM
 
+# Derive the upload name's extension from the fixture: the server validates
+# the type by file name, so a hardcoded .bin makes every request a 400 and
+# the soak measures validation instead of admission.
+EXT="bin"
+case "$FILE" in
+  *.*) EXT="${FILE##*.}" ;;
+esac
+
 SIZE=$(wc -c < "$FILE" | tr -d ' ')
 echo "upload soak: url=$BASE_URL kb=$KB file=$(basename "$FILE") (${SIZE} bytes)"
 echo "  requests=$REQUESTS concurrency=$CONCURRENCY prefix=$PREFIX"
@@ -91,14 +100,19 @@ echo "  every request stores a new document and leaves a parse job; clean up aft
 
 run_one() {
   i="$1"
-  name="${PREFIX}-$(date +%s)-${i}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n').bin"
+  name="${PREFIX}-$(date +%s)-${i}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n').${EXT}"
   hdr="$TMPDIR_SOAK/h.$i"
   code=""
   time=""
+  # The server deduplicates by content hash, so a shared fixture would answer
+  # 409 after the first store; append a nonce so every request is a real
+  # store-and-parse.
+  cp "$FILE" "$TMPDIR_SOAK/f.$i"
+  printf '\nsoak request %s %s\n' "$i" "$name" >> "$TMPDIR_SOAK/f.$i"
   read_line=$(curl -sS --max-time 300 -D "$hdr" -o /dev/null \
     -w '%{http_code} %{time_total}' \
     -H "Authorization: Bearer $TOKEN" \
-    -F "file=@${FILE};filename=${name}" \
+    -F "file=@$TMPDIR_SOAK/f.$i;filename=${name}" \
     -F "fileName=${name}" \
     "${BASE_URL%/}/api/v1/knowledge-bases/${KB}/knowledge/file" 2>"$TMPDIR_SOAK/e.$i")
   status=$?
@@ -117,7 +131,7 @@ run_one() {
 }
 
 export -f run_one
-export TMPDIR_SOAK BASE_URL TOKEN KB FILE PREFIX
+export TMPDIR_SOAK BASE_URL TOKEN KB FILE PREFIX EXT
 
 seq 1 "$REQUESTS" | xargs -P "$CONCURRENCY" -I{} bash -c 'run_one {}'
 

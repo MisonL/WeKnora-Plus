@@ -167,7 +167,8 @@ func (s *Service) SendTest(ctx context.Context, to string) error {
 		"SentAt":  s.now().Format("2006-01-02 15:04:05 MST"),
 		"Channel": channel,
 	}
-	subject, body, err := mailer.Render(mailer.TemplateTest, "zh", vars)
+	locale := s.settings.GetString(ctx, "mail.locale", "WEKNORA_MAIL_LOCALE", "zh")
+	subject, body, err := mailer.Render(mailer.TemplateTest, locale, vars)
 	if err != nil {
 		return err
 	}

@@ -738,3 +738,34 @@ func policyHasCapability(policy middleware.APIKeyRoutePolicy, cap types.APIKeyCa
 	}
 	return false
 }
+
+// TestChannelSessionReadRoutesRequireFullAccess pins the external channel API
+// boundary: reads admit only a full-access machine key, while remarks, export
+// audits and the human admin write paths stay undeclared (default-deny).
+func TestChannelSessionReadRoutesRequireFullAccess(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	g := &rbacGuards{}
+	v1 := gin.New().Group("/api/v1")
+	RegisterChannelSessionRoutes(v1, &handler.ChannelSessionHandler{}, g)
+
+	for _, path := range []string{
+		"/api/v1/channel-sessions",
+		"/api/v1/channel-sessions/identities",
+		"/api/v1/channel-sessions/:session_id",
+	} {
+		policy := mustLookupAPIKeyPolicy(t, g, http.MethodGet, path)
+		if !policy.RequireFullAccess {
+			t.Fatalf("%s must require full access", path)
+		}
+	}
+
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPut, "/api/v1/channel-sessions/labels"},
+		{http.MethodDelete, "/api/v1/channel-sessions/labels/:session_id"},
+		{http.MethodPost, "/api/v1/channel-sessions/exports"},
+	} {
+		if _, ok := g.apiKeyAuthorizer.Lookup(tc.method, tc.path); ok {
+			t.Fatalf("%s %s must stay undeclared for API keys", tc.method, tc.path)
+		}
+	}
+}

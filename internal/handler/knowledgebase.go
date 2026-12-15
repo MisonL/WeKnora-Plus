@@ -48,6 +48,16 @@ type KnowledgeBaseHandler struct {
 	// default handle mode is available.
 	fileService     interfaces.FileService
 	storageResolver interfaces.StorageBackendResolver
+	// kbPermissionService enforces per-KB member grants on restricted
+	// knowledge bases. Nil disables the check for test-constructed handlers.
+	kbPermissionService interfaces.KBPermissionService
+}
+
+// WithKBPermissionService wires per-KB member access after construction so
+// tests that build the handler directly keep their existing constructors.
+func (h *KnowledgeBaseHandler) WithKBPermissionService(svc interfaces.KBPermissionService) *KnowledgeBaseHandler {
+	h.kbPermissionService = svc
+	return h
 }
 
 // NewKnowledgeBaseHandler creates a new knowledge base handler instance
@@ -556,11 +566,31 @@ func (h *KnowledgeBaseHandler) validateAndGetKnowledgeBase(
 	c *gin.Context,
 ) (*types.KnowledgeBase, string, uint64, types.OrgMemberRole, error) {
 	id := secutils.SanitizeForLog(c.Param("id"))
-	grant, err := resolveHandlerKBAccess(c, id, h.service, h.kbShareService, h.agentShareService)
+	grant, err := resolveHandlerKBAccess(c, id, h.service, h.kbShareService, h.agentShareService, h.kbPermissionService)
 	if err != nil {
 		return nil, id, 0, "", err
 	}
 	return grant.KnowledgeBase, id, grant.EffectiveTenantID, grant.Permission, nil
+}
+
+// ensureKBAdministrationTenant keeps KB administration inside the owning
+// workspace. The route guard enforces creator-or-Admin, and it rewrites the
+// execution tenant to the KB's workspace; this handler-level check repeats the
+// boundary so a future route reorder cannot reopen cross-workspace rename or
+// config changes. Same-workspace editors pass; another workspace is limited
+// to a share that resolved OrgRoleAdmin (evaluated before this helper), which
+// is wider than DeleteKnowledgeBase's owner-tenant-only rule.
+func ensureKBAdministrationTenant(
+	c *gin.Context, kb *types.KnowledgeBase, permission types.OrgMemberRole,
+) error {
+	if kb == nil || permission == types.OrgRoleAdmin {
+		return nil
+	}
+	if callerTenantID := c.GetUint64(types.TenantIDContextKey.String()); callerTenantID != 0 &&
+		kb.TenantID == callerTenantID {
+		return nil
+	}
+	return apperrors.NewForbiddenError("Only the knowledge base owner can change its settings")
 }
 
 // GetKnowledgeBase godoc
@@ -655,6 +685,23 @@ func (h *KnowledgeBaseHandler) ListKnowledgeBases(c *gin.Context) {
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(apperrors.NewInternalServerError(err.Error()))
 		return
+	}
+
+	// Restricted knowledge bases are dropped before any response shaping so
+	// counts, filters and pickers below all operate on the visible set.
+	if h.kbPermissionService != nil {
+		callerUserID, _ := types.UserIDFromContext(ctx)
+		caller := types.Caller{
+			TenantID: types.MustTenantIDFromContext(ctx),
+			UserID:   callerUserID,
+			Role:     types.TenantRoleFromContext(ctx),
+		}
+		kbs, err = h.kbPermissionService.FilterVisible(ctx, kbs, caller)
+		if err != nil {
+			logger.ErrorWithFields(ctx, err, nil)
+			c.Error(apperrors.NewInternalServerError(err.Error()))
+			return
+		}
 	}
 
 	// Optional creator filter — drives the [All | Mine | Others] segmented
@@ -891,6 +938,10 @@ func (h *KnowledgeBaseHandler) UpdateKnowledgeBase(c *gin.Context) {
 	// Only admin/editor can update knowledge base
 	if permission != types.OrgRoleAdmin && permission != types.OrgRoleEditor {
 		c.Error(apperrors.NewForbiddenError("No permission to update knowledge base"))
+		return
+	}
+	if err := ensureKBAdministrationTenant(c, currentKB, permission); err != nil {
+		c.Error(err)
 		return
 	}
 
@@ -1290,6 +1341,10 @@ func (h *KnowledgeBaseHandler) PatchKnowledgeBase(c *gin.Context) {
 		_ = c.Error(apperrors.NewForbiddenError("No permission to update knowledge base"))
 		return
 	}
+	if err := ensureKBAdministrationTenant(c, currentKB, permission); err != nil {
+		_ = c.Error(err)
+		return
+	}
 	limitJSONBody(c, knowledgeBaseJSONMaxBytes)
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
@@ -1379,6 +1434,10 @@ func (h *KnowledgeBaseHandler) GenerateKnowledgeBaseProfile(c *gin.Context) {
 	}
 	if permission != types.OrgRoleAdmin && permission != types.OrgRoleEditor {
 		_ = c.Error(apperrors.NewForbiddenError("No permission to update knowledge base"))
+		return
+	}
+	if err := ensureKBAdministrationTenant(c, kb, permission); err != nil {
+		_ = c.Error(err)
 		return
 	}
 	if h.profileService == nil {
@@ -1512,7 +1571,9 @@ func (h *KnowledgeBaseHandler) CopyKnowledgeBase(c *gin.Context) {
 		return
 	}
 	tenantID := caller.TenantID
-	sourceGrant, err := resolveHandlerKBAccessFor(c, req.SourceID, h.service, nil, nil, types.OrgRoleViewer)
+	sourceGrant, err := resolveHandlerKBAccessFor(
+		c, req.SourceID, h.service, nil, nil, types.OrgRoleViewer, h.kbPermissionService,
+	)
 	if err != nil {
 		c.Error(err)
 		return
@@ -1536,7 +1597,9 @@ func (h *KnowledgeBaseHandler) CopyKnowledgeBase(c *gin.Context) {
 			targetKB.CreatorID = caller.UserID
 		}
 	} else {
-		targetGrant, err := resolveHandlerKBAccessFor(c, req.TargetID, h.service, nil, nil, types.OrgRoleEditor)
+		targetGrant, err := resolveHandlerKBAccessFor(
+			c, req.TargetID, h.service, nil, nil, types.OrgRoleEditor, h.kbPermissionService,
+		)
 		if err != nil {
 			_ = c.Error(err)
 			return
@@ -1546,17 +1609,19 @@ func (h *KnowledgeBaseHandler) CopyKnowledgeBase(c *gin.Context) {
 			c.Error(errors.NewForbiddenError("No permission to copy to this knowledge base"))
 			return
 		}
-		if err := middleware.EvaluateOwnershipOrRole(c.Request.Context(),
-			h.cfg,
-			types.TenantRoleAdmin,
-			func() (string,
-				error,
-			) {
-				return targetKB.CreatorID,
-					nil
-			}); err != nil {
-			_ = c.Error(errors.NewForbiddenError("No permission to replace this knowledge base's contents"))
-			return
+		if !access.HasExplicitKBGrant(c.Request.Context(), req.TargetID, types.OrgRoleEditor) {
+			if err := middleware.EvaluateOwnershipOrRole(c.Request.Context(),
+				h.cfg,
+				types.TenantRoleAdmin,
+				func() (string,
+					error,
+				) {
+					return targetKB.CreatorID,
+						nil
+				}); err != nil {
+				_ = c.Error(errors.NewForbiddenError("No permission to replace this knowledge base's contents"))
+				return
+			}
 		}
 		tenant, _ := ctx.Value(types.TenantInfoContextKey).(*types.Tenant)
 		if err := access.ValidateKBTransferCompatibility(sourceKB,
@@ -1882,6 +1947,15 @@ func (h *KnowledgeBaseHandler) ListMoveTargets(c *gin.Context) {
 	if err != nil {
 		c.Error(errors.NewInternalServerError(err.Error()))
 		return
+	}
+	// Restricted KBs the caller cannot see must not surface here: the response
+	// would leak their names and ids and double as an id oracle.
+	if h.kbPermissionService != nil {
+		allKBs, err = h.kbPermissionService.FilterVisible(ctx, allKBs, types.CallerFromContext(ctx))
+		if err != nil {
+			c.Error(errors.NewInternalServerError("cannot verify knowledge base access"))
+			return
+		}
 	}
 
 	// Filter eligible targets

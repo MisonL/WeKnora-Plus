@@ -334,6 +334,10 @@ export default {
             smtp: 'SMTP',
             wecom: '企業微信應用郵箱'
           },
+          locale: {
+            zh: '中文',
+            en: 'English'
+          },
           smtp: {
             security: {
               starttls: 'STARTTLS（建議）',
@@ -355,8 +359,16 @@ export default {
         }
       },
       keyDescriptions: {
+        wecom: {
+          contact: {
+            corp_id: '企業微信企業 ID。留空時回退使用寄件郵件中的企微 CorpID。',
+            secret: '企微自建應用 Secret，需有通訊錄讀取權限且成員在應用可見範圍內。留空時回退使用寄件郵件中的企微 Secret。加密儲存，儲存後不回顯。',
+            timeout_seconds: '單次身分解析（token + 批次轉換 + 成員詳情）的總逾時，範圍 1-60 秒。'
+          }
+        },
         mail: {
           transport: '出站郵件通道。smtp = 使用 SMTP 設定寄送；wecom = 透過企業微信應用郵箱介面寄送（需設定 mail.wecom.*，寄件人為應用郵箱帳號，無需 SMTP）。修改後立即生效。',
+          locale: '出站郵件語言。zh = 中文郵件；en = 英文郵件（其他值按英文處理）。適用於邀請、密碼重設、郵箱驗證與測試郵件。修改後對新寄送的郵件立即生效。',
           wecom: {
             corp_id: '企業微信企業 ID（我的企業 → 企業資訊中的 CorpID）。mail.transport=wecom 時必填。',
             agent_secret: '企微自建應用 secret（該應用須已在管理端「協作 → 郵件」加入可調用介面的應用）。儲存時以 SYSTEM_AES_KEY 加密；介面、稽核與日誌均不回顯。',
@@ -409,6 +421,13 @@ export default {
         }
       },
       keyLabels: {
+        wecom: {
+          contact: {
+            corp_id: '企業微信 CorpID',
+            secret: '通訊錄應用 Secret',
+            timeout_seconds: '通訊錄解析逾時（秒）'
+          }
+        },
         mail: {
           transport: '發信通道',
           wecom: {
@@ -670,6 +689,10 @@ export default {
         }
       },
       sections: {
+        contact: {
+          title: '企微通訊錄',
+          description: '用於「渠道會話」頁把企微渠道會話的加密身分解析為成員姓名。只呼叫通訊錄介面，不涉及會話存檔；未設定時頁面顯示「成員…末碼」。'
+        },
         mail: {
           title: '出站郵件',
           description: '設定邀請、驗證碼與密碼重設郵件的傳送通道（SMTP 或企業微信應用郵箱）。口令加密儲存，儲存後不再回顯。'

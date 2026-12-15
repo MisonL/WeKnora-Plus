@@ -101,6 +101,9 @@ export interface TenantAPIKey {
   full_access: boolean
   knowledge_base_ids: string[] | null
   capabilities?: TenantAPIKeyCapability[]
+  agent_id?: string
+  rate_limit_per_minute?: number
+  daily_quota?: number
   last_used_at?: string
   expires_at?: string
   created_at: string
@@ -115,6 +118,9 @@ export interface CreateTenantAPIKeyPayload {
   full_access?: boolean
   knowledge_base_ids?: string[]
   capabilities?: TenantAPIKeyCapability[]
+  agent_id?: string
+  rate_limit_per_minute?: number
+  daily_quota?: number
   expires_at_unix?: number
 }
 
@@ -123,6 +129,9 @@ export interface UpdateTenantAPIKeyPayload {
   full_access: boolean
   knowledge_base_ids: string[]
   capabilities: TenantAPIKeyCapability[]
+  agent_id?: string
+  rate_limit_per_minute?: number
+  daily_quota?: number
   expires_at_unix?: number
 }
 
@@ -231,6 +240,25 @@ export async function createTenantAPIKey(
     return {
       success: false,
       message: error.message || t('error.tenant.createApiKeyFailed'),
+    }
+  }
+}
+
+/**
+ * 轮换一个 API Key：服务端用新密钥替换旧密钥并立即吊销旧密钥，
+ * 其余配置（能力、知识库范围、智能体绑定、有效期）保持不变。
+ */
+export async function rotateTenantAPIKey(
+  tenantId: number,
+  keyId: number,
+): Promise<{ success: boolean; data?: CreatedTenantAPIKey; message?: string }> {
+  try {
+    const response = await post(`/api/v1/tenants/${tenantId}/api-keys/${keyId}/rotate`, {})
+    return response as unknown as { success: boolean; data?: CreatedTenantAPIKey; message?: string }
+  } catch (error: any) {
+    return {
+      success: false,
+      message: error.message || t('integrations.api.rotateApiKeyFailed'),
     }
   }
 }
