@@ -48,7 +48,9 @@ type KBPermissionService interface {
 	// SetAccessMode switches a KB between workspace-visible and restricted.
 	// Switching to restricted seeds an admin grant for the creator so the
 	// caller never locks themselves out.
-	SetAccessMode(ctx context.Context, kb *types.KnowledgeBase, mode string, actorUserID string) (*types.KnowledgeBase, error)
+	SetAccessMode(
+		ctx context.Context, kb *types.KnowledgeBase, mode string, actorUserID string,
+	) (*types.KnowledgeBase, error)
 	// PermissionForUser resolves the explicit grant level, if any.
 	PermissionForUser(ctx context.Context, kbID string, userID string) (types.OrgMemberRole, bool, error)
 	// FilterVisible drops restricted KBs the caller may not read. Workspace

@@ -48,9 +48,9 @@ func (r *fakeKBGrantRepo) Upsert(
 		existing.Permission = grant.Permission
 		return existing, nil
 	}
-	copy := *grant
-	r.grants[key] = &copy
-	return &copy, nil
+	cloned := *grant
+	r.grants[key] = &cloned
+	return &cloned, nil
 }
 
 func (r *fakeKBGrantRepo) Delete(

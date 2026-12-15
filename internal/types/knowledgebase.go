@@ -75,7 +75,7 @@ type KnowledgeBase struct {
 	// "restricted" (only Admin/Owner, the creator, and explicit member grants).
 	// It only affects reads inside the owning workspace; cross-tenant sharing
 	// still goes through organization shares.
-	AccessMode string `yaml:"access_mode"             json:"access_mode"             gorm:"type:varchar(16);not null;default:'workspace'" enums:"workspace,restricted"`
+	AccessMode string `yaml:"access_mode" json:"access_mode" gorm:"type:varchar(16);not null;default:'workspace'" enums:"workspace,restricted"` //nolint:lll // one-line struct tag
 	// Workspace ID
 	TenantID uint64 `yaml:"tenant_id"               json:"tenant_id"`
 	// CreatorID records the user ID of whoever originally created the KB.

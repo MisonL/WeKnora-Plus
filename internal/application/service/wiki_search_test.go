@@ -129,7 +129,8 @@ func TestSearchPagesAcross_RestrictedKBRequiresGrant(t *testing.T) {
 	kb.AccessMode = types.KBAccessModeRestricted
 	permissions := &wikiSearchPermissionService{grants: map[string]types.OrgMemberRole{}}
 	svc := NewWikiPageService(
-		repository.NewWikiPageRepository(db), nil, &wikiSearchKBService{byID: map[string]*types.KnowledgeBase{"kb-r": kb}},
+		repository.NewWikiPageRepository(db), nil,
+		&wikiSearchKBService{byID: map[string]*types.KnowledgeBase{"kb-r": kb}},
 		nil, nil, nil, permissions,
 	)
 	ctx := types.WithCaller(

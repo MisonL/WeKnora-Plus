@@ -376,13 +376,13 @@ func (h *MessageHandler) SearchMessages(c *gin.Context) {
 	// JWT session; API keys keep their per-user/per-session view.
 	scope := strings.ToLower(strings.TrimSpace(request.Scope))
 	if scope != "" && scope != types.MessageSearchScopeChannel {
-		c.Error(errors.NewBadRequestError("unsupported search scope"))
+		_ = c.Error(errors.NewBadRequestError("unsupported search scope"))
 		return
 	}
 	if scope == types.MessageSearchScopeChannel {
 		if _, isAPIKey := types.TenantAPIKeyScopeFromContext(ctx); isAPIKey ||
 			!types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) {
-			c.Error(errors.NewForbiddenError("Permission denied to search channel sessions"))
+			_ = c.Error(errors.NewForbiddenError("Permission denied to search channel sessions"))
 			return
 		}
 	}

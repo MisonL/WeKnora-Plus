@@ -41,8 +41,11 @@ const IdentitySourceLabel = "label"
 const maxChannelLabelRunes = 64
 
 var (
-	ErrChannelSessionNotFound  = errors.New("channel session not found")
+	// ErrChannelSessionNotFound is returned when the requested session does not exist.
+	ErrChannelSessionNotFound = errors.New("channel session not found")
+	// ErrChannelLabelUnsupported is returned when a session has no IM channel identity.
 	ErrChannelLabelUnsupported = errors.New("session has no resolvable channel identity")
+	// ErrChannelLabelInvalidName is returned when a remark is empty or too long.
 	ErrChannelLabelInvalidName = errors.New("display name must be 1-64 visible characters")
 )
 

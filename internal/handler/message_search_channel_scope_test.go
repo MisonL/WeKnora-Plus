@@ -27,7 +27,7 @@ func (s *channelScopeStub) SearchMessages(
 	return &types.MessageSearchResult{}, nil
 }
 
-func searchWithContext(t *testing.T, ctx context.Context, body string) (*types.MessageSearchParams, int) {
+func searchWithContext(ctx context.Context, t *testing.T, body string) (*types.MessageSearchParams, int) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	got := make(chan *types.MessageSearchParams, 1)
@@ -66,27 +66,28 @@ func TestSearchMessagesChannelScopeRequiresAdmin(t *testing.T) {
 		KeyID: 1, ScopeType: types.APIKeyScopeTenant, FullAccess: true,
 	})
 
-	params, status := searchWithContext(t, adminCtx, `{"query":"报销","scope":"channel"}`)
+	params, status := searchWithContext(adminCtx, t, `{"query":"报销","scope":"channel"}`)
 	if status != http.StatusOK || params == nil || params.Scope != types.MessageSearchScopeChannel {
 		t.Fatalf("admin status=%d params=%+v, want 200 with channel scope", status, params)
 	}
-	params, status = searchWithContext(t, ownerCtx, `{"query":"报销","scope":" CHANNEL "}`)
+	params, status = searchWithContext(ownerCtx, t, `{"query":"报销","scope":" CHANNEL "}`)
 	if status != http.StatusOK || params == nil || params.Scope != types.MessageSearchScopeChannel {
 		t.Fatalf("owner status=%d params=%+v, want 200 with channel scope", status, params)
 	}
-	if _, status = searchWithContext(t, viewerCtx, `{"query":"报销","scope":"channel"}`); status != http.StatusForbidden {
+	if _, status = searchWithContext(viewerCtx, t, `{"query":"报销","scope":"channel"}`); status != http.StatusForbidden {
 		t.Fatalf("viewer status=%d, want 403", status)
 	}
-	if _, status = searchWithContext(t, apiKeyCtx, `{"query":"报销","scope":"channel"}`); status != http.StatusForbidden {
+	if _, status = searchWithContext(apiKeyCtx, t, `{"query":"报销","scope":"channel"}`); status != http.StatusForbidden {
 		t.Fatalf("api key status=%d, want 403", status)
 	}
-	if _, status = searchWithContext(t, adminCtx, `{"query":"报销","scope":"everything"}`); status != http.StatusBadRequest {
+	if _, status = searchWithContext(adminCtx, t,
+		`{"query":"报销","scope":"everything"}`); status != http.StatusBadRequest {
 		t.Fatalf("unknown scope status=%d, want 400", status)
 	}
 }
 
 func TestSearchMessagesWithoutScopeKeepsOwnerSearch(t *testing.T) {
-	params, status := searchWithContext(t, context.Background(), `{"query":"报销"}`)
+	params, status := searchWithContext(context.Background(), t, `{"query":"报销"}`)
 	if status != http.StatusOK || params == nil || params.Scope != "" {
 		t.Fatalf("status=%d params=%+v, want 200 without scope", status, params)
 	}

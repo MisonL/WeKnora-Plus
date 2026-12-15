@@ -302,7 +302,7 @@ type SessionListQuery struct {
 	Source   string
 	AgentID  string
 	// SessionID narrows the listing to one session. The channel console uses it
-// for deep links so a session outside the current page can still be opened.
+	// for deep links so a session outside the current page can still be opened.
 	SessionID string
 	// ChatID filters IM sessions by their im_channel_sessions.chat_id (the
 	// group or 1:1 conversation id). Used by the channel console to list the

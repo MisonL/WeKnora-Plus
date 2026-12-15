@@ -149,7 +149,8 @@ func (h *KBGrantHandler) UpsertGrant(c *gin.Context) {
 			stderrors.Is(err, service.ErrKBGrantInvalidPermission):
 			_ = c.Error(apperrors.NewBadRequestError(err.Error()))
 		default:
-			_ = c.Error(apperrors.NewInternalServerError("Failed to save knowledge base grant").WithDetails(err.Error()))
+			_ = c.Error(apperrors.NewInternalServerError("Failed to save knowledge base grant").
+				WithDetails(err.Error()))
 		}
 		return
 	}

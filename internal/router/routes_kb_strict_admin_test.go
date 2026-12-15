@@ -21,11 +21,11 @@ type strictAdminKBService struct {
 	kb *types.KnowledgeBase
 }
 
-func (s *strictAdminKBService) GetKnowledgeBaseByID(_ context.Context, id string) (*types.KnowledgeBase, error) {
+func (s *strictAdminKBService) GetKnowledgeBaseByID(_ context.Context, _ string) (*types.KnowledgeBase, error) {
 	return s.kb, nil
 }
 
-func (s *strictAdminKBService) GetKnowledgeBaseByIDOnly(_ context.Context, id string) (*types.KnowledgeBase, error) {
+func (s *strictAdminKBService) GetKnowledgeBaseByIDOnly(_ context.Context, _ string) (*types.KnowledgeBase, error) {
 	return s.kb, nil
 }
 

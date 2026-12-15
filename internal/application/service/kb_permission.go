@@ -12,9 +12,9 @@ import (
 )
 
 var (
-	// ErrKBGrantInvalidUser: the target user does not belong to this workspace.
+	// ErrKBGrantInvalidUser means the target user does not belong to this workspace.
 	ErrKBGrantInvalidUser = errors.New("grant target does not belong to this workspace")
-	// ErrKBGrantInvalidPermission: only viewer and editor may be granted.
+	// ErrKBGrantInvalidPermission means only viewer and editor may be granted.
 	ErrKBGrantInvalidPermission = errors.New("grant permission must be viewer or editor")
 )
 
@@ -124,7 +124,8 @@ func (s *kbPermissionService) SetAccessMode(
 	// Switching to restricted must never lock the creator out: seed an admin
 	// grant once, so later role changes cannot strand the KB without an owner.
 	if mode == types.KBAccessModeRestricted && kb.CreatorID != "" {
-		if _, err := s.grants.Get(ctx, kb.TenantID, kb.ID, kb.CreatorID); errors.Is(err, repository.ErrKBGrantNotFound) {
+		_, grantErr := s.grants.Get(ctx, kb.TenantID, kb.ID, kb.CreatorID)
+		if errors.Is(grantErr, repository.ErrKBGrantNotFound) {
 			if _, seedErr := s.grants.Upsert(ctx, &types.KnowledgeBaseGrant{
 				KnowledgeBaseID: kb.ID,
 				TenantID:        kb.TenantID,

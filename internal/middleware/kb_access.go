@@ -206,7 +206,8 @@ func RequireKBAccess(
 			return
 		}
 
-		grant, err := resolveKBAccess(ctx, c, kbID, requiredPermission, kbService, kbShareService, agentShareService, grantLookups...)
+		grant, err := resolveKBAccess(ctx, c, kbID, requiredPermission,
+			kbService, kbShareService, agentShareService, grantLookups...)
 		switch {
 		case stderrors.Is(err, access.ErrUnauthorized):
 			_ = c.Error(apperrors.NewUnauthorizedError("Unauthorized"))

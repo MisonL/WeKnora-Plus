@@ -172,7 +172,8 @@ func (h *KnowledgeHandler) validateKnowledgeBaseAccessWithKBID(
 	kbID string,
 ) (*types.KnowledgeBase, string, uint64, types.OrgMemberRole, error) {
 	kbID = secutils.SanitizeForLog(kbID)
-	grant, err := resolveHandlerKBAccess(c, kbID, h.kbService, h.kbShareService, h.agentShareService, h.kbPermissionService)
+	grant, err := resolveHandlerKBAccess(
+		c, kbID, h.kbService, h.kbShareService, h.agentShareService, h.kbPermissionService)
 	if err != nil {
 		return nil, kbID, 0, "", err
 	}
@@ -238,7 +239,8 @@ func (h *KnowledgeHandler) resolveKnowledgeAndValidateKBAccess(
 		}
 		kb = loaded
 	}
-	grant, err := access.ResolveKB(ctx, request, kb, requiredPermission, h.kbShareService, h.agentShareService, h.kbPermissionService)
+	grant, err := access.ResolveKB(
+		ctx, request, kb, requiredPermission, h.kbShareService, h.agentShareService, h.kbPermissionService)
 	if goerrors.Is(err, access.ErrForbidden) {
 		return nil, ctx, errors.NewForbiddenError("Permission denied to access this knowledge")
 	}
@@ -3140,7 +3142,7 @@ func (h *KnowledgeHandler) SearchKnowledge(c *gin.Context) {
 	knowledges, err = filterKnowledgeRowsByKBPermission(ctx, h.kbService, h.kbPermissionService, knowledges)
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
-		c.Error(errors.NewInternalServerError("cannot verify knowledge base access"))
+		_ = c.Error(errors.NewInternalServerError("cannot verify knowledge base access"))
 		return
 	}
 

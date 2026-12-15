@@ -284,7 +284,7 @@ func TestRecordExportRejectsUnknownSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("unknown session status = %d, want 404", resp.StatusCode)
 	}

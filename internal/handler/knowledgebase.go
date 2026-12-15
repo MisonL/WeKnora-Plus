@@ -699,7 +699,7 @@ func (h *KnowledgeBaseHandler) ListKnowledgeBases(c *gin.Context) {
 		kbs, err = h.kbPermissionService.FilterVisible(ctx, kbs, caller)
 		if err != nil {
 			logger.ErrorWithFields(ctx, err, nil)
-			c.Error(apperrors.NewInternalServerError(err.Error()))
+			_ = c.Error(apperrors.NewInternalServerError(err.Error()))
 			return
 		}
 	}
@@ -941,7 +941,7 @@ func (h *KnowledgeBaseHandler) UpdateKnowledgeBase(c *gin.Context) {
 		return
 	}
 	if err := ensureKBAdministrationTenant(c, currentKB, permission); err != nil {
-		c.Error(err)
+		_ = c.Error(err)
 		return
 	}
 
@@ -1953,7 +1953,7 @@ func (h *KnowledgeBaseHandler) ListMoveTargets(c *gin.Context) {
 	if h.kbPermissionService != nil {
 		allKBs, err = h.kbPermissionService.FilterVisible(ctx, allKBs, types.CallerFromContext(ctx))
 		if err != nil {
-			c.Error(errors.NewInternalServerError("cannot verify knowledge base access"))
+			_ = c.Error(errors.NewInternalServerError("cannot verify knowledge base access"))
 			return
 		}
 	}

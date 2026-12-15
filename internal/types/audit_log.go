@@ -200,11 +200,13 @@ const (
 	AuditActionKBGrantRemoved           AuditAction = "kb.grant_removed"
 	AuditActionWikiContentChanged       AuditAction = "wiki.content_changed"
 
-	// Channel console (admin-only console over IM channel sessions). The
-	// events carry the affected session id as TargetID; message search audits
-	// record only counts, never the query text.
-	AuditActionChannelLabelSet         AuditAction = "channel.label_set"
-	AuditActionChannelLabelCleared     AuditAction = "channel.label_cleared"
+	// AuditActionChannelLabelSet records an operator remark set on a channel sender.
+	// Channel console events carry the affected session id as TargetID; message
+	// search audits record only counts, never the query text.
+	AuditActionChannelLabelSet AuditAction = "channel.label_set"
+	// AuditActionChannelLabelCleared records an operator remark cleared from a sender.
+	AuditActionChannelLabelCleared AuditAction = "channel.label_cleared"
+	// AuditActionChannelMessagesSearched records a keyword search over channel messages.
 	AuditActionChannelMessagesSearched AuditAction = "channel.messages_searched"
 	AuditActionChannelExported         AuditAction = "channel.exported"
 

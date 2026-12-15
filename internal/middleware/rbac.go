@@ -223,20 +223,20 @@ func RequireSystemAdmin(cfg *config.Config) gin.HandlerFunc {
 //  7. lookup returns "" (tenant-owned, no human creator) -> 403 (we
 //     already know role < min from step 1).
 //  8. lookup returns a non-empty creator that is not the caller -> 403.
-func RequireOwnershipOrRole(min types.TenantRole, lookup CreatorLookup, cfg *config.Config) gin.HandlerFunc {
-	return requireOwnershipOrRole(min, lookup, cfg, true)
+func RequireOwnershipOrRole(minimum types.TenantRole, lookup CreatorLookup, cfg *config.Config) gin.HandlerFunc {
+	return requireOwnershipOrRole(minimum, lookup, cfg, true)
 }
 
 // RequireStrictOwnershipOrRole is RequireOwnershipOrRole without the KB
 // editor-grant bypass. Use it for knowledge base administration endpoints
 // (settings, re-initialization) that a member grant must never reach: a
 // grant delegates content access, not control over the KB itself.
-func RequireStrictOwnershipOrRole(min types.TenantRole, lookup CreatorLookup, cfg *config.Config) gin.HandlerFunc {
-	return requireOwnershipOrRole(min, lookup, cfg, false)
+func RequireStrictOwnershipOrRole(minimum types.TenantRole, lookup CreatorLookup, cfg *config.Config) gin.HandlerFunc {
+	return requireOwnershipOrRole(minimum, lookup, cfg, false)
 }
 
 func requireOwnershipOrRole(
-	min types.TenantRole, lookup CreatorLookup, cfg *config.Config, allowExplicitGrant bool,
+	minimum types.TenantRole, lookup CreatorLookup, cfg *config.Config, allowExplicitGrant bool,
 ) gin.HandlerFunc {
 	warnOnNilConfig(cfg)
 	return func(c *gin.Context) {
@@ -258,8 +258,8 @@ func requireOwnershipOrRole(
 		if lookup != nil {
 			resolveCreator = func() (string, error) { return lookup(c) }
 		}
-		decision, err := access.CheckOwnershipOrRole(request, min, resolveCreator)
-		logOwnershipDecision(ctx, request, min, decision, err, c.Request.URL.Path)
+		decision, err := access.CheckOwnershipOrRole(request, minimum, resolveCreator)
+		logOwnershipDecision(ctx, request, minimum, decision, err, c.Request.URL.Path)
 		switch {
 		case err == nil, errors.Is(err, ErrResourceNotFound):
 			// A missing resource remains the handler's responsibility so it
@@ -269,7 +269,7 @@ func requireOwnershipOrRole(
 		case errors.Is(err, ErrOwnershipForbidden) && !decision.LookupFailed:
 			if svc := AuditServiceFromContext(c); svc != nil {
 				tenantID := types.CallerFromContext(ctx).TenantID
-				_ = svc.LogDenied(ctx, c, tenantID, request.UserID, string(request.Role), min)
+				_ = svc.LogDenied(ctx, c, tenantID, request.UserID, string(request.Role), minimum)
 			}
 			c.JSON(http.StatusForbidden, gin.H{
 				"error": "Forbidden: must own the resource or have the required role",

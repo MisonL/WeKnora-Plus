@@ -256,7 +256,7 @@ type ClearChannelLabelResponse struct {
 	Removed bool `json:"removed"`
 }
 
-// SetChannelLabel godoc
+// SetLabel godoc
 // @Summary      设置渠道会话发送人备注名
 // @Description  给渠道会话的发送人设置一个仅管理员可见的备注名，优先于企微通讯录解析结果（仅管理员）。
 // @Tags         渠道会话
@@ -288,7 +288,7 @@ func (h *ChannelSessionHandler) SetLabel(c *gin.Context) {
 	c.JSON(http.StatusOK, ChannelLabelResponse{Success: true, Data: identity})
 }
 
-// ClearChannelLabel godoc
+// ClearLabel godoc
 // @Summary      清除渠道会话发送人备注名
 // @Description  移除某个渠道会话发送人的备注名，之后回退到企微通讯录解析（仅管理员）。
 // @Tags         渠道会话

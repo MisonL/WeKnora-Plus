@@ -1030,7 +1030,7 @@ func (h *Handler) SearchKnowledge(c *gin.Context) {
 		return
 	}
 	if err := types.AuthorizeTenantAPIKeyKnowledgeTargets(ctx, targetKBIDs, request.KnowledgeIDs); err != nil {
-		c.Error(err)
+		_ = c.Error(err)
 		return
 	}
 	if err := h.ensureExplicitKBTargetsVisible(ctx, targetKBIDs, request.KnowledgeIDs); err != nil {
