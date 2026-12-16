@@ -6,13 +6,18 @@
 # WEBSITE_NGINX_PORT is written into default.conf at build time. The intranet
 # platform starts `nginx; sleep infinity` and does not run docker-entrypoint.sh.
 FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:ba849c60be29959425b8734d57b8b4b7d56f98edd9504c9af091d5281095a71e AS builder
-RUN apt-get update \
+# Domestic apt mirrors, Aliyun first with a USTC fallback per stanza; npm
+# follows the npmmirror registry (Alibaba) via the environment below.
+RUN sed -i "s@deb.debian.org@mirrors.aliyun.com@g" /etc/apt/sources.list.d/debian.sources \
+    && sed -i -E "s|^(URIs: https?://mirrors\.aliyun\.com)(/[^ ]+)|\1\2 https://mirrors.ustc.edu.cn\2|" /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 ENV NEXT_TELEMETRY_DISABLED=1
 
 # Install both locked dependency sets before copying source for layer caching.
+ENV NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
 COPY package.json package-lock.json ./
 COPY homepage/package.json homepage/package-lock.json ./homepage/
 RUN npm run setup

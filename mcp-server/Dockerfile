@@ -8,10 +8,10 @@ COPY --from=ghcr.io/astral-sh/uv:0.12.15 /uv /usr/local/bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv export --frozen --no-dev --no-emit-project -o /tmp/requirements.lock.txt \
-    && pip install --no-cache-dir -r /tmp/requirements.lock.txt
+    && pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ -r /tmp/requirements.lock.txt
 
 COPY . .
-RUN pip install --no-cache-dir --no-deps -e .
+RUN pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ --no-deps -e .
 
 ENV MCP_HOST=0.0.0.0
 ENV MCP_PORT=8000
