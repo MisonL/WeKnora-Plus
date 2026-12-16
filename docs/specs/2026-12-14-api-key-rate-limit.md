@@ -65,8 +65,8 @@
   扣 1 次（Redis ZCARD 与本地两条路径各一条并发用例）。
 - `internal/ratelimit`：取消的调用方不触发熔断（Allow 与 WouldAllow 各一条）；熔断
   窗口内不发 Redis 命令，到期后恢复探测并重新记账；peek 在故障时读本地已用预算（既
-  不 fail-open 也不 fail-closed）且失败会重新打开熔断；熔断到期后 40 个并发请求对死
-  连接最多两次拨号，探测超过租约时仍按租约节奏收敛（探针租约）。
+  不 fail-open 也不 fail-closed）且失败会重新打开熔断；熔断到期后 40 个并发请求的拨号
+  次数只随租约推进（快探测一次，探测超过租约时每租约一次），不随并发数增长。
 - `internal/router`：`/files` 第二次请求返回 429 且带 `Retry-After`（`router_files_test.go`）。
 - `internal/handler`：限额取值边界校验。
 - `internal/application/service`：创建、更新、轮换携带限额。

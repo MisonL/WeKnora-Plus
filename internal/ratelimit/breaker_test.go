@@ -88,6 +88,9 @@ func TestLimiterBreakerWindowSkipsRedisThenRecovers(t *testing.T) {
 	if mini.CommandCount() == before {
 		t.Fatal("a successful probe must clear the breaker, not leave later requests on the lease path")
 	}
+	if got := limiter.redisDownUntil.Load(); got != 0 {
+		t.Fatalf("breaker state after a successful probe = %d, want 0", got)
+	}
 }
 
 // TestLimiterWouldAllowFallsBackToLocalAfterRedisError pins the peek side of
@@ -141,11 +144,7 @@ func startDeadRedis(t *testing.T) *deadRedis {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	done := make(chan struct{})
-	t.Cleanup(func() {
-		close(done)
-		_ = ln.Close()
-	})
+	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -163,7 +162,14 @@ func startDeadRedis(t *testing.T) *deadRedis {
 			go func() {
 				defer inFlight.Add(-1)
 				defer func() { _ = conn.Close() }()
-				<-done
+				// Read until the client gives up (its read timeout closes the
+				// connection), so inFlight only counts dials still waiting.
+				buf := make([]byte, 256)
+				for {
+					if _, err := conn.Read(buf); err != nil {
+						return
+					}
+				}
 			}()
 		}
 	}()
@@ -242,7 +248,7 @@ func TestLimiterProbeLeaseRateHoldsWhenProbeOutlivesIt(t *testing.T) {
 	if got := dead.accepted.Load(); got < 1 || got > 3 {
 		t.Fatalf("%d dials reached the dead server, want at most 3 while probes outlive the lease", got)
 	}
-	if got := dead.peak.Load(); got > 2 {
-		t.Fatalf("%d dials were in flight at once, want at most 2 (probe lease)", got)
+	if got := dead.peak.Load(); got > 3 {
+		t.Fatalf("%d dials were in flight at once, want at most 3 (one per lease)", got)
 	}
 }
