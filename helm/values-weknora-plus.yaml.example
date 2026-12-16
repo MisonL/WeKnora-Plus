@@ -14,14 +14,14 @@
 app:
   image:
     repository: REGISTRY/weknora-app
-    tag: weknora-plus-v0.9.1-r40
+    tag: weknora-plus-v0.9.1-r41
 
 frontend:
   image:
     repository: REGISTRY/weknora-ui
-    tag: weknora-plus-v0.9.1-r40
+    tag: weknora-plus-v0.9.1-r41
 
 docreader:
   image:
     repository: REGISTRY/weknora-docreader
-    tag: weknora-plus-v0.9.1-r40
+    tag: weknora-plus-v0.9.1-r41
