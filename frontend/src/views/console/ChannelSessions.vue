@@ -321,6 +321,7 @@ import {
   buildTranscriptMarkdown,
   groupKey,
   identityLabel,
+  isDeepLinkAccessDenial,
   identityRequestIds,
   isGroupChat,
   tailIdentity,
@@ -820,8 +821,12 @@ onMounted(async () => {
           void openSession(res.data)
           void loadIdentities([res.data])
         }
-      } catch {
-        MessagePlugin.error(t('console.channelSessions.deepLinkMissing'))
+      } catch (error: any) {
+        MessagePlugin.error(
+          isDeepLinkAccessDenial(error?.status)
+            ? t('console.channelSessions.deepLinkMissing')
+            : t('console.channelSessions.loadFailed'),
+        )
       }
     }
   }

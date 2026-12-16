@@ -26,6 +26,16 @@ func (f *fakeGrantLookup) PermissionForUser(
 		return "", false, f.err
 	}
 	tenantID, _ := types.TenantIDFromContext(ctx)
+	if tenantID == 0 {
+		// The production repository omits the tenant filter when the context
+		// carries no workspace, so a zero value matches any workspace.
+		for scope, permission := range f.permissions {
+			if scope.kbID == kbID && scope.userID == userID {
+				return permission, true, nil
+			}
+		}
+		return "", false, nil
+	}
 	permission, ok := f.permissions[grantScope{tenantID: tenantID, kbID: kbID, userID: userID}]
 	return permission, ok, nil
 }

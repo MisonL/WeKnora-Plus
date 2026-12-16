@@ -19,6 +19,7 @@ type suggestedQuestionsAgentService struct {
 	interfaces.CustomAgentService
 	err       error
 	tagScopes []types.TagScope
+	calls     int
 }
 
 func (s *suggestedQuestionsAgentService) GetSuggestedQuestions(
@@ -29,6 +30,7 @@ func (s *suggestedQuestionsAgentService) GetSuggestedQuestions(
 	tagScopes []types.TagScope,
 	_ int,
 ) ([]types.SuggestedQuestion, error) {
+	s.calls++
 	s.tagScopes = tagScopes
 	return nil, s.err
 }
@@ -114,10 +116,11 @@ func TestGetSuggestedQuestionsEnforcesAPIKeyAgentBinding(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/agents/agent-b/suggested-questions", nil)
 	r.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	require.Nil(t, service.tagScopes, "the service must not run for an agent outside the key binding")
+	require.Zero(t, service.calls, "the service must not run for an agent outside the key binding")
 
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/agents/agent-a/suggested-questions", nil)
 	r.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, 1, service.calls)
 }

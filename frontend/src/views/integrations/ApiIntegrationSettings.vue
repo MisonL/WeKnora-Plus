@@ -2183,7 +2183,7 @@ onBeforeUnmount(stopPlayground)
   display: block;
   min-width: 0;
   margin-top: 2px;
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
   font-size: var(--app-text-sm);
   overflow: hidden;
   text-overflow: ellipsis;

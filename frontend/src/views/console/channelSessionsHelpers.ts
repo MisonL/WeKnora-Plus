@@ -150,6 +150,13 @@ function exportMeta(opts: TranscriptExportOptions): Array<[string, string]> {
   ].filter(([, value]) => value) as Array<[string, string]>
 }
 
+// isDeepLinkAccessDenial separates "this session is gone or not yours" from
+// transient failures (network, 5xx): only 403/404 justify telling the operator
+// the link itself is invalid.
+export function isDeepLinkAccessDenial(status?: number): boolean {
+  return status === 403 || status === 404
+}
+
 // markdownMeta keeps a metadata value on one line and stops it from being
 // read as structure when the exported file is rendered (a title with a
 // newline or a leading # must not become a second heading).

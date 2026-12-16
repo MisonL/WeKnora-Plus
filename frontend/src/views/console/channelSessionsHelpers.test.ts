@@ -10,6 +10,7 @@ import {
   groupKey,
   identityLabel,
   identityRequestIds,
+  isDeepLinkAccessDenial,
   isGroupChat,
   tailIdentity,
 } from './channelSessionsHelpers'
@@ -154,4 +155,12 @@ test('buildTranscriptMarkdown escapes metadata that would break structure', () =
   assert.ok(md.startsWith('# a \\# b'))
   assert.ok(md.includes('- identity: 张三 \\<x\\>'))
   assert.ok(!md.includes('\n# b'))
+})
+
+test('isDeepLinkAccessDenial only treats 403/404 as a bad link', () => {
+  assert.equal(isDeepLinkAccessDenial(403), true)
+  assert.equal(isDeepLinkAccessDenial(404), true)
+  assert.equal(isDeepLinkAccessDenial(500), false)
+  assert.equal(isDeepLinkAccessDenial(502), false)
+  assert.equal(isDeepLinkAccessDenial(undefined), false)
 })

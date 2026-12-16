@@ -70,9 +70,10 @@ func (l *APIKeyRateLimiters) sweepLocal() {
 // keys without limits pass straight through.
 //
 // Both budgets are peeked before either is spent, so a request rejected by the
-// daily quota does not consume a minute slot (and vice versa). Only a
-// concurrent request racing for the last slot can spend one budget and fail
-// the other.
+// daily quota does not consume a minute slot (and vice versa). In the record
+// step the minute budget is spent first: when concurrent requests race past
+// the peeks, a minute rejection costs at most a seat that recovers within 60
+// seconds, never a rolling-24h slot.
 //
 // The daily quota is a rolling 24-hour window rather than a calendar day: it
 // cannot be reset by firing a burst just after midnight, and it needs no
@@ -95,12 +96,12 @@ func (l *APIKeyRateLimiters) Middleware() gin.HandlerFunc {
 			abortAPIKeyRateLimited(c, "rate limit exceeded", time.Minute)
 			return
 		}
-		if scope.DailyQuota > 0 && !l.daily.Allow(ctx, key, scope.DailyQuota) {
-			abortAPIKeyRateLimited(c, "daily quota exceeded", time.Hour)
-			return
-		}
 		if scope.RateLimitPerMinute > 0 && !l.minute.Allow(ctx, key, scope.RateLimitPerMinute) {
 			abortAPIKeyRateLimited(c, "rate limit exceeded", time.Minute)
+			return
+		}
+		if scope.DailyQuota > 0 && !l.daily.Allow(ctx, key, scope.DailyQuota) {
+			abortAPIKeyRateLimited(c, "daily quota exceeded", time.Hour)
 			return
 		}
 		c.Next()

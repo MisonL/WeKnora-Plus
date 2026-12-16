@@ -59,6 +59,20 @@ type Limiter struct {
 	window     time.Duration
 	instanceID string
 	seq        atomic.Uint64
+	// redisDownUntil opens a short circuit after a Redis error so one request
+	// does not pay the retry budget twice (a peek and then an allow) and an
+	// outage does not double request latency.
+	redisDownUntil atomic.Int64
+}
+
+const redisRetryAfter = 5 * time.Second
+
+func (l *Limiter) redisUsable() bool {
+	return l.redis != nil && time.Now().UnixNano() >= l.redisDownUntil.Load()
+}
+
+func (l *Limiter) markRedisDown() {
+	l.redisDownUntil.Store(time.Now().Add(redisRetryAfter).UnixNano())
 }
 
 // New constructs a limiter. keyPrefix should include a trailing delimiter
@@ -84,11 +98,12 @@ func (l *Limiter) Allow(ctx context.Context, key string, max int) bool {
 	if max <= 0 {
 		return true
 	}
-	if l.redis != nil {
+	if l.redisUsable() {
 		allowed, err := l.redisAllow(ctx, key, max)
 		if err == nil {
 			return allowed
 		}
+		l.markRedisDown()
 	}
 	return l.local.allow(key, l.window, max)
 }
@@ -125,11 +140,12 @@ func (l *Limiter) WouldAllow(ctx context.Context, key string, limit int) bool {
 	if limit <= 0 {
 		return true
 	}
-	if l.redis != nil {
+	if l.redisUsable() {
 		allowed, err := l.redisWouldAllow(ctx, key, limit)
 		if err == nil {
 			return allowed
 		}
+		l.markRedisDown()
 	}
 	return l.local.wouldAllow(key, l.window, limit)
 }

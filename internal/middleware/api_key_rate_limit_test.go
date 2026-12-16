@@ -248,3 +248,78 @@ func TestAPIKeyRateLimitRedisDailyRejectionKeepsMinuteBudget(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	dailyRejectionKeepsMinuteBudget(t, client)
 }
+
+// minuteRejectionKeepsDailyBudget is the symmetric case: a minute-denied
+// request must not spend a daily slot, or bursts would exhaust the 24h quota.
+func minuteRejectionKeepsDailyBudget(t *testing.T, redisClient *redis.Client) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	scope := types.TenantAPIKeyScope{KeyID: 32, RateLimitPerMinute: 1, DailyQuota: 2}
+	limiter := NewAPIKeyRateLimiters(redisClient)
+	r := gin.New()
+	r.Use(withAPIKeyScope(&scope))
+	r.GET("/x", limiter.Middleware(), func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	if w := requestRateLimited(r); w.Code != http.StatusOK {
+		t.Fatalf("first request status = %d, want 200", w.Code)
+	}
+	rejected := requestRateLimited(r)
+	if rejected.Code != http.StatusTooManyRequests {
+		t.Fatalf("second request status = %d, want 429 for the minute budget", rejected.Code)
+	}
+	if got := rejected.Header().Get("Retry-After"); got != "60" {
+		t.Fatalf("Retry-After = %q, want 60", got)
+	}
+
+	scope.RateLimitPerMinute = 5
+	if w := requestRateLimited(r); w.Code != http.StatusOK {
+		t.Fatalf(
+			"request after minute rejection status = %d, want 200: "+
+				"a minute-rejected call must not spend a daily slot", w.Code,
+		)
+	}
+	exhausted := requestRateLimited(r)
+	if exhausted.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429 once the daily quota is exhausted", exhausted.Code)
+	}
+	if got := exhausted.Header().Get("Retry-After"); got != "3600" {
+		t.Fatalf("Retry-After = %q, want 3600", got)
+	}
+}
+
+func TestAPIKeyRateLimitMinuteRejectionKeepsDailyBudget(t *testing.T) {
+	minuteRejectionKeepsDailyBudget(t, nil)
+}
+
+func TestAPIKeyRateLimitRedisMinuteRejectionKeepsDailyBudget(t *testing.T) {
+	t.Setenv("WEKNORA_REDIS_NAMESPACE", "")
+	mini := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mini.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	minuteRejectionKeepsDailyBudget(t, client)
+}
+
+// TestAPIKeyRateLimitFallsBackToLocalWhenRedisFails pins the degraded path:
+// peek and consume must both fall back to the same local budget, or a Redis
+// outage would either disable the limit or double-count it.
+func TestAPIKeyRateLimitFallsBackToLocalWhenRedisFails(t *testing.T) {
+	t.Setenv("WEKNORA_REDIS_NAMESPACE", "")
+	mini := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mini.Addr(), MaxRetries: -1})
+	t.Cleanup(func() { _ = client.Close() })
+	mini.Close()
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(withAPIKeyScope(&types.TenantAPIKeyScope{KeyID: 34, RateLimitPerMinute: 1}))
+	r.GET("/x", NewAPIKeyRateLimiters(client).Middleware(), func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+
+	if w := requestRateLimited(r); w.Code != http.StatusOK {
+		t.Fatalf("first request with Redis down status = %d, want 200", w.Code)
+	}
+	if w := requestRateLimited(r); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("second request with Redis down status = %d, want 429 (local fallback budget)", w.Code)
+	}
+}

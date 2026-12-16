@@ -163,7 +163,8 @@ func TestKBPermissionsCheckWriteKBHonorsRestrictedGrants(t *testing.T) {
 
 // TestKBPermissionsGrantLookupIsScopedByWorkspaceAndKB pins the lookup
 // contract: a grant for another KB, another workspace or another user must not
-// admit the caller. The production repository filters on all three.
+// admit the caller. When the context carries a workspace, the production
+// repository filters on all three.
 func TestKBPermissionsGrantLookupIsScopedByWorkspaceAndKB(t *testing.T) {
 	kb := &types.KnowledgeBase{
 		ID: "kb-r", TenantID: 42, AccessMode: types.KBAccessModeRestricted, CreatorID: "creator",
