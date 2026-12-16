@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [WeKnora-Plus r41] - 2026-12-16
 
 ### Improved
 

@@ -37,6 +37,21 @@ image-only rollback: revert the image tags and restart the app/UI containers.
    backup. Large upstream migrations are usually not downward compatible; do
    not assume the old image can run against the new schema.
 
+## r41 (post-r40 review fixes) — image-only rollback
+
+r41 contains only the review fixes for the r40 features (rate-limit
+degradation, embed read-only enforcement, deep-link errors, i18n) and no
+migrations: PostgreSQL stays at 150 and SQLite at 065.
+
+- Upgrading from r40: swap `NORA_IMAGE_TAG`/`NORA_UI_IMAGE_TAG` to
+  `weknora-plus-v0.9.1-r41` and recreate `app frontend`; no database action.
+- Upgrading from r39 (a production host that skipped r40): identical to the
+  r40 path above — migrations 000147–000150 run at boot; back up `.env` and
+  the database first, and verify `/system/info` reports DB 150.
+- Rollback to r40 is image-only (same schema). Rollback past r40 to r39
+  follows the r40 section (state restore, or emergency image swap with
+  `AUTO_MIGRATE=false`).
+
 ## r40 (channel console, API-key limits, per-KB permissions) — additive migrations
 
 r40 adds four additive migrations: 000147 (API-key agent binding column),
