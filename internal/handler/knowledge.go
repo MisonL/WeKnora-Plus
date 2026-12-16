@@ -42,6 +42,15 @@ type KnowledgeHandler struct {
 	asynqClient       interfaces.TaskEnqueuer
 	spanRepo          repository.KnowledgeSpanRepository
 	backlog           backlogProbe
+	// kbPermissionService enforces per-KB member grants on restricted
+	// knowledge bases. Nil disables the check for test-constructed handlers.
+	kbPermissionService interfaces.KBPermissionService
+}
+
+// WithKBPermissionService wires per-KB member access after construction.
+func (h *KnowledgeHandler) WithKBPermissionService(svc interfaces.KBPermissionService) *KnowledgeHandler {
+	h.kbPermissionService = svc
+	return h
 }
 
 // backlogProbe tells a backlogged document (work still queued) from a stuck
@@ -121,6 +130,12 @@ func NewKnowledgeHandler(
 // requireKBOwnershipOrAdmin enforces the same "KB creator OR Admin+" matrix
 // used by OwnedKBOrAdmin for routes whose KB id comes from the request body.
 func (h *KnowledgeHandler) requireKBOwnershipOrAdmin(c *gin.Context, kbID string) error {
+	if access.HasExplicitKBGrant(c.Request.Context(), kbID, types.OrgRoleEditor) {
+		// The KB write validation that ran first resolved an explicit member
+		// grant or share with editor rights. That delegation replaces the
+		// legacy workspace creator-or-admin rule for this KB.
+		return nil
+	}
 	evalErr := middleware.EvaluateOwnershipOrRole(
 		c.Request.Context(),
 		h.cfg,
@@ -157,7 +172,8 @@ func (h *KnowledgeHandler) validateKnowledgeBaseAccessWithKBID(
 	kbID string,
 ) (*types.KnowledgeBase, string, uint64, types.OrgMemberRole, error) {
 	kbID = secutils.SanitizeForLog(kbID)
-	grant, err := resolveHandlerKBAccess(c, kbID, h.kbService, h.kbShareService, h.agentShareService)
+	grant, err := resolveHandlerKBAccess(
+		c, kbID, h.kbService, h.kbShareService, h.agentShareService, h.kbPermissionService)
 	if err != nil {
 		return nil, kbID, 0, "", err
 	}
@@ -175,6 +191,7 @@ func (h *KnowledgeHandler) validateKnowledgeBaseWriteAccessWithKBID(
 		h.kbShareService,
 		h.agentShareService,
 		types.OrgRoleEditor,
+		h.kbPermissionService,
 	)
 	if err != nil {
 		return nil, kbID, 0, "", err
@@ -212,7 +229,18 @@ func (h *KnowledgeHandler) resolveKnowledgeAndValidateKBAccess(
 		return knowledge, grant.Context(ctx), nil
 	}
 	kb := &types.KnowledgeBase{ID: knowledge.KnowledgeBaseID, TenantID: knowledge.TenantID}
-	grant, err := access.ResolveKB(ctx, request, kb, requiredPermission, h.kbShareService, h.agentShareService)
+	if h.kbService != nil && knowledge.TenantID == request.Caller.TenantID {
+		// Same-workspace documents must be checked against the real access mode;
+		// a synthetic row with an empty mode would normalize to "workspace" and
+		// silently disable restricted enforcement on this unguarded path.
+		loaded, loadErr := h.kbService.GetKnowledgeBaseByID(ctx, knowledge.KnowledgeBaseID)
+		if loadErr != nil || loaded == nil {
+			return nil, ctx, errors.NewNotFoundError("Knowledge not found")
+		}
+		kb = loaded
+	}
+	grant, err := access.ResolveKB(
+		ctx, request, kb, requiredPermission, h.kbShareService, h.agentShareService, h.kbPermissionService)
 	if goerrors.Is(err, access.ErrForbidden) {
 		return nil, ctx, errors.NewForbiddenError("Permission denied to access this knowledge")
 	}
@@ -340,10 +368,12 @@ func rebuildIndexMode(c *gin.Context) (string, error) {
 // CreateKnowledgeFromFile godoc
 // @Summary      从文件创建知识
 // @Description  上传文件并创建知识条目
+// @Description  可选请求头 X-Operation-ID（1-64 位 [A-Za-z0-9._-]）：同一逻辑上传的重试携带相同值时，服务端复用首次创建的知识条目而不是重复存储。
 // @Tags         知识管理
 // @Accept       multipart/form-data
 // @Produce      json
 // @Param        id                path      string  true   "知识库ID"
+// @Param        X-Operation-ID    header    string  false  "上传幂等键（重试时复用）"
 // @Param        file              formData  file    true   "上传的文件"
 // @Param        fileName          formData  string  false  "自定义文件名"
 // @Param        metadata          formData  string  false  "元数据JSON"
@@ -377,6 +407,19 @@ func (h *KnowledgeHandler) CreateKnowledgeFromFile(c *gin.Context) {
 		return
 	}
 
+	// Client-supplied idempotency key: a retried upload carrying the same
+	// value reattaches to the row the first attempt stored instead of
+	// creating a second copy. Optional; requests without it keep the old
+	// behaviour.
+	if opID := strings.TrimSpace(c.GetHeader("X-Operation-ID")); opID != "" {
+		if !service.ValidUploadOperationID(opID) {
+			_ = c.Error(errors.NewBadRequestError(
+				"Invalid X-Operation-ID: expected 1-64 characters of [A-Za-z0-9._-]"))
+			return
+		}
+		ctx = service.WithUploadOperationID(ctx, opID)
+	}
+
 	// Validate file size — read MAX_FILE_SIZE_MB env (50MB default).
 	// Deliberately not a runtime system_setting; see filesize.go for the
 	// rationale (nginx / docreader / browser bundle all cache this at
@@ -394,7 +437,7 @@ func (h *KnowledgeHandler) CreateKnowledgeFromFile(c *gin.Context) {
 	// paid the cost it is meant to avoid. The slot is held for the whole
 	// handler (body read plus knowledge-row creation) and must be released on
 	// every return path, which defer covers.
-	admission, admissionErr := admitUpload(uploadDeclaredBytes(c, maxSize))
+	admission, admissionErr := admitUpload(c, uploadDeclaredBytes(c, maxSize))
 	if admissionErr != nil {
 		c.Error(admissionErr)
 		return
@@ -2310,6 +2353,14 @@ func (h *KnowledgeHandler) GetKnowledgeBatch(c *gin.Context) {
 	if allowedKBSet != nil {
 		knowledges = filterKnowledgesByKBAllowSet(knowledges, allowedKBSet)
 	}
+	if scopeKBID == "" && agentScope == nil {
+		knowledges, err = filterKnowledgeRowsByKBPermission(ctx, h.kbService, h.kbPermissionService, knowledges)
+		if err != nil {
+			logger.ErrorWithFields(ctx, err, nil)
+			_ = c.Error(errors.NewInternalServerError("cannot verify knowledge base access"))
+			return
+		}
+	}
 
 	h.attachLastActivity(ctx, knowledges)
 
@@ -3088,6 +3139,12 @@ func (h *KnowledgeHandler) SearchKnowledge(c *gin.Context) {
 		c.Error(errors.NewInternalServerError("Failed to search knowledge").WithDetails(err.Error()))
 		return
 	}
+	knowledges, err = filterKnowledgeRowsByKBPermission(ctx, h.kbService, h.kbPermissionService, knowledges)
+	if err != nil {
+		logger.ErrorWithFields(ctx, err, nil)
+		_ = c.Error(errors.NewInternalServerError("cannot verify knowledge base access"))
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success":  true,
@@ -3174,6 +3231,22 @@ func (h *KnowledgeHandler) MoveKnowledge(c *gin.Context) {
 		c.Error(errors.NewForbiddenError("No permission to access source knowledge base"))
 		return
 	}
+	// Resolve explicit write grants independently for both body IDs. This runs
+	// before the ownership checks so an editor grant is visible to them; the
+	// cross-tenant case (nil share/agent lookups) is already excluded by the
+	// tenant comparison above.
+	if _, err := resolveHandlerKBAccessFor(
+		c, req.SourceKBID, h.kbService, nil, nil, types.OrgRoleEditor, h.kbPermissionService,
+	); err != nil {
+		_ = c.Error(err)
+		return
+	}
+	if _, err := resolveHandlerKBAccessFor(
+		c, req.TargetKBID, h.kbService, nil, nil, types.OrgRoleEditor, h.kbPermissionService,
+	); err != nil {
+		_ = c.Error(err)
+		return
+	}
 	if err := h.requireKBOwnershipOrAdmin(c, req.SourceKBID); err != nil {
 		c.Error(err)
 		return
@@ -3198,15 +3271,6 @@ func (h *KnowledgeHandler) MoveKnowledge(c *gin.Context) {
 		return
 	}
 
-	// Resolve explicit write grants independently for both body IDs.
-	if _, err := resolveHandlerKBAccessFor(c, req.SourceKBID, h.kbService, nil, nil, types.OrgRoleEditor); err != nil {
-		_ = c.Error(err)
-		return
-	}
-	if _, err := resolveHandlerKBAccessFor(c, req.TargetKBID, h.kbService, nil, nil, types.OrgRoleEditor); err != nil {
-		_ = c.Error(err)
-		return
-	}
 	taskID := utils.GenerateTaskID("kg_move", tenantID.(uint64), req.SourceKBID)
 	ctx, err = access.WithKBTransfer(c.Request.Context(), sourceKB, targetKB, access.KBTransferMove, taskID, false)
 	if err != nil {

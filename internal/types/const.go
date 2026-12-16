@@ -61,6 +61,9 @@ const (
 	// SandboxAdmissionExemptContextKey carries the shared-machine admission
 	// members of the current request and its chat turn ([]string).
 	SandboxAdmissionExemptContextKey ContextKey = "sandbox_admission_exempt"
+	// UploadOperationIDContextKey carries a client-supplied upload idempotency
+	// key from the HTTP boundary into the knowledge create path.
+	UploadOperationIDContextKey ContextKey = "UploadOperationID"
 	// EmbedQueryContextKey marks an embedding call as a search query; see
 	// WithEmbedQuery.
 	EmbedQueryContextKey ContextKey = "EmbedQuery"

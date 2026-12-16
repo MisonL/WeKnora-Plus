@@ -1,5 +1,6 @@
 import { onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { resolveCitationChunkId, type CitationKnowledgeRef } from '@/utils/citationMarkdown'
+import { isHttpUrl } from '@/utils/safeUrl'
 import {
   getCitationChunkCache,
   setCitationChunkCache,
@@ -90,6 +91,9 @@ export function useCitationPopover(rootRef: Ref<HTMLElement | null>, options: Ci
   const openWeb = (el: HTMLElement) => {
     requestVersion++
     const url = el.getAttribute('data-url') || ''
+    // DOMPurify does not protocol-check data-* values; the float binds this
+    // URL into href, so non-web schemes must never leave the element.
+    if (!isHttpUrl(url)) return
     float.value.type = 'web'
     float.value.url = url
     float.value.title = el.querySelector('.tip-title')?.textContent || ''

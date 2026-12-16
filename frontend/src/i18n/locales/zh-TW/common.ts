@@ -635,6 +635,7 @@ export default {
     }
   },
   menu: {
+    channelSessions: '渠道會話',
     sessionInProgress: '會話進行中',
     sessionUnread: '有新回覆',
     knowledgeBase: '知識庫',

@@ -40,32 +40,41 @@ func (s *knowledgeBaseService) fetchKnowledgeDataWithShared(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	permissions := kbReadPermissions(ctx, s.kbShareService)
-	knowledgeMap := make(map[string]*types.Knowledge, len(rows))
-	appendAllowed := func(k *types.Knowledge) {
-		if k == nil {
-			return
-		}
-		allowed, err := permissions.Check(k.KnowledgeBaseID, k.TenantID, types.OrgRoleViewer)
-		if err == nil && allowed {
-			knowledgeMap[k.ID] = k
-		}
-	}
-	for _, k := range rows {
-		appendAllowed(k)
-	}
-	// Knowledge of org-shared KBs lives in the sharing workspace. Fetch all
-	// of it in one query; it used to be one query per ID, serially.
 	missing := s.findMissingIDs(knowledgeIDs, func(id string) bool { return rows[id] != nil })
-	if len(missing) == 0 {
-		return knowledgeMap, nil
+	if len(missing) > 0 {
+		// Knowledge of org-shared KBs lives in the sharing workspace. Fetch all
+		// of it in one query; it used to be one query per ID, serially.
+		crossRows, err := s.kgRepo.GetKnowledgeBatchByIDOnly(ctx, missing)
+		if err != nil {
+			return nil, err
+		}
+		for _, k := range crossRows {
+			if k != nil {
+				rows[k.ID] = k
+			}
+		}
 	}
-	crossRows, err := s.kgRepo.GetKnowledgeBatchByIDOnly(ctx, missing)
+	all := make([]*types.Knowledge, 0, len(rows))
+	for _, k := range rows {
+		if k != nil {
+			all = append(all, k)
+		}
+	}
+	loaded := s.repo != nil
+	var lookup kbByIDsLookup
+	if loaded {
+		lookup = s
+	}
+	kbByID, err := loadKBMapByIDs(ctx, lookup, uniqueKnowledgeBaseIDsFromKnowledge(all))
 	if err != nil {
 		return nil, err
 	}
-	for _, k := range crossRows {
-		appendAllowed(k)
+	permissions := kbReadPermissions(ctx, s.kbShareService, s.kbPermissionService)
+	knowledgeMap := make(map[string]*types.Knowledge, len(all))
+	for _, k := range all {
+		if checkLoadedKBReadAccess(permissions, kbByID, k.KnowledgeBaseID, k.TenantID, loaded) {
+			knowledgeMap[k.ID] = k
+		}
 	}
 	return knowledgeMap, nil
 }
@@ -79,36 +88,50 @@ func (s *knowledgeBaseService) listChunksByIDWithShared(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	permissions := kbReadPermissions(ctx, s.kbShareService)
-	chunks := make([]*types.Chunk, 0, len(rows))
-	foundSet := make(map[string]bool)
-	appendAllowed := func(c *types.Chunk) {
-		if c == nil || foundSet[c.ID] {
-			return
-		}
-		allowed, err := permissions.Check(c.KnowledgeBaseID, c.TenantID, types.OrgRoleViewer)
-		if err == nil && allowed {
-			chunks = append(chunks, c)
-			foundSet[c.ID] = true
-		}
-	}
+	foundSet := make(map[string]bool, len(rows))
 	for _, c := range rows {
-		appendAllowed(c)
 		if c != nil {
 			foundSet[c.ID] = true
 		}
 	}
 	missing := s.findMissingIDs(chunkIDs, func(id string) bool { return foundSet[id] })
-	if len(missing) == 0 {
-		return chunks, nil
+	var crossChunks []*types.Chunk
+	if len(missing) > 0 {
+		crossChunks, err = s.chunkRepo.ListChunksByIDOnly(ctx, missing)
+		if err != nil {
+			logger.Warnf(ctx, "[listChunksByIDWithShared] Failed to fetch chunks by ID only: %v", err)
+			return nil, err
+		}
 	}
-	crossChunks, err := s.chunkRepo.ListChunksByIDOnly(ctx, missing)
-	if err != nil {
-		logger.Warnf(ctx, "[listChunksByIDWithShared] Failed to fetch chunks by ID only: %v", err)
-		return nil, err
+	all := make([]*types.Chunk, 0, len(rows)+len(crossChunks))
+	seen := make(map[string]bool, len(rows)+len(crossChunks))
+	for _, c := range rows {
+		if c != nil && !seen[c.ID] {
+			seen[c.ID] = true
+			all = append(all, c)
+		}
 	}
 	for _, c := range crossChunks {
-		appendAllowed(c)
+		if c != nil && !seen[c.ID] {
+			seen[c.ID] = true
+			all = append(all, c)
+		}
+	}
+	loaded := s.repo != nil
+	var lookup kbByIDsLookup
+	if loaded {
+		lookup = s
+	}
+	kbByID, err := loadKBMapByIDs(ctx, lookup, uniqueKnowledgeBaseIDsFromChunks(all))
+	if err != nil {
+		return nil, err
+	}
+	permissions := kbReadPermissions(ctx, s.kbShareService, s.kbPermissionService)
+	chunks := make([]*types.Chunk, 0, len(all))
+	for _, c := range all {
+		if checkLoadedKBReadAccess(permissions, kbByID, c.KnowledgeBaseID, c.TenantID, loaded) {
+			chunks = append(chunks, c)
+		}
 	}
 	return chunks, nil
 }

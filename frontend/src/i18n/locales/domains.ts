@@ -8,6 +8,7 @@ export const LOCALE_DOMAINS = [
   'model',
   'settings',
   'system',
+  'console',
 ] as const
 
 export type LocaleDomain = (typeof LOCALE_DOMAINS)[number]
@@ -19,6 +20,8 @@ export type LocaleDomain = (typeof LOCALE_DOMAINS)[number]
  * scripts never lose keys.
  */
 export const DOMAIN_BY_NAMESPACE: Readonly<Record<string, LocaleDomain>> = {
+  // 渠道会话记录台（管理员控制台）
+  console: 'console',
   // common & cross-cutting shell / onboarding / navigation
   common: 'common',
   error: 'common',

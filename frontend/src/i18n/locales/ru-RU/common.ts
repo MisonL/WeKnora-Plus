@@ -635,6 +635,7 @@ export default {
     }
   },
   menu: {
+    channelSessions: 'Сессии каналов',
     sessionInProgress: 'Диалог выполняется',
     sessionUnread: 'Новый ответ',
     knowledgeBase: 'База знаний',

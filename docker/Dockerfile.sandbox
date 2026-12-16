@@ -72,6 +72,10 @@ RUN npm install -g pnpm
 # here because skill bundles and their assets arrive archived. git backs
 # per-turn workspace checkpoints (object store at /var/lib/weknora/workspace.git,
 # work tree /workspace) that session fork and rewind roll back to.
+# Domestic apt mirrors, Aliyun first with a USTC fallback per stanza.
+RUN sed -i "s@deb.debian.org@mirrors.aliyun.com@g" /etc/apt/sources.list.d/debian.sources && \
+    sed -i -E "s|^(URIs: https?://mirrors\.aliyun\.com)(/[^ ]+)|\1\2 https://mirrors.ustc.edu.cn\2|" /etc/apt/sources.list.d/debian.sources
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     jq \
     curl \

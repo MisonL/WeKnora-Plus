@@ -19,6 +19,7 @@ type suggestedQuestionsAgentService struct {
 	interfaces.CustomAgentService
 	err       error
 	tagScopes []types.TagScope
+	calls     int
 }
 
 func (s *suggestedQuestionsAgentService) GetSuggestedQuestions(
@@ -29,6 +30,7 @@ func (s *suggestedQuestionsAgentService) GetSuggestedQuestions(
 	tagScopes []types.TagScope,
 	_ int,
 ) ([]types.SuggestedQuestion, error) {
+	s.calls++
 	s.tagScopes = tagScopes
 	return nil, s.err
 }
@@ -91,4 +93,34 @@ func TestGetSuggestedQuestionsRejectsInvalidScopedTags(t *testing.T) {
 	r.ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+}
+
+func TestGetSuggestedQuestionsEnforcesAPIKeyAgentBinding(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(middleware.ErrorHandler())
+	service := &suggestedQuestionsAgentService{}
+	h := &CustomAgentHandler{service: service}
+	withBoundKey := func(c *gin.Context) {
+		ctx := types.WithTenantAPIKeyScope(c.Request.Context(), types.TenantAPIKeyScope{
+			KeyID:        1,
+			ScopeType:    types.APIKeyScopeTenant,
+			AgentID:      "agent-a",
+			Capabilities: types.StringArray{string(types.APIKeyCapabilityReadAgents)},
+		})
+		c.Request = c.Request.WithContext(ctx)
+	}
+	r.GET("/agents/:id/suggested-questions", withBoundKey, h.GetSuggestedQuestions)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/agents/agent-b/suggested-questions", nil)
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	require.Zero(t, service.calls, "the service must not run for an agent outside the key binding")
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/agents/agent-a/suggested-questions", nil)
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, 1, service.calls)
 }

@@ -172,6 +172,18 @@ func newOSSStsProvider(cfg OSSAuthConfig) (*ossStsProvider, error) {
 	return &ossStsProvider{src: src, ttl: time.Duration(duration) * time.Second, createdAt: time.Now()}, nil
 }
 
+// Remaining reports how long the currently cached credentials stay valid,
+// read from the STS response's own expiry. ok is false before the first
+// successful fetch. It takes the lock, so it is safe next to refreshes.
+func (p *ossStsProvider) Remaining() (time.Duration, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.expiresAt.IsZero() {
+		return 0, false
+	}
+	return time.Until(p.expiresAt), true
+}
+
 // GetCredentials implements credentials.CredentialsProvider.
 func (p *ossStsProvider) GetCredentials(ctx context.Context) (credentials.Credentials, error) {
 	p.mu.Lock()
@@ -612,4 +624,31 @@ func presignTTL(cfg OSSAuthConfig) time.Duration {
 		return defaultRolePresignTTL * time.Second
 	}
 	return staticPresignTTL
+}
+
+// presignSessionMargin keeps a presigned URL short of the exact instant its
+// signing token expires: clock skew between us and the storage service must
+// not turn the final second into a signature error.
+const presignSessionMargin = time.Minute
+
+// clampPresignToSession caps the declared presign TTL at the remaining life
+// of the STS token that will sign the URL. Aliyun accepts a presigned URL only
+// while that token is valid, so an unclamped 50-minute TTL on a 10-minute
+// session is a link that dies silently long before it claims to. unknown means
+// the provider has no cached credentials yet; the configured TTL is then the
+// best available estimate (the SDK refreshes before signing anyway).
+func clampPresignToSession(ttl, remaining time.Duration, known bool) time.Duration {
+	if !known {
+		return ttl
+	}
+	adjusted := remaining - presignSessionMargin
+	if adjusted < time.Second {
+		// PresignExpires must stay positive; a session this close to expiry
+		// yields a best-effort one-second link rather than an API error.
+		adjusted = time.Second
+	}
+	if adjusted < ttl {
+		return adjusted
+	}
+	return ttl
 }

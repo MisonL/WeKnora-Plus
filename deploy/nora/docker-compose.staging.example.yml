@@ -43,11 +43,17 @@
 #     OSS_ROLE_SESSION_NAME so rehearsal artifacts are easy to find and clean.
 services:
   frontend:
-    image: weknora-ui:${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r35}
+    image: weknora-ui:${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r40}
     pull_policy: never
     container_name: AppStg-frontend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
   app:
-    image: weknora-app:${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r35}
+    image: weknora-app:${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r40}
     pull_policy: never
     container_name: AppStg-app
     volumes:
@@ -101,3 +107,11 @@ services:
     image: docker.m.daocloud.io/library/redis:7.4.6-alpine
     pull_policy: never
     container_name: AppStg-redis
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

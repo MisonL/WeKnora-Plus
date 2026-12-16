@@ -88,6 +88,10 @@ type ChunkRepository interface {
 	ListChunksByParentIDsOnly(ctx context.Context, parentIDs []string) ([]*types.Chunk, error)
 	// UpdateChunk updates a chunk
 	UpdateChunk(ctx context.Context, chunk *types.Chunk) error
+	// UpdateChunkStatus writes only the status column. Status transitions run
+	// for every chunk after indexing; a full-row Save would rewrite
+	// Content/Metadata and their indexes for a one-integer change.
+	UpdateChunkStatus(ctx context.Context, id string, status int) error
 	// UpdateChunkMetadataCAS replaces only the metadata column while the row
 	// still carries expectedRevision, and reports whether the write applied.
 	// Metadata-only editors use it so a snapshot taken before slow work cannot
@@ -192,9 +196,19 @@ type ChunkRepository interface {
 	// ListAllFAQChunksByKnowledgeID lists all FAQ chunks for a knowledge ID
 	// only ID and ContentHash fields for efficiency
 	ListAllFAQChunksByKnowledgeID(ctx context.Context, tenantID uint64, knowledgeID string) ([]*types.Chunk, error)
-	// ListAllFAQChunksWithMetadataByKnowledgeBaseID lists all FAQ chunks for a knowledge base ID
-	// returns ID and Metadata fields for duplicate question checking
-	ListAllFAQChunksWithMetadataByKnowledgeBaseID(ctx context.Context, tenantID uint64, kbID string) ([]*types.Chunk, error)
+	// FindFAQChunksByStandardQuestions returns the indexed FAQ chunks whose stored
+	// standard_question equals one of the given values, projected to metadata plus
+	// the operational fields the append merge planner compares. Import validation
+	// and planning use it so a large knowledge base is filtered by the batch's own
+	// questions instead of loading every chunk's metadata.
+	FindFAQChunksByStandardQuestions(
+		ctx context.Context, tenantID uint64, kbID string, standards []string,
+	) ([]*types.Chunk, error)
+	// FindFAQChunksByAnyQuestions returns the indexed FAQ chunks whose standard or
+	// similar questions overlap the given list, projected to id + metadata.
+	FindFAQChunksByAnyQuestions(
+		ctx context.Context, tenantID uint64, kbID string, questions []string,
+	) ([]*types.Chunk, error)
 	// FindFAQChunkWithDuplicateQuestion finds a single FAQ chunk whose standard_question or
 	// similar_questions overlap with the given question list. Returns nil if no duplicate found.
 	FindFAQChunkWithDuplicateQuestion(ctx context.Context, tenantID uint64, kbID string, excludeChunkID string, questions []string) (*types.Chunk, error)

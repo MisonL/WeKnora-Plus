@@ -77,7 +77,7 @@ func runUploadRecursive(ctx context.Context, opts *UploadOptions, fopts *cmdutil
 		// UI's folder upload uses. Passing "" here flattened every file into the
 		// KB root, losing the structure --recursive was asked to walk.
 		customFileName := knowledgeRelativePath(dir, p)
-		k, err := svc.CreateKnowledgeFromFile(ctx, kbID, p, meta, opts.EnableMultimodel, customFileName, channel, nil)
+		k, err := uploadWithRetry(ctx, svc, kbID, p, meta, opts.EnableMultimodel, customFileName, channel)
 		if err != nil {
 			// Per-file progress lines are human progress signal; suppress
 			// under --format json so they don't precede the JSON object on stdout.

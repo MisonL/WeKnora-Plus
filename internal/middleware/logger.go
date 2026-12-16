@@ -83,6 +83,10 @@ var sensitiveJSONFieldNames = []string{
 	// keys do not contain the exact strings "password"/"token", so they need
 	// listing. "sig" covers presigned download URLs' signature query/JSON key.
 	"generated_password", "session_token", "publish_token", "sig",
+	// CAS JWT tickets arrive as {"jwt": "..."} and are bearer credentials
+	// for the whole session lifetime of the ticket. "casjwt" covers the
+	// fragment/JS spelling cas_jwt in any body that forwards it.
+	"jwt", "casjwt",
 }
 
 // sensitiveJSONWholeValueKeys replace the entire subtree, not just a scalar:
@@ -168,11 +172,21 @@ var envVarValueSensitiveKeys = map[string]struct{}{"value": {}}
 // mirrors sensitiveFieldRegex's quote-aware value shapes.
 var envVarValueFieldRegex = buildExtraFieldRegex(envVarValueSensitiveKeys)
 
+// authResetSensitiveKeys covers the public credential-recovery routes:
+// their request bodies carry the target address, and an address in the
+// application log is an enumeration oracle for whoever reads it. The
+// token/new_password keys are already in the shared set.
+var authResetSensitiveKeys = map[string]struct{}{"email": {}}
+
 // extraSensitiveKeysForPath returns path-specific sensitive keys on top of
 // the shared set.
 func extraSensitiveKeysForPath(path string) map[string]struct{} {
 	if path == "/api/v1/me/env-vars" || strings.HasPrefix(path, "/api/v1/me/env-vars/") {
 		return envVarValueSensitiveKeys
+	}
+	switch path {
+	case "/api/v1/auth/forgot-password", "/api/v1/auth/reset-password":
+		return authResetSensitiveKeys
 	}
 	return nil
 }
@@ -530,7 +544,19 @@ func skipsBodyLogging(path string) bool {
 	return strings.HasPrefix(path, "/api/v1/local-browser/") ||
 		path == "/api/v1/me/browser" || strings.HasSuffix(path, "/local-browser") ||
 		strings.HasPrefix(path, "/api/v1/agent/secure-forms/") ||
-		path == "/api/v1/me/credential-vault" || strings.HasPrefix(path, "/api/v1/me/credential-vault/")
+		path == "/api/v1/me/credential-vault" || strings.HasPrefix(path, "/api/v1/me/credential-vault/") ||
+		// Credential recovery: the request body carries the target address
+		// (an enumeration oracle for log readers) and, on reset, the
+		// one-time token and the new password in plaintext.
+		path == "/api/v1/auth/forgot-password" || path == "/api/v1/auth/reset-password" ||
+		// Resend-verification bodies carry the target address, which is an
+		// enumeration oracle for log readers — same rationale as the reset
+		// endpoints. The response is deliberately indistinguishable.
+		path == "/api/v1/auth/resend-verification" ||
+		// CAS exchange bodies carry a bearer ticket; the field is also in
+		// the redaction set, but skipping the body keeps the ticket out of
+		// logs even if the payload shape ever changes.
+		path == "/api/v1/auth/cas/exchange"
 }
 
 // Logger middleware logs request details with request ID, input and output

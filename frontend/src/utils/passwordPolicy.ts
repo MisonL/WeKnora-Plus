@@ -14,6 +14,13 @@ export function newPasswordRules(
     { required: true, message: t('auth.passwordRequired'), type: 'error' },
     { min: 8, message: t('auth.passwordMinLength'), type: 'error' },
     { max: 32, message: t('auth.passwordMaxLength'), type: 'error' },
+    {
+      // bcrypt silently truncates at 72 bytes; the server rejects longer
+      // inputs, so fail here instead of after the round trip.
+      validator: (val: string) => new TextEncoder().encode(val ?? '').length <= 72,
+      message: t('auth.passwordMaxBytes'),
+      type: 'error',
+    },
   ]
   if (complexEnabled) {
     return [

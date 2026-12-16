@@ -194,7 +194,21 @@ const (
 	AuditActionKBShareAdded             AuditAction = "kb.share_added"
 	AuditActionKBSharePermissionChanged AuditAction = "kb.share_permission_changed"
 	AuditActionKBShareRemoved           AuditAction = "kb.share_removed"
+	AuditActionKBAccessModeChanged      AuditAction = "kb.access_mode_changed"
+	AuditActionKBGrantAdded             AuditAction = "kb.grant_added"
+	AuditActionKBGrantPermissionChanged AuditAction = "kb.grant_permission_changed"
+	AuditActionKBGrantRemoved           AuditAction = "kb.grant_removed"
 	AuditActionWikiContentChanged       AuditAction = "wiki.content_changed"
+
+	// AuditActionChannelLabelSet records an operator remark set on a channel sender.
+	// Channel console events carry the affected session id as TargetID; message
+	// search audits record only counts, never the query text.
+	AuditActionChannelLabelSet AuditAction = "channel.label_set"
+	// AuditActionChannelLabelCleared records an operator remark cleared from a sender.
+	AuditActionChannelLabelCleared AuditAction = "channel.label_cleared"
+	// AuditActionChannelMessagesSearched records a keyword search over channel messages.
+	AuditActionChannelMessagesSearched AuditAction = "channel.messages_searched"
+	AuditActionChannelExported         AuditAction = "channel.exported"
 
 	AuditActionFAQImportStarted   AuditAction = "faq.import_started"
 	AuditActionFAQImportCompleted AuditAction = "faq.import_completed"

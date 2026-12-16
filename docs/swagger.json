@@ -1723,6 +1723,52 @@
                 }
             }
         },
+        "/auth/cas/exchange": {
+            "post": {
+                "description": "使用外部单点登录签发的 JWT 票据换取本系统会话。需部署方配置 CAS_JWT_SECRET 或 CAS_JWT_PUBLIC_KEY；\n未配置时接口返回 403。票据必须包含 sub 与 email，并带未过期的 exp；iss/aud 按部署配置校验。\n票据通过校验即视为邮箱已验证，账号按 OIDC 同款规则绑定或自动开通。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "认证"
+                ],
+                "summary": "CAS JWT 换票登录",
+                "parameters": [
+                    {
+                        "description": "CAS JWT",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.casExchangeRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "登录成功",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.AuthOIDCCallbackResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "票据无效或已过期",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "未启用或账号冲突",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
         "/auth/change-password": {
             "post": {
                 "description": "修改当前用户的登录密码。新密码须满足 8–32 位且同时包含字母与数字；开启复杂密码后还需包含大小写与特殊字符。成功后所有会话被撤销，需重新登录。",
@@ -1794,6 +1840,41 @@
                         "description": "认证配置",
                         "schema": {
                             "$ref": "#/definitions/internal_handler.GetAuthConfigResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/auth/forgot-password": {
+            "post": {
+                "description": "若该邮箱属于已注册账号，发送一封包含一次性重置链接的邮件（30 分钟内有效）。\n无论邮箱是否存在、邮件通道是否可用，响应完全一致，调用方无法据此判断账号是否存在。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "认证"
+                ],
+                "summary": "请求密码重置邮件",
+                "parameters": [
+                    {
+                        "description": "注册邮箱",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.forgotPasswordRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "已受理（不透露账号是否存在）",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
                         }
                     }
                 }
@@ -2190,7 +2271,7 @@
         },
         "/auth/register": {
             "post": {
-                "description": "注册新用户账号",
+                "description": "注册新用户账号\n当系统设置 auth.allowed_email_domains 非空时，只有该白名单内的邮箱域（精确匹配）可以注册。",
                 "consumes": [
                     "application/json"
                 ],
@@ -2226,7 +2307,7 @@
                         }
                     },
                     "403": {
-                        "description": "注册功能已禁用",
+                        "description": "注册功能已禁用或邮箱域不在白名单内",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
                         }
@@ -2272,7 +2353,7 @@
                         }
                     },
                     "403": {
-                        "description": "注册功能已禁用",
+                        "description": "注册功能已禁用或邮箱域不在白名单内",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
                         }
@@ -2285,6 +2366,82 @@
                     },
                     "410": {
                         "description": "链接无效或已撤销",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/auth/resend-verification": {
+            "post": {
+                "description": "若该邮箱属于未验证账号且系统已开启邮箱验证，补发一封包含一次性链接的验证邮件。\n无论邮箱是否存在、账号是否已验证，响应完全一致，调用方无法据此判断账号状态。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "认证"
+                ],
+                "summary": "重新发送验证邮件",
+                "parameters": [
+                    {
+                        "description": "注册邮箱",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.resendVerificationRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "已受理（不透露账号是否存在）",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                }
+            }
+        },
+        "/auth/reset-password": {
+            "post": {
+                "description": "校验一次性 token 后设置新密码，并吊销该账号的全部现有会话。\ntoken 仅可使用一次，自邮件发出起 30 分钟内有效；密码需满足当前密码策略。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "认证"
+                ],
+                "summary": "使用重置链接设置新密码",
+                "parameters": [
+                    {
+                        "description": "重置 token 与新密码",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.resetPasswordRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "重置成功",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "400": {
+                        "description": "token 无效/过期或密码策略不满足",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
                         }
@@ -2383,6 +2540,47 @@
                         "Bearer": []
                     }
                 ]
+            }
+        },
+        "/auth/verify-email": {
+            "post": {
+                "description": "使用邮件中的一次性 token 验证邮箱地址。token 自发出起 24 小时内有效，且只能使用一次。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "认证"
+                ],
+                "summary": "验证邮箱地址",
+                "parameters": [
+                    {
+                        "description": "验证 token",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.verifyEmailRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "验证成功",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "400": {
+                        "description": "token 无效或已过期",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
             }
         },
         "/automation-runs/{id}": {
@@ -3230,6 +3428,298 @@
                     "risk": "read"
                 },
                 "x-agent-hint": "Lists an automation's runs, newest first, with status, error and the start of the answer."
+            }
+        },
+        "/channel-sessions": {
+            "get": {
+                "description": "分页列出企微渠道会话，支持 Agent、关键字、群/单聊与最近 N 天筛选。JWT 需要空间管理员，API key 需要 full-access。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "渠道会话"
+                ],
+                "summary": "列出企微渠道会话",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "页码",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "每页数量（最多 100）",
+                        "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按 Agent 过滤",
+                        "name": "agent_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "标题关键字",
+                        "name": "keyword",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按群/单聊 ID 过滤",
+                        "name": "chat_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "direct 或 group",
+                        "name": "chat_kind",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "最近 N 天（1-365）",
+                        "name": "days",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.ChannelSessionListResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "需要空间管理员或 full-access API key",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/channel-sessions/exports": {
+            "post": {
+                "description": "管理员在渠道会话台导出 CSV 或单会话 Markdown/JSON 时上报一条审计事件（记录操作人、会话与条数）。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "渠道会话"
+                ],
+                "summary": "记录渠道会话导出审计",
+                "parameters": [
+                    {
+                        "description": "{kind, session_id, count}",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.ChannelExportRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "已记录",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "400": {
+                        "description": "参数错误",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "需要空间管理员权限",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/channel-sessions/identities": {
+            "get": {
+                "description": "把企微渠道会话的加密 open_userid 解析为成员姓名（仅管理员）。未配置通讯录应用、\n成员不在应用可见范围或解析失败时返回 reason，前端按未解析展示。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "渠道会话"
+                ],
+                "summary": "批量解析渠道会话发送人身份",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "会话 ID 列表（逗号分隔，最多 50 个）",
+                        "name": "ids",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.ChannelIdentityResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "请求参数错误",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "需要空间管理员权限",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/channel-sessions/labels": {
+            "put": {
+                "description": "给渠道会话的发送人设置一个仅管理员可见的备注名，优先于企微通讯录解析结果（仅管理员）。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "渠道会话"
+                ],
+                "summary": "设置渠道会话发送人备注名",
+                "parameters": [
+                    {
+                        "description": "{session_id, display_name}",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.SetChannelLabelRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "备注已保存",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.ChannelLabelResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "参数错误或该会话无法解析发送人",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "需要空间管理员权限",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "404": {
+                        "description": "会话不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/channel-sessions/labels/{session_id}": {
+            "delete": {
+                "description": "移除某个渠道会话发送人的备注名，之后回退到企微通讯录解析（仅管理员）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "渠道会话"
+                ],
+                "summary": "清除渠道会话发送人备注名",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "会话 ID",
+                        "name": "session_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "已清除或本来就没有",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.ClearChannelLabelResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "需要空间管理员权限",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "404": {
+                        "description": "会话不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/channel-sessions/{session_id}": {
+            "get": {
+                "description": "按会话 ID 打开一条企微渠道会话（用于复制链接深链），返回与列表一致的行（仅管理员）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "渠道会话"
+                ],
+                "summary": "获取单个渠道会话",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "会话 ID",
+                        "name": "session_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.ChannelSessionResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "需要空间管理员权限",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "404": {
+                        "description": "会话不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
             }
         },
         "/chunker/preview": {
@@ -6717,6 +7207,88 @@
                 "x-agent-hint": "Changes the settings you send; a field left out is kept, including one indexing flag or one chunking field. Model ids come from model.list. embedding_model_id cannot change after documents exist. vector_store_id cannot be changed. Parsing settings (strategy, enable_parent_child, parent_chunk_size, child_chunk_size, VLM/ASR and question_generation_enabled/question_count) affect future parses; existing documents need an explicit knowledge.reparse or knowledge.batch_reparse. Read current settings first. For parser routing send parser_file_types and parser_engine from knowledge_base.list_parser_engines; empty parser_engine restores defaults. Use image_pipeline=smartocr for adaptive OCR, or default plus image_caption_enabled/image_ocr_enabled for manual image processing. Graph node types stay in the knowledge base editor."
             }
         },
+        "/knowledge-bases/{id}/access": {
+            "get": {
+                "description": "返回知识库的访问模式与成员授权列表（仅空间管理员与知识库创建者）",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "知识库"
+                ],
+                "summary": "查看知识库访问权限",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "知识库 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
+        "/knowledge-bases/{id}/access-mode": {
+            "patch": {
+                "description": "workspace（空间内全部可见，默认）或 restricted（仅管理员、创建者与授权成员可见）",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "知识库"
+                ],
+                "summary": "切换知识库访问模式",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "知识库 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "访问模式",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.kbAccessModeRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
         "/knowledge-bases/{id}/activity": {
             "get": {
                 "description": "返回知识库的重要变更与后台任务入口。仅知识库创建者或所属空间管理员可读，共享空间不可读。\n按 id 倒序；把 next_cursor 作为 after_id 取下一页，返回空列表表示没有更多。",
@@ -7912,6 +8484,99 @@
                 ]
             }
         },
+        "/knowledge-bases/{id}/grants/{user_id}": {
+            "put": {
+                "description": "给成员授予 viewer 或 editor 权限（仅空间管理员）",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "知识库"
+                ],
+                "summary": "新增或修改知识库成员权限",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "知识库 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "成员 ID",
+                        "name": "user_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "权限",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.kbGrantUpsertRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            },
+            "delete": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "知识库"
+                ],
+                "summary": "移除知识库成员权限",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "知识库 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "成员 ID",
+                        "name": "user_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
         "/knowledge-bases/{id}/graph-search": {
             "post": {
                 "description": "对单个授权知识库按实体名进行区分大小写的子串查询，返回实体、定向关系及仍然有效的来源分块。不调用模型，不影响默认检索。0 表示使用默认上限。",
@@ -8698,7 +9363,7 @@
         },
         "/knowledge-bases/{id}/knowledge/file": {
             "post": {
-                "description": "上传文件并创建知识条目",
+                "description": "上传文件并创建知识条目\n可选请求头 X-Operation-ID（1-64 位 [A-Za-z0-9._-]）：同一逻辑上传的重试携带相同值时，服务端复用首次创建的知识条目而不是重复存储。",
                 "consumes": [
                     "multipart/form-data"
                 ],
@@ -8716,6 +9381,12 @@
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "上传幂等键（重试时复用）",
+                        "name": "X-Operation-ID",
+                        "in": "header"
                     },
                     {
                         "type": "file",
@@ -18948,6 +19619,30 @@
                         "description": "按 Agent 过滤（仅对 IM 会话生效）",
                         "name": "agent_id",
                         "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按 IM 会话所在群/单聊 ID 过滤（渠道会话台同群提问人）",
+                        "name": "chat_id",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "direct",
+                            "group"
+                        ],
+                        "type": "string",
+                        "description": "IM 会话类型过滤：direct 单聊 / group 群聊",
+                        "name": "chat_kind",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 365,
+                        "minimum": 1,
+                        "type": "integer",
+                        "description": "仅返回最近 N 天内活跃的会话（1-365）",
+                        "name": "days",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -21498,6 +22193,72 @@
                 "x-agent-hint": "Lists platform system administrators across workspaces. Paginate with offset/limit until total is covered. These privileges differ from workspace roles."
             }
         },
+        "/system/admin/mail/status": {
+            "get": {
+                "description": "返回本副本最近一次发送成功/失败时间、失败分类与计数。内存态：重启归零，多副本各自统计。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统管理"
+                ],
+                "summary": "邮件发送状态",
+                "responses": {
+                    "200": {
+                        "description": "发送状态（enabled/configured/last_success_at/last_failure_at/last_error/sent_total/failed_total）",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
+        "/system/admin/mail/test": {
+            "post": {
+                "description": "使用当前邮件通道（SMTP 或企业微信应用邮箱）立即发送一封测试邮件。发送不受出站邮件开关限制，便于配置阶段自检。\n失败时返回分类错误（config/connect/tls/auth/protocol/timeout/rate_limited），SMTP 口令与企微 secret 不会出现在任何响应中。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统管理"
+                ],
+                "summary": "发送测试邮件",
+                "parameters": [
+                    {
+                        "description": "收件人",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.sendTestMailRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "code=0 已发送；code=1 发送失败（含 category 与 error）",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
         "/system/admin/model-catalog": {
             "get": {
                 "description": "System administrator JWT only; API keys are not accepted. Returns built-in, deployment and effective\ncatalogs, the current overlay, version/baseline tokens, and the latest 20 published revisions.",
@@ -22658,6 +23419,54 @@
                         }
                     }
                 }
+            }
+        },
+        "/system/components": {
+            "get": {
+                "description": "聚合后端构建身份、数据库迁移版本与方言、docreader 构建身份（可达时）以及部署形态，供部署验收脚本比对期望 tag",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "系统"
+                ],
+                "summary": "获取组件版本清单",
+                "responses": {
+                    "200": {
+                        "description": "组件版本清单",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.DataResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/internal_handler.SystemComponentsResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "x-agent": {
+                    "id": "system.get_components",
+                    "risk": "read"
+                },
+                "x-agent-hint": "Returns app (release_tag, version, commit_id), database (dialect, migration_version, dirty, migration_failed), docreader (reachable, docreader_version, docreader_commit_id) and runtime (shape, uptime_seconds; the uptime key is omitted when the process does not know its start time). reachable is false when the docreader did not answer; a running docreader without an embedded identity reports true with an empty version. Fields are flattened into one row; the docreader identity keys carry the docreader_ prefix to keep them distinct from the app. Compare release_tag with the expected release, not version strings alone. Frontend build identity is served separately at /version.json."
             }
         },
         "/system/docreader/reconnect": {
@@ -25879,6 +26688,24 @@
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_application_service.ChannelIdentity": {
+            "type": "object",
+            "properties": {
+                "display_name": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "resolved": {
+                    "type": "boolean"
+                },
+                "source": {
+                    "description": "Source marks where the name came from: \"label\" for an operator-assigned\nremark, empty for the WeCom directory lookup.",
+                    "type": "string"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_application_service.ConfigEnvGroup": {
             "type": "object",
             "properties": {
@@ -26577,6 +27404,38 @@
                 "ErrImportPrerequisiteMissing",
                 "ErrKnowledgeEnqueueFailed"
             ]
+        },
+        "github_com_Tencent_WeKnora_internal_handler_dto.AuthOIDCCallbackResponse": {
+            "type": "object",
+            "properties": {
+                "is_new_user": {
+                    "type": "boolean"
+                },
+                "memberships": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.Membership"
+                    }
+                },
+                "message": {
+                    "type": "string"
+                },
+                "refresh_token": {
+                    "type": "string"
+                },
+                "success": {
+                    "type": "boolean"
+                },
+                "tenant": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.TenantResponse"
+                },
+                "token": {
+                    "type": "string"
+                },
+                "user": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.User"
+                }
+            }
         },
         "github_com_Tencent_WeKnora_internal_handler_dto.CredentialFieldMetadata": {
             "type": "object",
@@ -28137,7 +28996,15 @@
                 "kb.share_added",
                 "kb.share_permission_changed",
                 "kb.share_removed",
+                "kb.access_mode_changed",
+                "kb.grant_added",
+                "kb.grant_permission_changed",
+                "kb.grant_removed",
                 "wiki.content_changed",
+                "channel.label_set",
+                "channel.label_cleared",
+                "channel.messages_searched",
+                "channel.exported",
                 "faq.import_started",
                 "faq.import_completed",
                 "faq.import_failed"
@@ -28207,7 +29074,15 @@
                 "AuditActionKBShareAdded",
                 "AuditActionKBSharePermissionChanged",
                 "AuditActionKBShareRemoved",
+                "AuditActionKBAccessModeChanged",
+                "AuditActionKBGrantAdded",
+                "AuditActionKBGrantPermissionChanged",
+                "AuditActionKBGrantRemoved",
                 "AuditActionWikiContentChanged",
+                "AuditActionChannelLabelSet",
+                "AuditActionChannelLabelCleared",
+                "AuditActionChannelMessagesSearched",
+                "AuditActionChannelExported",
                 "AuditActionFAQImportStarted",
                 "AuditActionFAQImportCompleted",
                 "AuditActionFAQImportFailed"
@@ -31948,6 +32823,14 @@
                 "name"
             ],
             "properties": {
+                "access_mode": {
+                    "description": "AccessMode is \"workspace\" (default; every workspace member may read) or\n\"restricted\" (only Admin/Owner, the creator, and explicit member grants).\nIt only affects reads inside the owning workspace; cross-tenant sharing\nstill goes through organization shares.",
+                    "type": "string",
+                    "enum": [
+                        "workspace",
+                        "restricted"
+                    ]
+                },
                 "asr_config": {
                     "description": "ASR config (Automatic Speech Recognition)",
                     "allOf": [
@@ -32951,6 +33834,14 @@
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.Tenant"
                         }
                     ]
+                },
+                "code": {
+                    "description": "Code carries a machine-readable failure reason alongside Message so\nclients can branch on it. Currently only \"email_not_verified\", set\nwhen the credential check passed but the address was never proven.",
+                    "type": "string"
+                },
+                "email_verification_required": {
+                    "description": "EmailVerificationRequired tells the client that the account was\ncreated but signing in must wait for the mailed verification link.",
+                    "type": "boolean"
                 },
                 "memberships": {
                     "description": "Memberships lists every workspace the user can authenticate into,\nalong with their role in each. Always populated (length 1 for users\nwho only belong to their home workspace) so frontends can render a\nworkspace switcher without a follow-up request. Serialised without\nomitempty so the field is always present as a JSON array (possibly\nempty) — the \"always populated\" contract relies on the server side\nguaranteeing a non-nil slice.",
@@ -35282,6 +36173,10 @@
         "github_com_Tencent_WeKnora_internal_types.RegisterResponse": {
             "type": "object",
             "properties": {
+                "email_verification_required": {
+                    "description": "EmailVerificationRequired tells the client the account is created but\nsign-in stays blocked until the emailed link is followed.",
+                    "type": "boolean"
+                },
                 "message": {
                     "type": "string"
                 },
@@ -37879,6 +38774,10 @@
                     "description": "Email address of the user",
                     "type": "string"
                 },
+                "email_verified_at": {
+                    "description": "EmailVerifiedAt marks when ownership of Email was proven. Nil means\nnever verified. Accounts that predate the verification feature are\nbackfilled by migration 146 so enabling\nauth.require_email_verification does not lock them out, and\nadministrator-created accounts start verified.",
+                    "type": "string"
+                },
                 "id": {
                     "description": "Unique identifier of the user",
                     "type": "string"
@@ -39791,6 +40690,96 @@
                 }
             }
         },
+        "internal_handler.ChannelExportRequest": {
+            "type": "object",
+            "required": [
+                "kind"
+            ],
+            "properties": {
+                "count": {
+                    "description": "Number of rows or messages included in the export.",
+                    "type": "integer"
+                },
+                "kind": {
+                    "description": "One of csv / markdown / json.",
+                    "type": "string"
+                },
+                "session_id": {
+                    "description": "Session id for single-transcript exports; empty for list CSV.",
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.ChannelIdentityResponse": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_service.ChannelIdentity"
+                    }
+                },
+                "success": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "internal_handler.ChannelLabelResponse": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_application_service.ChannelIdentity"
+                },
+                "success": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "internal_handler.ChannelSessionListResponse": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.SessionListItem"
+                    }
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
+                },
+                "success": {
+                    "type": "boolean"
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_handler.ChannelSessionResponse": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.SessionListItem"
+                },
+                "success": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "internal_handler.ClearChannelLabelResponse": {
+            "type": "object",
+            "properties": {
+                "removed": {
+                    "type": "boolean"
+                },
+                "success": {
+                    "type": "boolean"
+                }
+            }
+        },
         "internal_handler.ClearResponse": {
             "type": "object",
             "properties": {
@@ -41033,6 +42022,14 @@
                 "name"
             ],
             "properties": {
+                "access_mode": {
+                    "description": "AccessMode is \"workspace\" (default; every workspace member may read) or\n\"restricted\" (only Admin/Owner, the creator, and explicit member grants).\nIt only affects reads inside the owning workspace; cross-tenant sharing\nstill goes through organization shares.",
+                    "type": "string",
+                    "enum": [
+                        "workspace",
+                        "restricted"
+                    ]
+                },
                 "asr_config": {
                     "description": "ASR config (Automatic Speech Recognition)",
                     "allOf": [
@@ -43090,6 +44087,13 @@
                     "type": "string",
                     "x-agent": true
                 },
+                "scope": {
+                    "description": "Search scope: empty = the caller's own sessions; \"channel\" = admin\nchannel-console search over IM transcripts (Admin+/Owner only).",
+                    "type": "string",
+                    "enum": [
+                        "channel"
+                    ]
+                },
                 "session_ids": {
                     "description": "Filter by specific session IDs (optional)",
                     "type": "array",
@@ -43136,6 +44140,23 @@
                     "type": "integer"
                 },
                 "query": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.SetChannelLabelRequest": {
+            "type": "object",
+            "required": [
+                "display_name",
+                "session_id"
+            ],
+            "properties": {
+                "display_name": {
+                    "description": "Operator-assigned display name, 1-64 visible characters.",
+                    "type": "string"
+                },
+                "session_id": {
+                    "description": "Session whose sender receives the remark (the sender is resolved from\nthe session server-side; the raw open_userid is never accepted).",
                     "type": "string"
                 }
             }
@@ -43362,6 +44383,129 @@
                 },
                 "suggestion_set_id": {
                     "type": "string"
+                }
+            }
+        },
+        "internal_handler.SystemComponentsAppInfo": {
+            "type": "object",
+            "properties": {
+                "build_time": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "commit_id": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "edition": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "go_version": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "release_tag": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "upstream_version": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "version": {
+                    "type": "string",
+                    "x-agent": true
+                }
+            }
+        },
+        "internal_handler.SystemComponentsDatabaseInfo": {
+            "type": "object",
+            "properties": {
+                "dialect": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "dirty": {
+                    "type": "boolean",
+                    "x-agent": true
+                },
+                "migration_failed": {
+                    "type": "boolean",
+                    "x-agent": true
+                },
+                "migration_version": {
+                    "description": "MigrationVersion is null when the version was never captured: the\nprocess runs with AUTO_MIGRATE=false (migrations handled outside the\napp), or the database could not be opened at startup.",
+                    "type": "integer",
+                    "x-agent": true
+                }
+            }
+        },
+        "internal_handler.SystemComponentsDocReaderInfo": {
+            "type": "object",
+            "properties": {
+                "commit_id": {
+                    "type": "string",
+                    "x-agent": "docreader_commit_id"
+                },
+                "reachable": {
+                    "type": "boolean",
+                    "x-agent": true
+                },
+                "version": {
+                    "type": "string",
+                    "x-agent": "docreader_version"
+                }
+            }
+        },
+        "internal_handler.SystemComponentsResponse": {
+            "type": "object",
+            "properties": {
+                "app": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/internal_handler.SystemComponentsAppInfo"
+                        }
+                    ],
+                    "x-agent": true
+                },
+                "database": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/internal_handler.SystemComponentsDatabaseInfo"
+                        }
+                    ],
+                    "x-agent": true
+                },
+                "docreader": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/internal_handler.SystemComponentsDocReaderInfo"
+                        }
+                    ],
+                    "x-agent": true
+                },
+                "runtime": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/internal_handler.SystemComponentsRuntimeInfo"
+                        }
+                    ],
+                    "x-agent": true
+                }
+            }
+        },
+        "internal_handler.SystemComponentsRuntimeInfo": {
+            "type": "object",
+            "properties": {
+                "shape": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "uptime_seconds": {
+                    "description": "UptimeSeconds is omitted when the process entrypoint never marked its\nstart (the desktop app): zero would read as \"just started\".",
+                    "type": "integer",
+                    "x-agent": true
                 }
             }
         },
@@ -44105,6 +45249,17 @@
                 }
             }
         },
+        "internal_handler.casExchangeRequest": {
+            "type": "object",
+            "required": [
+                "jwt"
+            ],
+            "properties": {
+                "jwt": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_handler.catalogInstallData": {
             "type": "object",
             "properties": {
@@ -44284,6 +45439,17 @@
                 }
             }
         },
+        "internal_handler.forgotPasswordRequest": {
+            "type": "object",
+            "required": [
+                "email"
+            ],
+            "properties": {
+                "email": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_handler.imageListRequestBody": {
             "type": "object",
             "properties": {
@@ -44370,6 +45536,22 @@
                 }
             }
         },
+        "internal_handler.kbAccessModeRequest": {
+            "type": "object",
+            "properties": {
+                "access_mode": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.kbGrantUpsertRequest": {
+            "type": "object",
+            "properties": {
+                "permission": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.OrgMemberRole"
+                }
+            }
+        },
         "internal_handler.meEnvVarRequest": {
             "type": "object",
             "properties": {
@@ -44433,6 +45615,32 @@
                 }
             }
         },
+        "internal_handler.resendVerificationRequest": {
+            "type": "object",
+            "required": [
+                "email"
+            ],
+            "properties": {
+                "email": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.resetPasswordRequest": {
+            "type": "object",
+            "required": [
+                "new_password",
+                "token"
+            ],
+            "properties": {
+                "new_password": {
+                    "type": "string"
+                },
+                "token": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_handler.resolveAncestorsRequest": {
             "type": "object",
             "properties": {
@@ -44483,6 +45691,17 @@
                     "type": "string"
                 },
                 "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.sendTestMailRequest": {
+            "type": "object",
+            "required": [
+                "to"
+            ],
+            "properties": {
+                "to": {
                     "type": "string"
                 }
             }
@@ -44643,6 +45862,9 @@
         "internal_handler.tenantAPIKeyCreateResponse": {
             "type": "object",
             "properties": {
+                "agent_id": {
+                    "type": "string"
+                },
                 "api_key": {
                     "type": "string"
                 },
@@ -44654,6 +45876,9 @@
                 },
                 "created_at": {
                     "type": "string"
+                },
+                "daily_quota": {
+                    "type": "integer"
                 },
                 "expires_at": {
                     "type": "string"
@@ -44675,6 +45900,9 @@
                 },
                 "name": {
                     "type": "string"
+                },
+                "rate_limit_per_minute": {
+                    "type": "integer"
                 },
                 "scope_type": {
                     "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.APIKeyScopeType"
@@ -44687,6 +45915,9 @@
         "internal_handler.tenantAPIKeyResponse": {
             "type": "object",
             "properties": {
+                "agent_id": {
+                    "type": "string"
+                },
                 "api_key": {
                     "type": "string"
                 },
@@ -44698,6 +45929,9 @@
                 },
                 "created_at": {
                     "type": "string"
+                },
+                "daily_quota": {
+                    "type": "integer"
                 },
                 "expires_at": {
                     "type": "string"
@@ -44719,6 +45953,9 @@
                 },
                 "name": {
                     "type": "string"
+                },
+                "rate_limit_per_minute": {
+                    "type": "integer"
                 },
                 "scope_type": {
                     "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.APIKeyScopeType"
@@ -44779,6 +46016,17 @@
                     "maxLength": 128,
                     "minLength": 1,
                     "x-agent": true
+                }
+            }
+        },
+        "internal_handler.verifyEmailRequest": {
+            "type": "object",
+            "required": [
+                "token"
+            ],
+            "properties": {
+                "token": {
+                    "type": "string"
                 }
             }
         },

@@ -5,6 +5,7 @@ import test from 'node:test'
 import ts from 'typescript'
 import * as vue from 'vue'
 import * as citationMarkdown from '../utils/citationMarkdown.ts'
+import * as safeUrl from '../utils/safeUrl.ts'
 import type { useChatCitationPopover } from './useChatCitationPopover.ts'
 import type { useEmbedCitationPopover } from './useEmbedCitationPopover.ts'
 
@@ -77,6 +78,7 @@ function fixture(mode: 'chat' | 'embed', options: { drawer?: boolean; refs?: cit
         if (path === 'vue') return vue
         if (path === 'vue-i18n') return { useI18n: () => ({ t: (key: string) => key }) }
         if (path === '@/utils/citationMarkdown') return citationMarkdown
+        if (path === '@/utils/safeUrl') return safeUrl
         if (path === '@/utils/citationChunkCache') return load('../utils/citationChunkCache')
         if (path === '@/utils/citationAnchor') return { citationAnchorText: () => '' }
         if (path === '@/composables/useChatReferencesDrawer') return { useChatReferencesDrawer: () => options.drawer ? { open: (args: any) => drawerCalls.push(args) } : null }

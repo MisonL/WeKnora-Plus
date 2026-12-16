@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 
+	apprepo "github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/handler/dto"
@@ -30,6 +32,7 @@ type TenantHandler struct {
 	userService    interfaces.UserService
 	memberService  interfaces.TenantMemberService
 	kbService      interfaces.KnowledgeBaseService
+	agentService   interfaces.CustomAgentService
 	messageService interfaces.MessageService
 	config         *config.Config
 	// systemSettingSvc resolves runtime tenant policies and limits.
@@ -64,6 +67,7 @@ func NewTenantHandler(
 	userService interfaces.UserService,
 	memberService interfaces.TenantMemberService,
 	kbService interfaces.KnowledgeBaseService,
+	agentService interfaces.CustomAgentService,
 	messageService interfaces.MessageService,
 	config *config.Config,
 	systemSettingSvc interfaces.SystemSettingService,
@@ -75,6 +79,7 @@ func NewTenantHandler(
 		userService:      userService,
 		memberService:    memberService,
 		kbService:        kbService,
+		agentService:     agentService,
 		messageService:   messageService,
 		config:           config,
 		systemSettingSvc: systemSettingSvc,
@@ -149,7 +154,13 @@ type tenantAPIKeyCreateRequest struct {
 	FullAccess       bool     `json:"full_access"`
 	KnowledgeBaseIDs []string `json:"knowledge_base_ids"`
 	Capabilities     []string `json:"capabilities"`
-	ExpiresAt        *int64   `json:"expires_at_unix"`
+	// AgentID optionally binds the key to one agent. Empty means no binding.
+	AgentID string `json:"agent_id"`
+	// RateLimitPerMinute caps requests per minute; DailyQuota caps requests per
+	// rolling 24 hours. Zero disables the respective limit.
+	RateLimitPerMinute int    `json:"rate_limit_per_minute"`
+	DailyQuota         int    `json:"daily_quota"`
+	ExpiresAt          *int64 `json:"expires_at_unix"`
 }
 
 // tenantAPIKeyUpdateRequest 修改已创建 API Key 的配置，字段语义与创建接口一致。
@@ -158,20 +169,31 @@ type tenantAPIKeyUpdateRequest struct {
 	FullAccess       bool     `json:"full_access"`
 	KnowledgeBaseIDs []string `json:"knowledge_base_ids"`
 	Capabilities     []string `json:"capabilities"`
-	ExpiresAt        *int64   `json:"expires_at_unix"`
+	// AgentID optionally binds the key to one agent; an empty string clears the
+	// binding and omitting it keeps the stored binding (r40 fields must not be
+	// wiped by older callers that do not send them).
+	AgentID *string `json:"agent_id"`
+	// RateLimitPerMinute and DailyQuota replace the stored limits when present;
+	// zero removes the respective limit and omission keeps the stored limit.
+	RateLimitPerMinute *int   `json:"rate_limit_per_minute"`
+	DailyQuota         *int   `json:"daily_quota"`
+	ExpiresAt          *int64 `json:"expires_at_unix"`
 }
 
 type tenantAPIKeyResponse struct {
-	ID               uint64                `json:"id"`
-	ScopeType        types.APIKeyScopeType `json:"scope_type"`
-	Name             string                `json:"name"`
-	APIKey           string                `json:"api_key"`
-	FullAccess       bool                  `json:"full_access"`
-	KnowledgeBaseIDs types.StringArray     `json:"knowledge_base_ids"`
-	Capabilities     types.StringArray     `json:"capabilities"`
-	LastUsedAt       *time.Time            `json:"last_used_at,omitempty"`
-	ExpiresAt        *time.Time            `json:"expires_at,omitempty"`
-	CreatedAt        time.Time             `json:"created_at"`
+	ID                 uint64                `json:"id"`
+	ScopeType          types.APIKeyScopeType `json:"scope_type"`
+	Name               string                `json:"name"`
+	APIKey             string                `json:"api_key"`
+	FullAccess         bool                  `json:"full_access"`
+	KnowledgeBaseIDs   types.StringArray     `json:"knowledge_base_ids"`
+	Capabilities       types.StringArray     `json:"capabilities"`
+	AgentID            string                `json:"agent_id,omitempty"`
+	RateLimitPerMinute int                   `json:"rate_limit_per_minute"`
+	DailyQuota         int                   `json:"daily_quota"`
+	LastUsedAt         *time.Time            `json:"last_used_at,omitempty"`
+	ExpiresAt          *time.Time            `json:"expires_at,omitempty"`
+	CreatedAt          time.Time             `json:"created_at"`
 }
 
 type tenantAPIKeyCreateResponse struct {
@@ -180,6 +202,11 @@ type tenantAPIKeyCreateResponse struct {
 }
 
 const (
+	// maxAPIKeyRateLimitPerMinute and maxAPIKeyDailyQuota bound what an operator
+	// may configure; anything above is treated as a typo, not a budget.
+	maxAPIKeyRateLimitPerMinute = 10000
+	maxAPIKeyDailyQuota         = 100000
+
 	defaultAPIPrincipalDirectHeader  = "X-External-User-ID"
 	defaultAPIPrincipalTokenHeader   = "X-External-User-Token"
 	defaultAPIPrincipalTestTokenTTL  = 15 * time.Minute
@@ -667,6 +694,10 @@ func (h *TenantHandler) CreateAPIKey(c *gin.Context) {
 		c.Error(err)
 		return
 	}
+	if err := validateTenantAPIKeyAgentBinding(ctx, h.agentService, id, req.AgentID); err != nil {
+		_ = c.Error(err)
+		return
+	}
 	var expiresAt *time.Time
 	if req.ExpiresAt != nil {
 		t := time.Unix(*req.ExpiresAt, 0).UTC()
@@ -677,12 +708,15 @@ func (h *TenantHandler) CreateAPIKey(c *gin.Context) {
 		expiresAt = &t
 	}
 	result, err := h.apiKeyService.CreateAPIKey(ctx, interfaces.TenantAPIKeyCreateRequest{
-		TenantID:         id,
-		Name:             req.Name,
-		FullAccess:       req.FullAccess,
-		KnowledgeBaseIDs: req.KnowledgeBaseIDs,
-		Capabilities:     req.Capabilities,
-		ExpiresAt:        expiresAt,
+		TenantID:           id,
+		Name:               req.Name,
+		FullAccess:         req.FullAccess,
+		KnowledgeBaseIDs:   req.KnowledgeBaseIDs,
+		Capabilities:       req.Capabilities,
+		AgentID:            req.AgentID,
+		RateLimitPerMinute: req.RateLimitPerMinute,
+		DailyQuota:         req.DailyQuota,
+		ExpiresAt:          expiresAt,
 	})
 	if err != nil {
 		c.Error(errors.NewInternalServerError("Failed to create API key").WithDetails(err.Error()))
@@ -716,9 +750,28 @@ func (h *TenantHandler) UpdateAPIKey(c *gin.Context) {
 		c.Error(errors.NewValidationError("Invalid request data").WithDetails(err.Error()))
 		return
 	}
-	if appErr := validateTenantAPIKeyRequest(ctx, h.kbService, tenantID, tenantAPIKeyCreateRequest(req)); appErr != nil {
+	validationReq := tenantAPIKeyCreateRequest{
+		Name: req.Name, FullAccess: req.FullAccess,
+		KnowledgeBaseIDs: req.KnowledgeBaseIDs, Capabilities: req.Capabilities,
+	}
+	if req.AgentID != nil {
+		validationReq.AgentID = *req.AgentID
+	}
+	if req.RateLimitPerMinute != nil {
+		validationReq.RateLimitPerMinute = *req.RateLimitPerMinute
+	}
+	if req.DailyQuota != nil {
+		validationReq.DailyQuota = *req.DailyQuota
+	}
+	if appErr := validateTenantAPIKeyRequest(ctx, h.kbService, tenantID, validationReq); appErr != nil {
 		c.Error(appErr)
 		return
+	}
+	if req.AgentID != nil {
+		if appErr := validateTenantAPIKeyAgentBinding(ctx, h.agentService, tenantID, *req.AgentID); appErr != nil {
+			_ = c.Error(appErr)
+			return
+		}
 	}
 	var expiresAt *time.Time
 	if req.ExpiresAt != nil {
@@ -728,7 +781,9 @@ func (h *TenantHandler) UpdateAPIKey(c *gin.Context) {
 
 	updated, err := h.apiKeyService.UpdateAPIKey(ctx, interfaces.TenantAPIKeyUpdateRequest{
 		TenantID: tenantID, APIKeyID: keyID, Name: req.Name, FullAccess: req.FullAccess,
-		KnowledgeBaseIDs: req.KnowledgeBaseIDs, Capabilities: req.Capabilities, ExpiresAt: expiresAt,
+		KnowledgeBaseIDs: req.KnowledgeBaseIDs, Capabilities: req.Capabilities,
+		AgentID: req.AgentID, RateLimitPerMinute: req.RateLimitPerMinute,
+		DailyQuota: req.DailyQuota, ExpiresAt: expiresAt,
 	})
 	if err != nil {
 		c.Error(errors.NewNotFoundError("API key not found"))
@@ -756,21 +811,57 @@ func (h *TenantHandler) DeleteAPIKey(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true})
 }
 
+// RotateAPIKey replaces a key's secret while keeping its configuration. The
+// response carries the new secret once, in the same shape as key creation, so
+// the caller can hand it to the integration and revoke nothing else.
+func (h *TenantHandler) RotateAPIKey(c *gin.Context) {
+	ctx := c.Request.Context()
+	tenantID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || tenantID == 0 {
+		_ = c.Error(errors.NewBadRequestError("Invalid workspace ID"))
+		return
+	}
+	keyID, err := strconv.ParseUint(c.Param("key_id"), 10, 64)
+	if err != nil || keyID == 0 {
+		_ = c.Error(errors.NewBadRequestError("Invalid API key ID"))
+		return
+	}
+	result, err := h.apiKeyService.RotateAPIKey(ctx, tenantID, keyID)
+	if err != nil {
+		if stderrors.Is(err, apprepo.ErrTenantAPIKeyNotFound) {
+			_ = c.Error(errors.NewNotFoundError("API key not found"))
+			return
+		}
+		_ = c.Error(errors.NewInternalServerError("Failed to rotate API key").WithDetails(err.Error()))
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{
+		"success": true,
+		"data": tenantAPIKeyCreateResponse{
+			tenantAPIKeyResponse: tenantAPIKeyForResponse(result.APIKey),
+			Token:                result.Token,
+		},
+	})
+}
+
 func tenantAPIKeyForResponse(key *types.TenantAPIKey) tenantAPIKeyResponse {
 	if key == nil {
 		return tenantAPIKeyResponse{}
 	}
 	return tenantAPIKeyResponse{
-		ID:               key.ID,
-		ScopeType:        types.NormalizeAPIKeyScopeType(key.ScopeType),
-		Name:             key.Name,
-		APIKey:           key.APIKey,
-		FullAccess:       key.FullAccess,
-		KnowledgeBaseIDs: key.KnowledgeBaseIDs,
-		Capabilities:     types.NormalizeAPIKeyCapabilities(key.Capabilities),
-		LastUsedAt:       key.LastUsedAt,
-		ExpiresAt:        key.ExpiresAt,
-		CreatedAt:        key.CreatedAt,
+		ID:                 key.ID,
+		ScopeType:          types.NormalizeAPIKeyScopeType(key.ScopeType),
+		Name:               key.Name,
+		APIKey:             key.APIKey,
+		FullAccess:         key.FullAccess,
+		KnowledgeBaseIDs:   key.KnowledgeBaseIDs,
+		Capabilities:       types.NormalizeAPIKeyCapabilities(key.Capabilities),
+		AgentID:            strings.TrimSpace(key.AgentID),
+		RateLimitPerMinute: key.RateLimitPerMinute,
+		DailyQuota:         key.DailyQuota,
+		LastUsedAt:         key.LastUsedAt,
+		ExpiresAt:          key.ExpiresAt,
+		CreatedAt:          key.CreatedAt,
 	}
 }
 
@@ -782,6 +873,14 @@ func validateTenantAPIKeyRequest(
 ) *errors.AppError {
 	if strings.TrimSpace(req.Name) == "" {
 		return errors.NewValidationError("name is required")
+	}
+	if req.RateLimitPerMinute < 0 || req.RateLimitPerMinute > maxAPIKeyRateLimitPerMinute {
+		return errors.NewValidationError(
+			fmt.Sprintf("rate_limit_per_minute must be between 0 and %d", maxAPIKeyRateLimitPerMinute))
+	}
+	if req.DailyQuota < 0 || req.DailyQuota > maxAPIKeyDailyQuota {
+		return errors.NewValidationError(
+			fmt.Sprintf("daily_quota must be between 0 and %d", maxAPIKeyDailyQuota))
 	}
 	if req.FullAccess {
 		return nil
@@ -837,6 +936,33 @@ func validateTenantAPIKeyKnowledgeBaseIDsWithLookup(
 		if kb.TenantID != tenantID {
 			return errors.NewForbiddenError("knowledge_base_ids contains a knowledge base outside this workspace")
 		}
+	}
+	return nil
+}
+
+// validateTenantAPIKeyAgentBinding checks that a single-agent binding names an
+// agent the workspace owns. Resolution goes through the same service the
+// conversation path uses, so a built-in agent that has not been persisted yet
+// is still accepted.
+func validateTenantAPIKeyAgentBinding(
+	ctx context.Context,
+	agentService interfaces.CustomAgentService,
+	tenantID uint64,
+	agentID string,
+) *errors.AppError {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return nil
+	}
+	if agentService == nil {
+		return errors.NewInternalServerError("agent binding is unavailable")
+	}
+	agent, err := agentService.GetAgentByID(ctx, agentID)
+	if err != nil || agent == nil {
+		return errors.NewValidationError("agent_id contains an unknown agent")
+	}
+	if agent.TenantID != tenantID {
+		return errors.NewForbiddenError("agent_id belongs to another workspace")
 	}
 	return nil
 }

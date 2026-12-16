@@ -10,6 +10,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/agent/tools"
 	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/application/repository"
+	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -44,6 +45,10 @@ type customAgentService struct {
 	tagRepo        interfaces.KnowledgeTagRepository
 	knowledgeRepo  interfaces.KnowledgeRepository
 	agentShareRepo interfaces.AgentShareRepository
+	// kbPermissionService enforces per-KB member grants when a caller names
+	// explicit KB / tag-scope targets. Agent-configured KBs do not use it:
+	// the agent binding is the delegation.
+	kbPermissionService interfaces.KBPermissionService
 }
 
 // NewCustomAgentService creates a new custom agent service
@@ -56,16 +61,18 @@ func NewCustomAgentService(
 	tagRepo interfaces.KnowledgeTagRepository,
 	knowledgeRepo interfaces.KnowledgeRepository,
 	agentShareRepo interfaces.AgentShareRepository,
+	kbPermissionService interfaces.KBPermissionService,
 ) interfaces.CustomAgentService {
 	return &customAgentService{
-		repo:           repo,
-		chunkRepo:      chunkRepo,
-		kbService:      kbService,
-		kbShareService: kbShareService,
-		wikiPageRepo:   wikiPageRepo,
-		tagRepo:        tagRepo,
-		knowledgeRepo:  knowledgeRepo,
-		agentShareRepo: agentShareRepo,
+		repo:                repo,
+		chunkRepo:           chunkRepo,
+		kbService:           kbService,
+		kbShareService:      kbShareService,
+		wikiPageRepo:        wikiPageRepo,
+		tagRepo:             tagRepo,
+		knowledgeRepo:       knowledgeRepo,
+		agentShareRepo:      agentShareRepo,
+		kbPermissionService: kbPermissionService,
 	}
 }
 
@@ -578,6 +585,9 @@ func (s *customAgentService) getSuggestedQuestions(
 		return nil, err
 	}
 	knowledgeIDs = s.readableSuggestionKnowledgeIDs(ctx, knowledgeIDs)
+	if err := s.authorizeSuggestionTargets(ctx, kbIDs, knowledgeIDs, tagScopes); err != nil {
+		return nil, err
+	}
 
 	// Get tenant ID from context
 	tenantID, ok := types.TenantIDFromContext(ctx)
@@ -1179,6 +1189,74 @@ const maxSuggestionKnowledgeIDs = 50
 // document IDs (from the request or a message snapshot, which records them
 // before a shared agent's scope is applied) reach a tenant's chunks directly:
 // each is resolved to its KB and checked, including a shared agent's scope.
+// authorizeSuggestionTargets rejects explicit KB, document and tag-scope
+// targets the caller cannot read under a restricted access mode. Suggested
+// questions read chunk text and return KB/document ids, so an unauthorized
+// target here leaks content even though the response is not a chat answer.
+// Agent-configured KBs do not come through here: the agent binding is the
+// delegation, matching the chat path.
+func (s *customAgentService) authorizeSuggestionTargets(
+	ctx context.Context, kbIDs, knowledgeIDs []string, tagScopes []types.TagScope,
+) error {
+	if s.kbPermissionService == nil || s.kbService == nil {
+		return nil
+	}
+	if _, isAPIKey := types.TenantAPIKeyScopeFromContext(ctx); isAPIKey {
+		return nil
+	}
+	caller := types.CallerFromContext(ctx).Normalize()
+	if caller.UserID == "" || types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) {
+		return nil
+	}
+
+	targets := make([]string, 0, len(kbIDs)+len(tagScopes))
+	targets = append(targets, kbIDs...)
+	for _, scope := range tagScopes {
+		targets = append(targets, scope.KnowledgeBaseID)
+	}
+	seen := make(map[string]struct{}, len(targets))
+	checkKB := func(kbID string) error {
+		kbID = strings.TrimSpace(kbID)
+		if kbID == "" {
+			return nil
+		}
+		if _, dup := seen[kbID]; dup {
+			return nil
+		}
+		seen[kbID] = struct{}{}
+		kb, err := s.kbService.GetKnowledgeBaseByIDOnly(ctx, kbID)
+		if err != nil || kb == nil {
+			return apperrors.NewNotFoundError("knowledge base not found")
+		}
+		if _, err := access.ResolveKB(ctx, access.KBRequest{Caller: caller}, kb,
+			types.OrgRoleViewer, s.kbShareService, nil, s.kbPermissionService); err != nil {
+			if errors.Is(err, access.ErrNotFound) {
+				return apperrors.NewNotFoundError("knowledge base not found")
+			}
+			return apperrors.NewForbiddenError("Permission denied to access this knowledge base")
+		}
+		return nil
+	}
+	for _, kbID := range targets {
+		if err := checkKB(kbID); err != nil {
+			return err
+		}
+	}
+	if s.knowledgeRepo == nil {
+		return nil
+	}
+	for _, id := range knowledgeIDs {
+		knowledge, err := s.knowledgeRepo.GetKnowledgeByIDOnly(ctx, strings.TrimSpace(id))
+		if err != nil || knowledge == nil {
+			continue
+		}
+		if err := checkKB(knowledge.KnowledgeBaseID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *customAgentService) readableSuggestionKnowledgeIDs(ctx context.Context, knowledgeIDs []string) []string {
 	if len(knowledgeIDs) == 0 {
 		return knowledgeIDs
@@ -1246,7 +1324,6 @@ func (s *customAgentService) groupKBIDsByEffectiveTenant(
 	ctx context.Context,
 	kbIDs []string,
 ) map[uint64][]string {
-	callerTenantID := types.CallerFromContext(ctx).TenantID
 	out := make(map[uint64][]string)
 	if len(kbIDs) == 0 {
 		return out
@@ -1256,9 +1333,9 @@ func (s *customAgentService) groupKBIDsByEffectiveTenant(
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{
 			"kb_ids": kbIDs,
 		})
-		// Fall back to caller's tenant so at least in-tenant KBs are queryable;
-		// chunk repo filtering will drop anything that doesn't match.
-		out[callerTenantID] = append(out[callerTenantID], kbIDs...)
+		// Metadata is required to apply the restricted access mode and member
+		// grants; fail closed instead of querying every KB under the caller's
+		// tenant.
 		return out
 	}
 	kbByID := make(map[string]*types.KnowledgeBase, len(kbs))
@@ -1267,13 +1344,13 @@ func (s *customAgentService) groupKBIDsByEffectiveTenant(
 			kbByID[kb.ID] = kb
 		}
 	}
-	permissions := access.NewKBPermissions(ctx, s.kbShareService)
+	permissions := access.NewKBPermissions(ctx, s.kbShareService, s.kbPermissionService)
 	for _, kbID := range kbIDs {
 		kb := kbByID[kbID]
 		if kb == nil {
 			continue
 		}
-		ok, err := permissions.Check(kbID, kb.TenantID, types.OrgRoleViewer)
+		ok, err := permissions.CheckKB(kb, types.OrgRoleViewer)
 		if err != nil || !ok {
 			continue
 		}

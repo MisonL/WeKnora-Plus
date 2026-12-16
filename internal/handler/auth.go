@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/config"
@@ -49,6 +50,29 @@ type AuthHandler struct {
 	// fixtures — the share-link endpoints respond 503 rather than
 	// blocking the rest of the auth surface.
 	invitationSvc interfaces.TenantInvitationService
+	// verificationSvc drives the opt-in email-ownership gate
+	// (auth.require_email_verification). Nil is a valid state: the whole
+	// gate stays dormant, which is every deployment that never enables
+	// the setting.
+	verificationSvc interfaces.EmailVerificationService
+	// casReplay keeps CAS tickets single-use; nil disables the check
+	// (legacy tests, or a handler built without a cache).
+	casReplay *casReplayGuard
+}
+
+// WithCASReplay attaches the ticket replay guard (Redis-backed when the
+// deployment has a shared cache, process-local otherwise).
+func (h *AuthHandler) WithCASReplay(redisClient *redis.Client) *AuthHandler {
+	h.casReplay = newCASReplayGuard(redisClient)
+	return h
+}
+
+// WithEmailVerification attaches the email-verification service that
+// enforces auth.require_email_verification. Kept as a builder so existing
+// call sites (and tests) that do not exercise the gate stay untouched.
+func (h *AuthHandler) WithEmailVerification(svc interfaces.EmailVerificationService) *AuthHandler {
+	h.verificationSvc = svc
+	return h
 }
 
 // NewAuthHandler creates a new auth handler instance with the provided services
@@ -170,13 +194,14 @@ func (h *SystemHandler) complexPasswordEnabled(ctx context.Context) bool {
 // Register godoc
 // @Summary      用户注册
 // @Description  注册新用户账号
+// @Description  当系统设置 auth.allowed_email_domains 非空时，只有该白名单内的邮箱域（精确匹配）可以注册。
 // @Tags         认证
 // @Accept       json
 // @Produce      json
 // @Param        request  body      types.RegisterRequest  true  "注册请求参数"
 // @Success      201      {object}  types.RegisterResponse
 // @Failure      400      {object}  errors.AppError  "请求参数错误"
-// @Failure      403      {object}  errors.AppError  "注册功能已禁用"
+// @Failure      403      {object}  errors.AppError  "注册功能已禁用或邮箱域不在白名单内"
 // @Router       /auth/register [post]
 func (h *AuthHandler) Register(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -215,6 +240,15 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		return
 	}
 
+	// Email-domain allowlist (auth.allowed_email_domains). Checked before
+	// the password policy so a rejected domain costs no bcrypt work and
+	// the client sees a stable 403 regardless of password strength.
+	if !emailDomainAllowed(req.Email, h.resolveAllowedEmailDomains(ctx)) {
+		logger.Warn(ctx, "Registration rejected by auth.allowed_email_domains")
+		_ = c.Error(errors.NewForbiddenError("Registration is not open to this email domain"))
+		return
+	}
+
 	// Validate password against the runtime policy (DB system_settings
 	// first). Register itself does not enforce this because OIDC
 	// auto-provision uses an untyped random secret the user never types.
@@ -228,6 +262,19 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	req.Username = secutils.SanitizeForLog(req.Username)
 	req.Email = secutils.SanitizeForLog(req.Email)
 	req.TenantProvisioning = h.resolveDefaultTenantMode(ctx)
+
+	// Fail before creating an account the new user could never unlock: with
+	// the gate on and no usable frontend base URL, SendForUser mails
+	// nothing while login stays blocked.
+	if h.verificationSvc != nil && h.verificationSvc.Required(ctx) &&
+		!absoluteFrontendBaseURL(frontendBaseURLFor(h.configInfo)) {
+		logger.Error(ctx, "Registration blocked: auth.require_email_verification is enabled "+
+			"but FRONTEND_BASE_URL is not absolute")
+		_ = c.Error(errors.NewServiceUnavailableError(
+			"Email verification is enabled but the verification link cannot be built; contact the administrator"))
+		return
+	}
+
 	// Call service to register user
 	user, err := h.userService.Register(ctx, &req)
 	if err != nil {
@@ -238,10 +285,20 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	}
 
 	// Return success response
+	// When the deployment requires email ownership, mail the first
+	// verification link now. A delivery failure must not fail the
+	// registration: the account exists and the user can resend later.
+	verificationRequired := h.verificationSvc != nil && h.verificationSvc.Required(ctx)
+	if verificationRequired {
+		if err := h.verificationSvc.SendForUser(ctx, user, frontendBaseURLFor(h.configInfo)); err != nil {
+			logger.Warnf(ctx, "Failed to send verification email: %v", err)
+		}
+	}
 	response := &types.RegisterResponse{
-		Success: true,
-		Message: "Registration successful",
-		User:    user,
+		Success:                   true,
+		Message:                   "Registration successful",
+		User:                      user,
+		EmailVerificationRequired: verificationRequired,
 	}
 
 	logger.Infof(ctx, "User registered successfully: %s", secutils.SanitizeForLog(user.Email))
@@ -296,6 +353,20 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
+	// Email ownership gate: the credential check passed, but the address
+	// was never proven. The tokens minted by the service are discarded here
+	// — they are never sent to the client, so they grant nothing.
+	if h.verificationSvc != nil && h.verificationSvc.Required(ctx) &&
+		response.User != nil && response.User.EmailVerifiedAt == nil {
+		logger.Warnf(ctx, "Login blocked, email not verified, user: %s", response.User.ID)
+		c.JSON(http.StatusForbidden, dto.NewAuthLoginResponse(&types.LoginResponse{
+			Success: false,
+			Message: "Email address is not verified",
+			Code:    "email_not_verified",
+		}))
+		return
+	}
+
 	// User is already in the correct format from service
 
 	logger.Infof(ctx, "User logged in successfully, email: %s", email)
@@ -311,7 +382,7 @@ func requestOrigin(req *http.Request) string {
 		return ""
 	}
 	scheme := "http"
-	if req.TLS != nil || strings.EqualFold(req.Header.Get("X-Forwarded-Proto"), "https") {
+	if secutils.TrustedProxyHTTPS(req) {
 		scheme = "https"
 	}
 	return scheme + "://" + req.Host
@@ -445,7 +516,7 @@ func setOIDCNonceCookie(c *gin.Context, nonce string) {
 	if nonce == "" {
 		return
 	}
-	secure := c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+	secure := secutils.TrustedProxyHTTPS(c.Request)
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(oidcNonceCookieName, nonce, oidcNonceCookieMaxAge, "/", "", secure, true)
 }
@@ -454,7 +525,7 @@ func setOIDCPKCECookie(c *gin.Context, verifier string) {
 	if verifier == "" {
 		return
 	}
-	secure := c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+	secure := secutils.TrustedProxyHTTPS(c.Request)
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(oidcPKCECookieName, verifier, oidcNonceCookieMaxAge, "/", "", secure, true)
 }
@@ -467,6 +538,19 @@ func oidcCallbackURL(c *gin.Context, cfg *config.Config) string {
 		return base + "/api/v1/auth/oidc/callback"
 	}
 	return requestOrigin(c.Request) + "/api/v1/auth/oidc/callback"
+}
+
+// absoluteFrontendBaseURL reports whether a mailed link built from base can
+// be opened from a mail client: an absolute http(s) URL. A host-relative or
+// unsupported-scheme value silently produces no usable link (SendForUser
+// logs and returns nil); under the verification gate that would lock the
+// account the gate exists to protect, so registration refuses up front.
+func absoluteFrontendBaseURL(base string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(base))
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	return parsed.Scheme == "http" || parsed.Scheme == "https"
 }
 
 // OIDCStart godoc
@@ -958,10 +1042,20 @@ func (h *AuthHandler) GetAuthConfig(c *gin.Context) {
 		h.configInfo,
 		h.systemSettingSvc,
 	)
+	// mail_enabled lets the forgot-password page warn that no email can be
+	// delivered. It must not gate anything else: the request endpoint stays
+	// indistinguishable for known and unknown addresses.
+	mailEnabled := false
+	if h.systemSettingSvc != nil {
+		mailEnabled = h.systemSettingSvc.GetBool(
+			c.Request.Context(), "mail.enabled", "WEKNORA_MAIL_ENABLED", false,
+		)
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success":                  true,
 		"registration_mode":        mode,
 		"complex_password_enabled": complexPasswordEnabled,
+		"mail_enabled":             mailEnabled,
 	})
 }
 
@@ -1052,10 +1146,16 @@ func (h *AuthHandler) AutoSetup(c *gin.Context) {
 		randomPassword := base64.RawURLEncoding.EncodeToString(randomBytes)
 		randomUsername := fmt.Sprintf("user_%s", base64.RawURLEncoding.EncodeToString(randomBytes[:6]))
 
+		// The bootstrap account is created by the desktop app itself with a
+		// synthetic address, exactly like an administrator-provisioned
+		// account: it starts verified so enabling
+		// auth.require_email_verification can never lock the one-time setup
+		// user out once the setup session ends.
 		_, err := h.userService.Register(ctx, &types.RegisterRequest{
-			Username: randomUsername,
-			Email:    defaultEmail,
-			Password: randomPassword,
+			Username:             randomUsername,
+			Email:                defaultEmail,
+			Password:             randomPassword,
+			EmailAlreadyVerified: true,
 		})
 		if err != nil {
 			logger.Errorf(ctx, "Auto-setup: failed to register default user: %v", err)

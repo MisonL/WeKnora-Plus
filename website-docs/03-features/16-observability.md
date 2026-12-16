@@ -8,6 +8,7 @@
 | 知识库、成员或系统设置的变更 | 知识库设置的「活动」，以及「设置 → 审计日志」 |
 | 后台解析、摘要、Wiki 任务是否堆积或失败 | 「设置 → 运行时队列」 |
 | 服务是否存活 | `GET /health` |
+| 各组件运行版本（app/docreader/数据库迁移/前端） | `GET /api/v1/system/components`（认证）；或无凭据场景 `GET /health/components`（需 `SYSTEM_COMPONENTS_ANONYMOUS=true`；`/health` 需反代到 app，自带 nginx/Ingress 已配置）与前端静态 `GET /version.json`。`scripts/verify-deploy.sh <expected-tag> <base-url>` 可一条命令比对并给出差异；上游旧版或 HTTP 传输的 docreader 没有 build identity，需设 `VERIFY_DOCREADER_VERSION=skip` 豁免文档解析服务行 |
 | 关联同一请求的服务日志 | 按响应头里的 `X-Request-ID` 检索日志 |
 
 <Screenshot

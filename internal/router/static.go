@@ -54,7 +54,11 @@ func serveFrontendStatic(r *gin.Engine) {
 			c.Abort()
 			return
 		}
+		// Match the container image's baseline security headers; embed pages
+		// keep their per-channel CSP from embedFrameAncestorsMiddleware.
 		c.Header("X-Frame-Options", "SAMEORIGIN")
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("Referrer-Policy", "strict-origin-when-cross-origin")
 		c.Header("Content-Security-Policy", "frame-ancestors 'self'")
 		fullPath := filepath.Join(absDir, path)
 		if info, err := os.Stat(fullPath); err == nil && !info.IsDir() {

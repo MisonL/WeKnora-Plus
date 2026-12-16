@@ -117,6 +117,19 @@ export default {
       saveAnnouncement: '{label} 저장됨',
       badgeRequiresRestart: '재시작 필요',
       badgeSecret: '민감',
+      secretPlaceholder: '저장됨. 비워 두면 변경되지 않습니다',
+      mailTest: {
+        title: '테스트 메일 보내기',
+        description: '현재 발신 채널(SMTP 또는 WeCom 앱 메일함)로 테스트 메일을 보냅니다. 발신 메일이 꺼져 있어도 동작하여 설정을 먼저 검증할 수 있습니다.',
+        placeholder: '받는 사람 주소',
+        send: '테스트 전송',
+        success: '테스트 메일을 보냈습니다',
+        failure: '전송 실패 (분류: {category})',
+        enabledOn: '발신 메일: 켜짐',
+        enabledOff: '발신 메일: 꺼짐',
+        lastSuccess: '최근 성공 {value}',
+        lastFailure: '최근 실패 {value} ({category})'
+      },
       badgeHighRisk: '고위험',
       badgeOverride: '재정의됨',
       badgeOverrideTooltip: '이 값은 관리자가 DB에 저장하여 환경 변수 및 기본값을 덮어썼습니다.',
@@ -316,6 +329,23 @@ export default {
         bodySandboxDockerEnabled: '켜면 워크스페이스 관리자가 로컬 Docker 데몬을 샌드박스로 지정할 수 있습니다. 로컬 docker.sock은 호스트 root와 같습니다. 데몬을 마운트했거나 TLS가 있는 원격 tcp:// 를 쓰는 프라이빗 단일 노드에서만 사용하세요.'
       },
       enumLabels: {
+        mail: {
+          transport: {
+            smtp: 'SMTP',
+            wecom: 'WeCom 앱 메일함'
+          },
+          locale: {
+            zh: '中文',
+            en: 'English'
+          },
+          smtp: {
+            security: {
+              starttls: 'STARTTLS (권장)',
+              ssl: '암시적 TLS (SSL)',
+              plain: '평문 (신뢰할 수 있는 릴레이 전용)'
+            }
+          }
+        },
         auth: {
           default_tenant_mode: {
             create_personal: '개인 공간 자동 생성',
@@ -329,6 +359,34 @@ export default {
         }
       },
       keyDescriptions: {
+        wecom: {
+          contact: {
+            corp_id: 'WeCom 기업 ID입니다. 비워 두면 발신 메일 설정의 WeCom CorpID를 사용합니다.',
+            secret: '주소록 읽기 권한이 있고 구성원이 앱 가시 범위에 있어야 하는 WeCom 자체 앱 Secret입니다. 비워 두면 메일 설정의 WeCom Secret을 사용합니다. 암호화되어 저장되며 다시 표시되지 않습니다.',
+            timeout_seconds: '신원 조회 1회(토큰 + 일괄 변환 + 구성원 상세)의 총 제한 시간, 1-60초.'
+          }
+        },
+        mail: {
+          transport: '발신 메일 채널입니다. smtp는 아래 SMTP 설정으로 전송하고, wecom은 WeCom 앱 메일함 API로 전송합니다(mail.wecom.* 설정 필요, 발신자는 앱 메일함 계정이며 SMTP 불필요). 변경 즉시 적용됩니다.',
+          locale: '발신 메일 언어입니다. zh = 중국어, en = 영어(그 외 값은 영어로 처리). 초대, 비밀번호 재설정, 이메일 인증, 테스트 메일에 적용됩니다. 변경 즉시 새로 발송되는 메일에 적용됩니다.',
+          wecom: {
+            corp_id: 'WeCom 기업 ID(내 기업 → 기업 정보의 CorpID). mail.transport=wecom일 때 필수입니다.',
+            agent_secret: '자체 앱 secret(관리 콘솔 "협업 → 메일"에서 호출 가능 앱으로 등록되어 있어야 합니다). 저장 시 SYSTEM_AES_KEY로 암호화되며 API, 감사 로그, 로그에 표시되지 않습니다.',
+            timeout_seconds: 'WeCom 메일 API 1회 전송(토큰 갱신 포함)의 총 제한 시간(초, 1-120). 초과 시 timeout으로 분류됩니다.'
+          },
+          enabled: '초대, 인증 코드, 비밀번호 재설정 등 비동기 메일 사용 여부입니다. 꺼져 있으면 업무 흐름은 전송을 건너뛰고 사유를 기록합니다. 관리자 테스트 전송은 이 스위치의 영향을 받지 않습니다. 변경 즉시 적용됩니다.',
+          rate_limit_per_domain_hour: '동일 수신 도메인당 시간당 최대 전송량으로, 배포가 스팸 릴레이로 악용되는 것을 막습니다. 메모리 카운터이며 복제본별로 집계합니다.',
+          smtp: {
+            host: 'SMTP 서버 호스트 이름 또는 IP. 비어 있으면 미구성 상태입니다.',
+            port: 'STARTTLS는 보통 587, 암시적 TLS(SSL)는 465, 평문은 25를 사용합니다.',
+            security: 'starttls는 평문 연결을 TLS로 승격합니다(권장). ssl은 연결 시점부터 TLS입니다. plain은 암호화하지 않으며 신뢰할 수 있는 내부 릴레이 전용입니다.',
+            username: 'SMTP 인증 사용자 이름. 익명 전달을 허용하는 릴레이에서는 비워 둡니다.',
+            password: 'SMTP 인증 비밀번호. 저장 시 SYSTEM_AES_KEY로 암호화되며 API, 감사 로그, 로그에 표시되지 않습니다.',
+            from: '보내는 사람 주소이며 SMTP 봉투 MAIL FROM으로도 사용됩니다. 대부분의 제공자는 인증 계정과 같은 도메인을 요구합니다.',
+            from_name: '보내는 사람 표시 이름(선택).',
+            timeout_seconds: 'SMTP 연결과 전송 1회의 총 제한 시간(초, 1-120).'
+          }
+        },
         model: {
           max_concurrency: '백그라운드 작업(문서 색인/보강)이 단일 모델에 대해 갖는 기본 동시 호출 상한이며, 모델 ID 기준으로 모든 복제본이 공유합니다. 매 호출마다 실시간으로 읽고 재시작 없이 즉시 적용됩니다. 0 또는 음수는 기본 상한을 해제합니다(각 모델은 모델 관리에서 설정한 자체 상한을 계속 준수함). 백그라운드 작업에만 영향을 주며 대화형 채팅에는 영향을 주지 않습니다.'
         },
@@ -355,12 +413,41 @@ export default {
           docker_enabled: 'Docker 샌드박스 백엔드를 허용할지 설정합니다. 로컬 docker.sock은 호스트 root와 같으므로 기본값은 꺼짐입니다. 시스템 관리자만 켤 수 있으며 저장 즉시 적용됩니다. 데몬 소켓을 마운트했거나 TLS가 있는 원격 tcp:// 를 쓰는 프라이빗 단일 노드에서만 켜세요.'
         },
         auth: {
+          allowed_email_domains: '등록용 이메일 도메인 허용 목록입니다. 비어 있으면 제한 없음이며, example.com 을 추가하면 해당 도메인의 이메일만 셀프 가입 또는 초대 링크로 가입할 수 있습니다. 정확히 일치해야 하며(서브도메인은 자동 포함되지 않음, 필요하면 개별 추가), 항목 앞에 {\'@\'}를 붙여도 됩니다. 관리자 생성 사용자와 OIDC 로그인은 영향을 받지 않습니다. 저장 즉시 적용됩니다.',
+          require_email_verification: '가입 후 이메일 인증을 완료해야 로그인할 수 있도록 합니다. 메일 채널(mail.enabled)이 활성화된 경우에만 적용되며, 관리자가 생성한 계정과 업그레이드 전에 존재하던 계정은 영향을 받지 않습니다. 저장 즉시 적용됩니다.',
           registration_mode: '가입 모드입니다. 공개 가입은 누구나 계정을 만들 수 있고, 초대 가입은 유효한 초대 링크가 필요합니다. 가입 금지 상태에서도 기존 계정은 초대를 수락할 수 있습니다. 저장 즉시 적용됩니다.',
           default_tenant_mode: '공개 가입 후 공간 초기화 정책입니다. create_personal은 개인 공간을 만들고 Owner를 부여하며, tenantless는 초대 수락 또는 직접 공간 생성 전까지 계정만 만듭니다.',
           complex_password_enabled: '복잡한 비밀번호를 사용할지 여부입니다. 활성화하면 비밀번호에 대문자, 소문자, 숫자 및 특수 문자가 포함되어야 합니다. 변경 사항은 즉시 적용되며, 새로 가입하는 사용자 또는 비밀번호를 새로 변경하거나 재설정하는 경우에만 적용됩니다. 특수 문자는 다음을 포함합니다: {specialChars}'
         }
       },
       keyLabels: {
+        wecom: {
+          contact: {
+            corp_id: 'WeCom CorpID',
+            secret: '주소록 앱 Secret',
+            timeout_seconds: '주소록 조회 제한 시간(초)'
+          }
+        },
+        mail: {
+          transport: '메일 전송 채널',
+          wecom: {
+            corp_id: 'WeCom CorpID',
+            agent_secret: 'WeCom 앱 Secret',
+            timeout_seconds: 'WeCom 제한 시간(초)'
+          },
+          enabled: '발신 메일 사용',
+          rate_limit_per_domain_hour: '수신 도메인별 시간당 전송 한도',
+          smtp: {
+            host: 'SMTP 호스트',
+            port: 'SMTP 포트',
+            security: '연결 보안 모드',
+            username: 'SMTP 사용자 이름',
+            password: 'SMTP 비밀번호',
+            from: '보내는 사람 주소',
+            from_name: '보내는 사람 이름',
+            timeout_seconds: '전송 제한 시간(초)'
+          }
+        },
         model: {
           max_concurrency: '모델 기본 동시 처리 상한'
         },
@@ -387,6 +474,8 @@ export default {
           docker_enabled: 'Docker 샌드박스 사용'
         },
         auth: {
+          allowed_email_domains: '등록 허용 이메일 도메인',
+          require_email_verification: '이메일 인증 필수',
           registration_mode: '가입 모드',
           default_tenant_mode: '기본 공간 프로비저닝',
           complex_password_enabled: '복잡한 비밀번호 사용'
@@ -600,6 +689,14 @@ export default {
         }
       },
       sections: {
+        contact: {
+          title: 'WeCom 주소록',
+          description: '「채널 세션」페이지에서 WeCom 채널 세션의 암호화된 신원을 구성원 이름으로 변환합니다. 주소록 API만 호출하며 대화 아카이브는 사용하지 않습니다. 미설정 시 「구성원…끝 4자리」로 표시됩니다.'
+        },
+        mail: {
+          title: '발신 메일',
+          description: '초대, 인증 코드, 비밀번호 재설정 메일의 발신 채널(SMTP 또는 WeCom 앱 메일함)을 설정합니다. 비밀 값은 암호화되어 저장되며 저장 후 다시 표시되지 않습니다.'
+        },
         other: {
           title: '기타 설정',
           description: '표준 제품 그룹에 포함되지 않은 현재 배포의 설정입니다.'

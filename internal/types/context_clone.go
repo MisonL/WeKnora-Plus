@@ -143,6 +143,11 @@ var contextCloneAcrossDetach = map[ContextKey]bool{
 	// The authenticated MCP endpoint. Read only by the MCP tool handlers on
 	// the request context that authenticated it.
 	MCPEndpointContextKey: false,
+	// One upload's idempotency key. Consumed synchronously by the knowledge
+	// create path (the replay lookup); the parse job it enqueues must not
+	// inherit it, or a detached retry could mistake itself for a replay of
+	// the request that queued it.
+	UploadOperationIDContextKey: false,
 }
 
 // ContextKeysClonedAcrossDetach returns the keys logger.CloneContext carries

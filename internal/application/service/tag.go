@@ -23,17 +23,18 @@ import (
 
 // knowledgeTagService implements KnowledgeTagService.
 type knowledgeTagService struct {
-	kbService      interfaces.KnowledgeBaseService
-	repo           interfaces.KnowledgeTagRepository
-	knowledgeRepo  interfaces.KnowledgeRepository
-	chunkRepo      interfaces.ChunkRepository
-	retrieveEngine interfaces.RetrieveEngineRegistry
-	ownership      retriever.TenantStoreOwnership
-	modelService   interfaces.ModelService
-	task           interfaces.TaskEnqueuer
-	kbShareService interfaces.KBShareService
-	tenantRepo     interfaces.TenantRepository
-	audit          interfaces.AuditLogService
+	kbService           interfaces.KnowledgeBaseService
+	repo                interfaces.KnowledgeTagRepository
+	knowledgeRepo       interfaces.KnowledgeRepository
+	chunkRepo           interfaces.ChunkRepository
+	retrieveEngine      interfaces.RetrieveEngineRegistry
+	ownership           retriever.TenantStoreOwnership
+	modelService        interfaces.ModelService
+	task                interfaces.TaskEnqueuer
+	kbShareService      interfaces.KBShareService
+	kbPermissionService interfaces.KBPermissionService
+	tenantRepo          interfaces.TenantRepository
+	audit               interfaces.AuditLogService
 }
 
 // NewKnowledgeTagService creates a new tag service.
@@ -49,19 +50,21 @@ func NewKnowledgeTagService(
 	kbShareService interfaces.KBShareService,
 	tenantRepo interfaces.TenantRepository,
 	audit interfaces.AuditLogService,
+	kbPermissionService interfaces.KBPermissionService,
 ) (interfaces.KnowledgeTagService, error) {
 	return &knowledgeTagService{
-		kbService:      kbService,
-		repo:           repo,
-		knowledgeRepo:  knowledgeRepo,
-		chunkRepo:      chunkRepo,
-		retrieveEngine: retrieveEngine,
-		ownership:      ownership,
-		modelService:   modelService,
-		task:           task,
-		kbShareService: kbShareService,
-		tenantRepo:     tenantRepo,
-		audit:          audit,
+		kbService:           kbService,
+		repo:                repo,
+		knowledgeRepo:       knowledgeRepo,
+		chunkRepo:           chunkRepo,
+		retrieveEngine:      retrieveEngine,
+		ownership:           ownership,
+		modelService:        modelService,
+		task:                task,
+		kbShareService:      kbShareService,
+		kbPermissionService: kbPermissionService,
+		tenantRepo:          tenantRepo,
+		audit:               audit,
 	}, nil
 }
 
@@ -85,7 +88,7 @@ func (s *knowledgeTagService) ListTags(
 		return nil, err
 	}
 
-	effectiveTenantID, err := resolveKBReadTenant(ctx, kb, s.kbShareService)
+	effectiveTenantID, err := resolveKBReadTenant(ctx, kb, s.kbShareService, s.kbPermissionService)
 	if err != nil {
 		return nil, err
 	}

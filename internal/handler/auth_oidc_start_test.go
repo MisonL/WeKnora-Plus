@@ -89,6 +89,9 @@ func TestOIDCStart_BuildsCallbackURLFromRequestOrigin(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/auth/oidc/start", nil)
 	req.Host = "weknora.example.com"
+	// The header is honored through the private-network proxy hop that
+	// terminates TLS in front of the app.
+	req.RemoteAddr = "10.0.0.5:34567"
 	req.Header.Set("X-Forwarded-Proto", "https")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)

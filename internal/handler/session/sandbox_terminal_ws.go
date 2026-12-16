@@ -287,8 +287,14 @@ func (h *Handler) terminalProvisionPin(
 	if agentID == "" {
 		return service.SandboxPin{}
 	}
-	agent, agentTenantID, _ := h.resolveAgent(
-		ctx, c, agentID, terminalTenantParam(c.Query("agent_source_tenant_id")))
+	sourceTenantID := terminalTenantParam(c.Query("agent_source_tenant_id"))
+	effectiveAgentID, bindErr := types.EnforceTenantAPIKeyAgentBinding(ctx, agentID, sourceTenantID)
+	if bindErr != nil {
+		// A bound key naming another agent gets no provisioning pin; the
+		// chat path rejects the run before a terminal can be requested.
+		return service.SandboxPin{}
+	}
+	agent, agentTenantID, _ := h.resolveAgent(ctx, c, effectiveAgentID, sourceTenantID)
 	if agent == nil {
 		return service.SandboxPin{}
 	}

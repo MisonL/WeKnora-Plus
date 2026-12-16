@@ -121,7 +121,7 @@ func (h *AuthHandler) LookupInvitationByToken(c *gin.Context) {
 // @Param        request  body      registerByInviteRequest  true  "邀请注册请求"
 // @Success      201      {object}  types.LoginResponse
 // @Failure      400      {object}  apperrors.AppError  "请求参数错误"
-// @Failure      403      {object}  apperrors.AppError  "注册功能已禁用"
+// @Failure      403      {object}  apperrors.AppError  "注册功能已禁用或邮箱域不在白名单内"
 // @Failure      409      {object}  apperrors.AppError  "邮箱已注册"
 // @Failure      410      {object}  apperrors.AppError  "链接无效或已撤销"
 // @Router       /auth/register-by-invite [post]
@@ -159,6 +159,17 @@ func (h *AuthHandler) RegisterByInvite(c *gin.Context) {
 		return
 	}
 
+	// Email-domain allowlist (auth.allowed_email_domains), same gate as
+	// POST /auth/register: a leaked invitation link must not open
+	// registration to arbitrary email domains when the operator has
+	// restricted them. Checked before the token lookup so rejected
+	// domains do no database work.
+	if !emailDomainAllowed(req.Email, h.resolveAllowedEmailDomains(ctx)) {
+		logger.Warn(ctx, "register-by-invite: rejected by auth.allowed_email_domains")
+		_ = c.Error(apperrors.NewForbiddenError("Registration is not open to this email domain"))
+		return
+	}
+
 	inv, err := h.invitationSvc.LookupByToken(ctx, req.Token)
 	if err != nil {
 		c.Error(&apperrors.AppError{
@@ -184,6 +195,17 @@ func (h *AuthHandler) RegisterByInvite(c *gin.Context) {
 	if err := service.ValidatePasswordPolicy(req.Password, h.complexPasswordEnabled(ctx)); err != nil {
 		logger.Error(ctx, "Invalid password policy")
 		_ = c.Error(apperrors.NewValidationError(err.Error()))
+		return
+	}
+
+	// Same guard as POST /auth/register: never create an account the gate
+	// would lock while no verification mail can be built.
+	if h.verificationSvc != nil && h.verificationSvc.Required(ctx) &&
+		!absoluteFrontendBaseURL(frontendBaseURLFor(h.configInfo)) {
+		logger.Error(ctx, "register-by-invite blocked: auth.require_email_verification is enabled "+
+			"but FRONTEND_BASE_URL is not absolute")
+		_ = c.Error(apperrors.NewServiceUnavailableError(
+			"Email verification is enabled but the verification link cannot be built; contact the administrator"))
 		return
 	}
 
@@ -226,6 +248,30 @@ func (h *AuthHandler) RegisterByInvite(c *gin.Context) {
 			Message:  "invitation link is no longer valid; please log in to your new account",
 			HTTPCode: http.StatusGone,
 		})
+		return
+	}
+
+	// When verification is required the new member must prove the address
+	// before any session exists: mail the link and answer without tokens.
+	// The invite path is exactly where an unproven address can appear
+	// (shareable link), so it must not bypass the gate.
+	if h.verificationSvc != nil && h.verificationSvc.Required(ctx) {
+		if err := h.verificationSvc.SendForUser(ctx, user, frontendBaseURLFor(h.configInfo)); err != nil {
+			logger.Warnf(ctx, "register-by-invite: verification send failed for user %s: %v", user.ID, err)
+		}
+		tenant, _ := h.tenantService.GetTenantByID(ctx, inv.TenantID)
+		c.JSON(http.StatusCreated, dto.NewAuthLoginResponse(&types.LoginResponse{
+			Success:      true,
+			Message:      "Registration successful",
+			User:         user,
+			ActiveTenant: tenant,
+			Memberships: []types.Membership{{
+				TenantID:   inv.TenantID,
+				TenantName: tenantNameOrEmpty(tenant),
+				Role:       inv.Role,
+			}},
+			EmailVerificationRequired: true,
+		}))
 		return
 	}
 

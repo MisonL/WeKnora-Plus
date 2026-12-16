@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -154,4 +155,105 @@ func TestUpdateUserOIDCIdentityRefusesToOverwriteAnExistingBinding(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, "https://idp-a", *reloaded.OIDCIssuer)
 	require.Equal(t, "sub-a", *reloaded.OIDCSubject)
+}
+
+// The self-service reset commits the new hash, the session revoke and the
+// generation bump together: the final state must show all three, and the
+// generation bump is what invalidates a rotation that raced the revoke.
+func TestResetPasswordHashAndRevokeCommitsTogether(t *testing.T) {
+	db, repo := newUserRepositoryTestDB(t)
+	require.NoError(t, db.AutoMigrate(&types.AuthToken{}))
+	ctx := context.Background()
+
+	user := &types.User{
+		ID: "u1", Username: "alice", Email: "alice@example.com",
+		PasswordHash: "old-hash", IsActive: true,
+	}
+	seedUser(t, db, user)
+	require.NoError(t, db.Create(&types.AuthToken{
+		ID: "t1", UserID: "u1", Token: "v1", TokenType: "refresh_token",
+		ExpiresAt: time.Now().Add(time.Hour),
+	}).Error)
+
+	require.NoError(t, repo.ResetPasswordHashAndRevoke(ctx, "u1", "new-hash", time.Now()))
+
+	updated, err := repo.GetUserByID(ctx, "u1")
+	require.NoError(t, err)
+	require.Equal(t, "new-hash", updated.PasswordHash)
+	require.Equal(t, int64(1), updated.SessionsGeneration)
+
+	var token types.AuthToken
+	require.NoError(t, db.Where("id = ?", "t1").First(&token).Error)
+	require.True(t, token.IsRevoked)
+}
+
+// A full-row profile save must not roll back the session generation a
+// reset advanced: a stale snapshot loaded before the reset would otherwise
+// resurrect tokens the reset invalidated.
+func TestUpdateUserDoesNotRewriteSessionGeneration(t *testing.T) {
+	db, repo := newUserRepositoryTestDB(t)
+	ctx := context.Background()
+
+	user := &types.User{
+		ID: "u1", Username: "alice", Email: "alice@example.com",
+		PasswordHash: "h", IsActive: true,
+	}
+	seedUser(t, db, user)
+
+	stale, err := repo.GetUserByID(ctx, "u1")
+	require.NoError(t, err)
+
+	// A reset commits between the load and the save.
+	require.NoError(t, db.Model(&types.User{}).Where("id = ?", "u1").
+		UpdateColumn("sessions_generation", 3).Error)
+
+	stale.Username = "alice2"
+	require.NoError(t, repo.UpdateUser(ctx, stale))
+
+	updated, err := repo.GetUserByID(ctx, "u1")
+	require.NoError(t, err)
+	require.Equal(t, "alice2", updated.Username)
+	require.Equal(t, int64(3), updated.SessionsGeneration,
+		"the protected generation column must survive a full-row save")
+}
+
+// Disabling an account bumps the generation in the same transaction, so a
+// rotation that minted its pair after the revoke statement's snapshot is
+// still rejected once the account is re-enabled.
+func TestSetUserActiveDisableBumpsGeneration(t *testing.T) {
+	db, repo := newUserRepositoryTestDB(t)
+	require.NoError(t, db.AutoMigrate(&types.AuthToken{}))
+	ctx := context.Background()
+
+	user := &types.User{
+		ID: "u1", Username: "alice", Email: "alice@example.com",
+		PasswordHash: "h", IsActive: true,
+	}
+	seedUser(t, db, user)
+	require.NoError(t, db.Create(&types.AuthToken{
+		ID: "t1", UserID: "u1", Token: "v1", TokenType: "refresh_token",
+		ExpiresAt: time.Now().Add(time.Hour),
+	}).Error)
+
+	_, err := repo.SetUserActive(ctx, "u1", "actor", false)
+	require.NoError(t, err)
+
+	updated, err := repo.GetUserByID(ctx, "u1")
+	require.NoError(t, err)
+	require.False(t, updated.IsActive)
+	require.Equal(t, int64(1), updated.SessionsGeneration)
+
+	var token types.AuthToken
+	require.NoError(t, db.Where("id = ?", "t1").First(&token).Error)
+	require.True(t, token.IsRevoked)
+
+	// Re-enabling must not bump again: sessions minted after the disable
+	// settled stay tied to the generation the disable established.
+	_, err = repo.SetUserActive(ctx, "u1", "actor", true)
+	require.NoError(t, err)
+	reenabled, err := repo.GetUserByID(ctx, "u1")
+	require.NoError(t, err)
+	require.True(t, reenabled.IsActive)
+	require.Equal(t, int64(1), reenabled.SessionsGeneration,
+		"re-enable keeps the generation: a disabled account's tokens stay dead")
 }

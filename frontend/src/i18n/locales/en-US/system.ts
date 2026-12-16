@@ -121,6 +121,19 @@ export default {
       saveAnnouncement: '{label} saved',
       badgeRequiresRestart: 'Restart required',
       badgeSecret: 'Secret',
+      secretPlaceholder: 'Stored. Leave blank to keep unchanged',
+      mailTest: {
+        title: 'Send test email',
+        description: 'Sends a test message through the active transport (SMTP or the WeCom app mailbox). Works even while outbound mail is off, so the configuration can be verified first.',
+        placeholder: 'Recipient address',
+        send: 'Send test',
+        success: 'Test email sent',
+        failure: 'Send failed (category: {category})',
+        enabledOn: 'Outbound mail: on',
+        enabledOff: 'Outbound mail: off',
+        lastSuccess: 'last success {value}',
+        lastFailure: 'last failure {value} ({category})'
+      },
       badgeHighRisk: 'High risk',
       badgeOverride: 'Overridden',
       badgeOverrideTooltip: 'This value has been saved to the database by an administrator, overriding the environment variable and built-in default.',
@@ -133,6 +146,14 @@ export default {
         tier3: 'To put an item back under environment-variable control, click the "Reset" button on its row.'
       },
       sections: {
+        contact: {
+          title: 'WeCom directory',
+          description: 'Lets the Channel sessions page resolve encrypted WeCom identities to member names. It only calls the contact API and never the conversation archive; without it the page shows "member …last4".'
+        },
+        mail: {
+          title: 'Outbound mail',
+          description: 'Configure the delivery channel (SMTP or the WeCom app mailbox) for invitation, verification-code and password-reset email. Secrets are stored encrypted and never shown again after saving.'
+        },
         access: {
           title: 'Registration & access',
           description: 'Manage registration, password requirements, and workspace-creation rules.'
@@ -363,7 +384,36 @@ export default {
         }
       },
       keyLabels: {
+        wecom: {
+          contact: {
+            corp_id: 'WeCom CorpID',
+            secret: 'Directory app secret',
+            timeout_seconds: 'Directory lookup timeout (s)'
+          }
+        },
+        mail: {
+          transport: 'Mail transport',
+          wecom: {
+            corp_id: 'WeCom CorpID',
+            agent_secret: 'WeCom app secret',
+            timeout_seconds: 'WeCom timeout (sec)'
+          },
+          enabled: 'Enable outbound mail',
+          rate_limit_per_domain_hour: 'Hourly send limit per recipient domain',
+          smtp: {
+            host: 'SMTP host',
+            port: 'SMTP port',
+            security: 'Security mode',
+            username: 'SMTP username',
+            password: 'SMTP password',
+            from: 'Sender address',
+            from_name: 'Sender name',
+            timeout_seconds: 'Send timeout (seconds)'
+          }
+        },
         auth: {
+          allowed_email_domains: 'Allowed registration email domains',
+          require_email_verification: 'Require email verification',
           registration_mode: 'Registration mode',
           default_tenant_mode: 'Default workspace provisioning',
           complex_password_enabled: 'Require complex password'
@@ -395,7 +445,37 @@ export default {
         }
       },
       keyDescriptions: {
+        wecom: {
+          contact: {
+            corp_id: 'WeCom enterprise ID. Leave empty to reuse the WeCom CorpID from outbound mail.',
+            secret: 'Secret of a WeCom self-built app with contact read permission and members inside its visible range. Leave empty to reuse the WeCom secret from outbound mail. Stored encrypted and never shown again.',
+            timeout_seconds: 'Total timeout for one identity lookup (token + batch convert + member detail), 1-60 seconds.'
+          }
+        },
+        mail: {
+          transport: 'Outbound mail transport. smtp sends through the SMTP settings below; wecom sends through the WeCom app-mailbox API (configure mail.wecom.*; the sender is the app mailbox account, no SMTP needed). Takes effect immediately.',
+          locale: 'Outbound mail language. zh sends Chinese mail; en sends English mail (any other value falls back to English). Applies to invitations, password reset, email confirmation and the test message. Takes effect for newly sent mail immediately.',
+          wecom: {
+            corp_id: 'WeCom corp id (My Enterprise → Enterprise Info → CorpID). Required when mail.transport=wecom.',
+            agent_secret: 'Secret of the self-built app (the app must be listed under Collaboration → Mail as a callable app in the admin console). Encrypted with SYSTEM_AES_KEY before saving; the API, audit trail, and logs never echo it.',
+            timeout_seconds: 'Total timeout for one WeCom mail API send including token refresh, in seconds (1-120). Timeouts classify as timeout.'
+          },
+          enabled: 'Whether outbound mail (invitations, verification codes, password resets) is enabled. When off, business flows skip sending and log the reason; the admin test send is not affected. Takes effect immediately.',
+          rate_limit_per_domain_hour: 'Maximum sends per recipient domain per hour, so a misbehaving caller cannot turn the deployment into a spam relay. In-memory counter, per replica.',
+          smtp: {
+            host: 'SMTP server hostname or IP. Empty means not configured.',
+            port: 'STARTTLS usually uses 587, implicit TLS (SSL) 465, plaintext 25.',
+            security: 'starttls upgrades a plaintext connection to TLS (recommended); ssl wraps the connection in TLS from the start; plain sends unencrypted and is only for trusted internal relays.',
+            username: 'SMTP authentication username. Leave empty for relays that allow anonymous delivery.',
+            password: 'SMTP authentication password. Encrypted with SYSTEM_AES_KEY before saving; the API, audit trail, and logs never echo it.',
+            from: 'Sender address, also used as the SMTP envelope MAIL FROM. Most providers require the same domain as the authenticated account.',
+            from_name: 'Sender display name; optional.',
+            timeout_seconds: 'Total timeout for one SMTP connection and send, in seconds (1-120).'
+          }
+        },
         auth: {
+          allowed_email_domains: 'Email-domain allowlist for registration. Empty means unrestricted; once you list example.com, only that exact domain can self-register or register through an invitation link. Matching is exact (subdomains are not implied; list each one). Entries may carry a leading {\'@\'}. Admin-created users and OIDC sign-in are unaffected. Changes take effect immediately.',
+          require_email_verification: 'Whether new registrations must verify their email address before signing in. Only effective while the mail channel (mail.enabled) is usable; admin-created accounts and accounts that existed before the upgrade are unaffected. Changes take effect immediately.',
           registration_mode: 'Registration mode. Open registration allows anyone to create an account; invitation registration requires a valid invitation link; disabled registration prevents account creation while existing accounts can still accept invitations. Changes take effect immediately.',
           default_tenant_mode: 'Workspace provisioning after public registration. create_personal creates an Owner workspace; tenantless creates only the account until the user accepts an invitation or creates a workspace. Applies to new users only.',
           complex_password_enabled: 'Whether to require complex passwords. When enabled, passwords must contain uppercase and lowercase letters, numbers, and special characters. Changes take effect immediately and only apply to newly registered users or new password changes/resets. Special characters include {specialChars}'
@@ -427,6 +507,23 @@ export default {
         }
       },
       enumLabels: {
+        mail: {
+          transport: {
+            smtp: 'SMTP',
+            wecom: 'WeCom app mailbox'
+          },
+          locale: {
+            zh: '中文',
+            en: 'English'
+          },
+          smtp: {
+            security: {
+              starttls: 'STARTTLS (recommended)',
+              ssl: 'Implicit TLS (SSL)',
+              plain: 'Plaintext (trusted relay only)'
+            }
+          }
+        },
         auth: {
           registration_mode: {
             self_serve: 'Self-service (anyone can register)',

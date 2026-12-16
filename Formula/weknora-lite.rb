@@ -1,6 +1,7 @@
-# NOTE: WeKnora-Plus has not published Lite desktop artifacts to its own releases yet
-# (r34 ships CLI assets only), and the upstream tag behind the historical 0.3.6-test
-# URLs no longer exists, so `brew install` will fail until a fork Lite release lands.
+# NOTE: r35 publishes the Lite CLI binaries (linux_amd64/linux_arm64), but its
+# darwin tarballs are pending macOS CI runner capacity, and the upstream tag
+# behind the historical 0.3.6-test URLs no longer exists, so `brew install`
+# will fail until a fork Lite release carries darwin assets.
 # Run scripts/update-homebrew-formula.sh <fork-tag> after that release.
 class WeknoraLite < Formula
   desc "Knowledge base management system — single-binary Lite edition"

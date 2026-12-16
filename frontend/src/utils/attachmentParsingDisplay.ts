@@ -7,6 +7,14 @@ type AttachmentParsingEvent = {
   tool_data?: Record<string, unknown> | null
 }
 
+function escapeHtml(text: string): string {
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
 export function resolveAttachmentParsingCounts(event: AttachmentParsingEvent): {
   parsed: number
   skipped: number
@@ -44,7 +52,10 @@ export function getAttachmentParsingSummaryHtml(
     const err = String(event.error || event.output || '').trim()
     if (!err) return ''
     const normalized = err.replace(/^附件解析失败:\s*/i, '').trim()
-    return normalized || err
+    // The summary is rendered with v-html, and the error text carries the
+    // user-supplied attachment name plus parser messages; escape it so it
+    // cannot inject markup.
+    return escapeHtml(normalized || err)
   }
 
   const { parsed, skipped } = resolveAttachmentParsingCounts(event)

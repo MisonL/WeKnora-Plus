@@ -292,7 +292,7 @@ func (s *sessionService) selectChatModelID(
 		knowledgeBaseIDs = uniqueNonEmptyStrings(knowledgeBaseIDs)
 	}
 
-	permissions := kbReadPermissions(ctx, s.kbShareService)
+	permissions := kbReadPermissions(ctx, s.kbShareService, s.kbPermissionService)
 	var firstKB *types.KnowledgeBase
 	for _, kbID := range knowledgeBaseIDs {
 		kb, err := s.knowledgeBaseService.GetKnowledgeBaseByID(ctx, kbID)
@@ -300,7 +300,7 @@ func (s *sessionService) selectChatModelID(
 			logger.Warnf(ctx, "Failed to get knowledge base %s for chat model: %v", kbID, err)
 			continue
 		}
-		allowed, err := permissions.Check(kb.ID, kb.TenantID, types.OrgRoleViewer)
+		allowed, err := permissions.CheckKB(kb, types.OrgRoleViewer)
 		if err != nil || !allowed {
 			logger.Warnf(ctx, "Cannot use chat model from inaccessible knowledge base %s", kb.ID)
 			continue
@@ -373,11 +373,16 @@ func (s *sessionService) resolveKnowledgeBasesFromAgent(
 		if err != nil {
 			logger.Warnf(ctx, "Failed to list all knowledge bases: %v", err)
 		}
+		permissions := kbReadPermissions(ctx, s.kbShareService, s.kbPermissionService)
 		kbIDSet := make(map[string]bool)
 		kbIDs := make([]string, 0, len(allKBs))
 		ownSkipped := 0
 		for _, kb := range allKBs {
 			if !accept(kb) {
+				ownSkipped++
+				continue
+			}
+			if allowed, permErr := permissions.CheckKB(kb, types.OrgRoleViewer); permErr != nil || !allowed {
 				ownSkipped++
 				continue
 			}
@@ -408,6 +413,11 @@ func (s *sessionService) resolveKnowledgeBasesFromAgent(
 								sharedSkipped++
 								continue
 							}
+							allowed, permErr := permissions.CheckKB(info.KnowledgeBase, types.OrgRoleViewer)
+							if permErr != nil || !allowed {
+								sharedSkipped++
+								continue
+							}
 							kbIDs = append(kbIDs, info.KnowledgeBase.ID)
 							kbIDSet[info.KnowledgeBase.ID] = true
 						}
@@ -421,7 +431,7 @@ func (s *sessionService) resolveKnowledgeBasesFromAgent(
 
 		if ownSkipped+sharedSkipped > 0 {
 			logger.Infof(ctx,
-				"KBSelectionMode=all: tool-capability filter removed %d own + %d shared KBs (agent=%s, tools=%v)",
+				"KBSelectionMode=all: visibility/capability filter removed %d own + %d shared KBs (agent=%s, tools=%v)",
 				ownSkipped, sharedSkipped, customAgent.ID, customAgent.Config.AllowedTools)
 		}
 		logger.Infof(ctx, "KBSelectionMode=all: loaded %d knowledge bases (own + shared)", len(kbIDs))
@@ -454,7 +464,6 @@ func (s *sessionService) buildSearchTargets(
 	knowledgeIDs []string,
 	tagScopes []types.TagScope,
 ) (types.SearchTargets, error) {
-	caller := types.CallerFromContext(ctx)
 	var targets types.SearchTargets
 	tagIDsByKB := mergeTagScopesByKB(tagScopes)
 
@@ -465,7 +474,7 @@ func (s *sessionService) buildSearchTargets(
 	fullKBSet := make(map[string]bool)
 
 	// First pass: batch-fetch KBs, then resolve tenant per ID (tenant scope already set by caller)
-	permissions := kbReadPermissions(ctx, s.kbShareService)
+	permissions := kbReadPermissions(ctx, s.kbShareService, s.kbPermissionService)
 	kbIDsToFetch := append([]string(nil), knowledgeBaseIDs...)
 	for kbID := range tagIDsByKB {
 		kbIDsToFetch = append(kbIDsToFetch, kbID)
@@ -477,6 +486,9 @@ func (s *sessionService) buildSearchTargets(
 		kbs, kbFetchErr := s.knowledgeBaseService.GetKnowledgeBasesByIDsOnly(ctx, kbIDsToFetch)
 		if kbFetchErr != nil {
 			logger.Warnf(ctx, "Failed to fetch knowledge bases for search targets: %v", kbFetchErr)
+			// Without metadata the access mode and grants cannot be checked;
+			// fail closed instead of treating every target as same-tenant.
+			return nil, kbFetchErr
 		}
 		for _, kb := range kbs {
 			if kb != nil {
@@ -485,18 +497,18 @@ func (s *sessionService) buildSearchTargets(
 		}
 	}
 	resolveKBTenant := func(kbID string) uint64 {
-		if kbTenantMap[kbID] != 0 {
-			return kbTenantMap[kbID]
+		if tenant, seen := kbTenantMap[kbID]; seen {
+			return tenant
 		}
 		kb := kbByID[kbID]
-		kbTenantMap[kbID] = caller.TenantID
+		var tenant uint64
 		if kb != nil {
-			kbTenantMap[kbID] = 0
-			if allowed, err := permissions.Check(kbID, kb.TenantID, types.OrgRoleViewer); err == nil && allowed {
-				kbTenantMap[kbID] = kb.TenantID
+			if allowed, err := permissions.CheckKB(kb, types.OrgRoleViewer); err == nil && allowed {
+				tenant = kb.TenantID
 			}
 		}
-		return kbTenantMap[kbID]
+		kbTenantMap[kbID] = tenant
+		return tenant
 	}
 
 	if len(knowledgeBaseIDs) > 0 {
@@ -534,7 +546,7 @@ func (s *sessionService) buildSearchTargets(
 				continue
 			}
 			// Track KB -> TenantID mapping from knowledge items
-			if kbTenantMap[k.KnowledgeBaseID] == 0 {
+			if _, seen := kbTenantMap[k.KnowledgeBaseID]; !seen {
 				kbTenantMap[k.KnowledgeBaseID] = k.TenantID
 			}
 			// Skip if this KB is already fully searched without a tag scope.
@@ -549,9 +561,12 @@ func (s *sessionService) buildSearchTargets(
 			if len(tagIDsByKB[kbID]) > 0 {
 				continue
 			}
-			kbTenant := kbTenantMap[kbID]
+			kbTenant, seen := kbTenantMap[kbID]
+			if !seen {
+				kbTenant = tenantID // fallback for knowledge-only targets
+			}
 			if kbTenant == 0 {
-				kbTenant = tenantID // fallback
+				continue
 			}
 			targets = append(targets, &types.SearchTarget{
 				Type:                    types.SearchTargetTypeKnowledge,
@@ -572,12 +587,12 @@ func (s *sessionService) buildSearchTargets(
 			continue
 		}
 		kb := kbByID[kbID]
+		if kb == nil {
+			continue
+		}
 		explicitKnowledgeIDs := uniqueNonEmptyStrings(kbToKnowledgeIDs[kbID])
 
-		useDocumentTagResolution := kb == nil || kb.Type != types.KnowledgeBaseTypeFAQ
-		if kb == nil {
-			logger.Warnf(ctx, "Knowledge base metadata missing for tag scope, kb_id=%s, using document tag resolution", kbID)
-		}
+		useDocumentTagResolution := kb.Type != types.KnowledgeBaseTypeFAQ
 		if useDocumentTagResolution {
 			tagKnowledgeIDs, err := s.knowledgeService.ListKnowledgeIDsByTagIDs(ctx, kbTenant, kbID, tagIDs)
 			if err != nil {

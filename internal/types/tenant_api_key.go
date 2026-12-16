@@ -30,11 +30,23 @@ type TenantAPIKey struct {
 	// (KnowledgeBaseIDs) still applies on top where a route targets knowledge
 	// bases.
 	Capabilities StringArray `json:"capabilities" gorm:"type:jsonb;not null;default:'[]'"`
-	LastUsedAt   *time.Time  `json:"last_used_at,omitempty"`
-	ExpiresAt    *time.Time  `json:"expires_at,omitempty"`
-	RevokedAt    *time.Time  `json:"revoked_at,omitempty" gorm:"index"`
-	CreatedAt    time.Time   `json:"created_at"`
-	UpdatedAt    time.Time   `json:"updated_at"`
+	// AgentID binds the key to one custom agent. Empty means the key may name
+	// any agent the workspace owns. A bound key is restricted to that agent on
+	// every conversation entry, so an integration can never run another agent's
+	// tools or knowledge scope by naming it.
+	AgentID string `json:"agent_id,omitempty" gorm:"type:varchar(64);not null;default:''"`
+	// RateLimitPerMinute caps the requests this key may make per minute; 0
+	// (the default) means unlimited, so existing keys keep their current
+	// behavior until an operator opts in. DailyQuota caps requests over a
+	// rolling 24-hour window the same way. Both are enforced by
+	// middleware.APIKeyRateLimit after the API-key gate.
+	RateLimitPerMinute int        `json:"rate_limit_per_minute" gorm:"not null;default:0"`
+	DailyQuota         int        `json:"daily_quota" gorm:"not null;default:0"`
+	LastUsedAt         *time.Time `json:"last_used_at,omitempty"`
+	ExpiresAt          *time.Time `json:"expires_at,omitempty"`
+	RevokedAt          *time.Time `json:"revoked_at,omitempty" gorm:"index"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 }
 
 type APIKeyScopeType string
@@ -273,6 +285,11 @@ type TenantAPIKeyScope struct {
 	FullAccess       bool
 	KnowledgeBaseIDs StringArray
 	Capabilities     StringArray
+	// AgentID is the single agent the key is bound to; empty allows any.
+	AgentID string
+	// Per-key throttle limits copied from the key row; 0 disables each limit.
+	RateLimitPerMinute int
+	DailyQuota         int
 }
 
 func WithTenantAPIKeyScope(ctx context.Context, scope TenantAPIKeyScope) context.Context {
@@ -292,12 +309,15 @@ func TenantAPIKeyScopeFromContext(ctx context.Context) (TenantAPIKeyScope, bool)
 
 func (s TenantAPIKeyScope) Normalize() TenantAPIKeyScope {
 	return TenantAPIKeyScope{
-		KeyID:            s.KeyID,
-		Name:             s.Name,
-		ScopeType:        NormalizeAPIKeyScopeType(s.ScopeType),
-		FullAccess:       s.FullAccess,
-		KnowledgeBaseIDs: normalizeIDArray(s.KnowledgeBaseIDs),
-		Capabilities:     NormalizeAPIKeyCapabilities(s.Capabilities),
+		KeyID:              s.KeyID,
+		Name:               s.Name,
+		ScopeType:          NormalizeAPIKeyScopeType(s.ScopeType),
+		FullAccess:         s.FullAccess,
+		KnowledgeBaseIDs:   normalizeIDArray(s.KnowledgeBaseIDs),
+		Capabilities:       NormalizeAPIKeyCapabilities(s.Capabilities),
+		AgentID:            strings.TrimSpace(s.AgentID),
+		RateLimitPerMinute: s.RateLimitPerMinute,
+		DailyQuota:         s.DailyQuota,
 	}
 }
 
@@ -338,6 +358,44 @@ func (s TenantAPIKeyScope) AllowsKnowledgeBase(kbID string) bool {
 
 func (s TenantAPIKeyScope) IsKnowledgeBaseRestricted() bool {
 	return len(s.Normalize().KnowledgeBaseIDs) > 0
+}
+
+// IsAgentRestricted reports whether the key is bound to one agent.
+func (s TenantAPIKeyScope) IsAgentRestricted() bool {
+	return s.Normalize().AgentID != ""
+}
+
+// EnforceTenantAPIKeyAgentBinding applies a key's single-agent binding to the
+// agent a request names and returns the agent id the run must use.
+//
+// The binding is fail-closed: a bound key that names a different agent, or asks
+// for a shared agent (which would run in another workspace), is rejected. An
+// empty agent id resolves to the bound agent instead of the workspace default,
+// so omitting the field cannot escape the binding. Callers without an API-key
+// scope, and keys without a binding, are unaffected.
+func EnforceTenantAPIKeyAgentBinding(
+	ctx context.Context, agentID string, sourceTenantID uint64,
+) (string, error) {
+	scope, ok := TenantAPIKeyScopeFromContext(ctx)
+	if !ok {
+		return strings.TrimSpace(agentID), nil
+	}
+	scope = scope.Normalize()
+	if scope.IsPlatform() || scope.AgentID == "" {
+		return strings.TrimSpace(agentID), nil
+	}
+	if sourceTenantID != 0 {
+		return "", errors.NewForbiddenError(
+			"API key is bound to a local agent and cannot use a shared agent")
+	}
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return scope.AgentID, nil
+	}
+	if agentID != scope.AgentID {
+		return "", errors.NewForbiddenError("API key scope does not allow this agent")
+	}
+	return agentID, nil
 }
 
 func (s TenantAPIKeyScope) AllowsKnowledgeBases(kbIDs []string) bool {

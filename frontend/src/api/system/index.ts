@@ -528,6 +528,38 @@ export async function resetSystemSetting(key: string): Promise<void> {
   await del(`/api/v1/system/admin/settings/${encodeURIComponent(key)}`)
 }
 
+// ---- Outbound mail (issue #14) ----
+
+/** In-memory delivery state of this replica. */
+export interface MailStatus {
+  enabled: boolean
+  configured: boolean
+  last_success_at?: string
+  last_failure_at?: string
+  /** Classified failure category, not the server's raw reply. */
+  last_error?: string
+  sent_total: number
+  failed_total: number
+}
+
+export interface SendTestMailResult {
+  code: number
+  msg?: string
+  /** connect / tls / auth / protocol / timeout / config / rate_limited */
+  category?: string
+  error?: string
+}
+
+/** Send the localized SMTP test template synchronously. */
+export async function sendTestMail(to: string): Promise<SendTestMailResult> {
+  return await post('/api/v1/system/admin/mail/test', { to }) as unknown as SendTestMailResult
+}
+
+/** Latest delivery state of this replica (in-memory, resets on restart). */
+export async function getMailStatus(): Promise<MailStatus> {
+  return await get('/api/v1/system/admin/mail/status') as unknown as MailStatus
+}
+
 /**
  * Result of POST /system/admin/tenants/apply-default-storage-quota.
  * `affected` is the count of tenant rows whose storage_quota was

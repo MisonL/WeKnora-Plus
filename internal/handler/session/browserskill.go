@@ -11,6 +11,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/browserskill"
 	"github.com/Tencent/WeKnora/internal/types"
+	secutils "github.com/Tencent/WeKnora/internal/utils"
 	"github.com/gin-gonic/gin"
 )
 
@@ -117,7 +118,7 @@ func requestHTTPOrigin(r *http.Request) string {
 		return ""
 	}
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	if secutils.TrustedProxyHTTPS(r) {
 		scheme = "https"
 	}
 	return scheme + "://" + host

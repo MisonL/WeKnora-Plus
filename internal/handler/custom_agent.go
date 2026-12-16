@@ -1008,6 +1008,14 @@ func (h *CustomAgentHandler) GetSuggestedQuestions(c *gin.Context) {
 		return
 	}
 
+	// A key bound to one agent must not read another agent's starter questions:
+	// they can derive KB and document ids.
+	id, bindErr := types.EnforceTenantAPIKeyAgentBinding(ctx, id, 0)
+	if bindErr != nil {
+		_ = c.Error(bindErr)
+		return
+	}
+
 	// Parse optional query parameters
 	var kbIDs []string
 	if kbIDsStr := strings.TrimSpace(c.Query("knowledge_base_ids")); kbIDsStr != "" {

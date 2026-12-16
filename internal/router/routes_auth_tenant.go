@@ -104,6 +104,7 @@ func RegisterTenantRoutes(
 			tenantByID.GET("/api-keys", g.Owner(), handler.ListAPIKeys)
 			tenantByID.POST("/api-keys", g.Owner(), handler.CreateAPIKey)
 			tenantByID.PUT("/api-keys/:key_id", g.Owner(), handler.UpdateAPIKey)
+			tenantByID.POST("/api-keys/:key_id/rotate", g.Owner(), handler.RotateAPIKey)
 			tenantByID.DELETE("/api-keys/:key_id", g.Owner(), handler.DeleteAPIKey)
 			tenantByID.GET("/api-principal-config", g.Owner(), handler.GetAPIPrincipalConfig)
 			tenantByID.PUT("/api-principal-config", g.Owner(), handler.UpdateAPIPrincipalConfig)
@@ -227,7 +228,12 @@ func RegisterMyCredentialVaultRoutes(r *gin.RouterGroup, h *handler.CredentialVa
 }
 
 // RegisterAuthRoutes registers authentication routes
-func RegisterAuthRoutes(r *gin.RouterGroup, handler *handler.AuthHandler, g *rbacGuards) {
+func RegisterAuthRoutes(
+	r *gin.RouterGroup,
+	handler *handler.AuthHandler,
+	resetHandler *handler.PasswordResetHandler,
+	g *rbacGuards,
+) {
 	// Share-link surfaces are unauthenticated and accept a plaintext
 	// token from the caller; rate-limit by IP to bound brute-force /
 	// enumeration / abuse traffic. Limiter is shared across these
@@ -243,6 +249,20 @@ func RegisterAuthRoutes(r *gin.RouterGroup, handler *handler.AuthHandler, g *rba
 	// per-IP budget but an independent bucket: a flood of cheap invitation
 	// lookups must not lock legitimate users out of login.
 	r.POST("/auth/login", middleware.LoginRateLimit(), handler.Login)
+	// CAS JWT exchange: an external SSO presents a signed ticket instead of
+	// a password. Forged or replayed tickets are this endpoint's guess
+	// surface, so it shares the login bucket.
+	r.POST("/auth/cas/exchange", middleware.LoginRateLimit(), handler.ExchangeCASJWT)
+	// Self-service password reset. Both entries share the anonymous
+	// auth bucket; the service adds a per-address cap so the endpoint
+	// cannot be used to bombard one inbox.
+	r.POST("/auth/forgot-password", publicAuthRL, resetHandler.ForgotPassword)
+	r.POST("/auth/reset-password", publicAuthRL, resetHandler.ResetPassword)
+	// Email ownership verification (auth.require_email_verification). Both
+	// entries share the anonymous auth bucket; the service adds a
+	// per-address cap on resends and keeps every answer indistinguishable.
+	r.POST("/auth/verify-email", publicAuthRL, handler.VerifyEmail)
+	r.POST("/auth/resend-verification", publicAuthRL, handler.ResendVerification)
 	r.POST("/auth/auto-setup", handler.AutoSetup)
 	r.GET("/auth/config", handler.GetAuthConfig)
 	r.POST("/auth/switch-tenant", handler.SwitchTenant)
@@ -267,13 +287,13 @@ func RegisterAuthRoutes(r *gin.RouterGroup, handler *handler.AuthHandler, g *rba
 
 // RegisterSystemRoutes registers system information routes
 //
-// Reads (GetSystemInfo / ListParserEngines / GetStorageEngineStatus)
-// are gated to Viewer+ — any tenant member can see "is the parser
-// reachable". The /*-check endpoints actively probe remote services with
-// tenant credentials without mutating process-global state, so they're
-// Admin+. ReconnectDocReader mutates the process-wide DocumentReader
-// singleton shared by all tenants, so it is restricted to SystemAdmin
-// JWT sessions and undeclared for API keys (default-deny).
+// Reads (GetSystemInfo / GetSystemComponents / ListParserEngines /
+// GetStorageEngineStatus) are gated to Viewer+ — any tenant member can see
+// "is the parser reachable". The /*-check endpoints actively probe remote
+// services with tenant credentials without mutating process-global state, so
+// they're Admin+. ReconnectDocReader mutates the process-wide DocumentReader
+// singleton shared by all tenants, so it is restricted to SystemAdmin JWT
+// sessions and undeclared for API keys (default-deny).
 func RegisterSystemRoutes(
 	r *gin.RouterGroup,
 	handler *handler.SystemHandler,
@@ -293,6 +313,7 @@ func RegisterSystemRoutes(
 	{
 		systemRoutes.With(apiKeyAny()).GET("/capabilities", g.Viewer(), handler.GetDeploymentCapabilities)
 		systemRoutes.GET("/info", g.Viewer(), handler.GetSystemInfo)
+		systemRoutes.GET("/components", g.Viewer(), handler.GetSystemComponents)
 		systemRoutes.GET("/parser-engines", g.Viewer(), handler.ListParserEngines)
 		systemRoutes.POST("/parser-engines/check", g.Admin(), handler.CheckParserEngines)
 		systemRoutes.GET("/storage-engine-status", g.Viewer(), handler.GetStorageEngineStatus)
@@ -367,6 +388,15 @@ func RegisterSystemAdminRoutes(
 			apiKeyPlatform(types.APIKeyCapabilitySystemSettingsManage), handler.UpdateSystemSetting)
 		g.apiKeyRoute(adminRoutes, http.MethodDelete, "/settings/:key",
 			apiKeyPlatform(types.APIKeyCapabilitySystemSettingsManage), handler.ResetSystemSetting)
+
+		// Outbound mail (issue #14): the test send runs synchronously so the
+		// operator gets the classified SMTP failure immediately; the status
+		// row feeds the settings page's "last result" line.
+		g.apiKeyRoute(adminRoutes, http.MethodPost, "/mail/test",
+			apiKeyPlatform(types.APIKeyCapabilitySystemSettingsManage), handler.SendTestMail)
+		g.apiKeyRoute(adminRoutes, http.MethodGet, "/mail/status",
+			apiKeyPlatform(types.APIKeyCapabilitySystemSettingsRead, types.APIKeyCapabilitySystemSettingsManage),
+			handler.GetMailStatus)
 
 		// Runtime operations: live asynq queue depths, safe task projections,
 		// and state-checked task actions for the SystemAdmin dashboard. Lite

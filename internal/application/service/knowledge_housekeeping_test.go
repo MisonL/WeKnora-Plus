@@ -27,6 +27,7 @@ import (
 const knowledgeTestDDL = `
 CREATE TABLE IF NOT EXISTS knowledges (
     profile TEXT,
+    operation_id VARCHAR(64),
     id              VARCHAR(64) PRIMARY KEY,
     tenant_id       INTEGER NOT NULL DEFAULT 0,
     knowledge_base_id VARCHAR(64),

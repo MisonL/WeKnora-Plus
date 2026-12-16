@@ -395,7 +395,7 @@ redis:
     # -- Image repository
     repository: redis
     # -- Image tag
-    tag: 7-alpine
+    tag: 7.4.6-alpine
 
   # -- Resource requests and limits
   resources:

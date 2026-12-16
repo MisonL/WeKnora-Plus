@@ -61,6 +61,28 @@ func TestBuiltinOperationsMatchRegisteredRoutes(t *testing.T) {
 	}
 }
 
+// opsKBLookup / opsKnowledgeLookup / opsChunkLookup resolve the probe ids the
+// role test substitutes into the route params. Tenant 1 and the probe user
+// match the caller context, so the KB access guard admits the request and the
+// role/ownership guards decide.
+type opsKBLookup struct{}
+
+func (opsKBLookup) GetKnowledgeBaseByID(_ context.Context, id string) (*types.KnowledgeBase, error) {
+	return &types.KnowledgeBase{ID: id, TenantID: 1, CreatorID: "probe-user"}, nil
+}
+
+type opsKnowledgeLookup struct{}
+
+func (opsKnowledgeLookup) GetKnowledgeByIDOnly(_ context.Context, id string) (*types.Knowledge, error) {
+	return &types.Knowledge{ID: id, TenantID: 1, KnowledgeBaseID: "probe-kb"}, nil
+}
+
+type opsChunkLookup struct{}
+
+func (opsChunkLookup) GetChunkByIDOnly(_ context.Context, id string) (*types.Chunk, error) {
+	return &types.Chunk{ID: id, TenantID: 1, KnowledgeBaseID: "probe-kb"}, nil
+}
+
 // TestBuiltinOperationRolesMatchRouteGuards calls every operation's route
 // with RBAC enforced, as each workspace role, and requires the lowest role
 // the guards let through to be the operation's declared Role. The caller
@@ -83,6 +105,11 @@ func TestBuiltinOperationRolesMatchRouteGuards(t *testing.T) {
 		chunkKBCreator:         owner,
 		chunkKBCreatorFromID:   owner,
 		wikiKBCreator:          owner,
+		// KB access guards now run before the role/ownership guards, so the
+		// harness must resolve resources instead of panicking at a nil lookup.
+		kbService:        opsKBLookup{},
+		knowledgeService: opsKnowledgeLookup{},
+		chunkService:     opsChunkLookup{},
 	}
 
 	var role types.TenantRole

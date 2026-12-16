@@ -705,7 +705,15 @@ type MessageSearchParams struct {
 	// from the caller's identity rather than from the request body: conversation
 	// search must not be a way to read a colleague's private chats.
 	OwnerID string `json:"-"`
+	// Scope widens the search past the caller's own sessions. Only
+	// MessageSearchScopeChannel is accepted, and only for a workspace Admin:
+	// it searches IM channel transcripts (never web sessions) across the
+	// tenant, which is what the channel console needs.
+	Scope string `json:"-"`
 }
+
+// MessageSearchScopeChannel selects the admin channel-console search domain.
+const MessageSearchScopeChannel = "channel"
 
 // MessageWithSession extends Message with session title for search results
 type MessageWithSession struct {

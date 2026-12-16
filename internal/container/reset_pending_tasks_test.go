@@ -18,6 +18,7 @@ import (
 const resetPendingKnowledgeDDL = `
 CREATE TABLE IF NOT EXISTS knowledges (
     profile TEXT,
+    operation_id VARCHAR(64),
     id              VARCHAR(64) PRIMARY KEY,
     parse_status    VARCHAR(32) NOT NULL DEFAULT 'pending',
     summary_status  VARCHAR(32) NOT NULL DEFAULT 'none',

@@ -10,6 +10,7 @@ import { MessagePlugin } from 'tdesign-vue-next'
 import i18n from '@/i18n'
 import { normalizeSettingsSection } from '@/config/settingsRoute'
 import { isToolboxSection, toolboxLocation } from '@/config/toolbox'
+import { extractCASJWTFromHash } from '@/utils/casHash'
 
 /** Lite /桌面 WebView 硬刷新时可能只打开 `/`，用 session 记住上次页面以便恢复 */
 const LITE_LAST_PATH_KEY = 'weknora_lite_last_path'
@@ -42,6 +43,15 @@ function hasPendingOIDCCallback() {
   return hash.includes('oidc_result=') || hash.includes('oidc_error=')
 }
 
+// A CAS JWT rides in the /login fragment and is consumed by the login view.
+// A signed-in visitor following an SSO link must still reach that view: the
+// "already logged in, leave /login" shortcut would otherwise discard the
+// ticket before it is exchanged.
+function hasPendingCASFragment(hash: string | undefined) {
+  if (!hash) return false
+  return extractCASJWTFromHash(hash) !== null && extractCASJWTFromHash(hash) !== ''
+}
+
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
@@ -65,6 +75,30 @@ const router = createRouter({
       // that would duplicate the OIDC / language-switch / styling
       // surface for one extra field.
       component: () => import("../views/auth/Login.vue"),
+      meta: { requiresAuth: false, requiresInit: false }
+    },
+    {
+      // Self-service password reset. The request page is always reachable;
+      // the reset page requires ?token=, which the backend validates and
+      // consumes single-use. Both stay anonymous.
+      path: "/forgot-password",
+      name: "forgotPassword",
+      component: () => import("../views/auth/ForgotPassword.vue"),
+      meta: { requiresAuth: false, requiresInit: false }
+    },
+    {
+      path: "/reset-password",
+      name: "resetPassword",
+      component: () => import("../views/auth/ResetPassword.vue"),
+      meta: { requiresAuth: false, requiresInit: false }
+    },
+    {
+      // Email-ownership confirmation landing page. The backend redeems the
+      // single-use token carried in ?token=; the page itself requires no
+      // session.
+      path: "/verify-email",
+      name: "verifyEmail",
+      component: () => import("../views/auth/VerifyEmail.vue"),
       meta: { requiresAuth: false, requiresInit: false }
     },
     {
@@ -143,6 +177,12 @@ const router = createRouter({
           name: "toolbox",
           component: () => import("../views/toolbox/Toolbox.vue"),
           meta: { requiresInit: true, requiresAuth: true }
+        },
+        {
+          path: "channel-sessions",
+          name: "channelSessions",
+          component: () => import("../views/console/ChannelSessions.vue"),
+          meta: { requiresInit: true, requiresAuth: true },
         },
         {
           path: "automations/:automationId?",
@@ -291,6 +331,13 @@ router.beforeEach(async (to, from, next) => {
   // OIDC 回跳登录结果依赖 App.vue 在挂载后消费 URL hash。
   // 如果这里先按“未登录”拦截到 /login，会导致回调结果没有机会落盘。
   if (hasPendingOIDCCallback()) {
+    next()
+    return
+  }
+
+  // Same rule for the CAS fragment: let the login view consume it before the
+  // signed-in redirect below can send the visitor away.
+  if (to.path === '/login' && hasPendingCASFragment(to.hash)) {
     next()
     return
   }

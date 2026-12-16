@@ -93,6 +93,11 @@ func TestSanitizeBody(t *testing.T) {
 			want: `{"success":true,"data":{"ticket":"***","expires_in":120}}`,
 		},
 		{
+			name: "CAS JWT ticket field is masked",
+			in:   `{"jwt":"eyJhbGciOiJIUzI1NiJ9.payload.signature"}`,
+			want: `{"jwt":"***"}`,
+		},
+		{
 			name: "snake_case new_password and old_password",
 			in:   `{"email":"alice@example.com","new_password":"FreshPass9","old_password":"OldPass9"}`,
 			want: `{"email":"alice@example.com","new_password":"***","old_password":"***"}`,
@@ -404,6 +409,10 @@ func TestSkipsBodyLoggingForSecretRoutes(t *testing.T) {
 		"/api/v1/me/credential-vault/abc",
 		"/api/v1/local-browser/x",
 		"/api/v1/me/browser",
+		"/api/v1/auth/forgot-password",
+		"/api/v1/auth/reset-password",
+		"/api/v1/auth/resend-verification",
+		"/api/v1/auth/cas/exchange",
 	} {
 		if !skipsBodyLogging(p) {
 			t.Errorf("%s must not have its body logged", p)

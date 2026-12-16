@@ -34,6 +34,21 @@ end
 return 0
 `)
 
+// rateLimitPeekScript prunes expired ZSET members and reports whether the key
+// still has room, without recording a hit.
+var rateLimitPeekScript = redis.NewScript(`
+local key     = KEYS[1]
+local now     = tonumber(ARGV[1])
+local window  = tonumber(ARGV[2])
+local maxReq  = tonumber(ARGV[3])
+
+redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
+if redis.call('ZCARD', key) < maxReq then
+    return 1
+end
+return 0
+`)
+
 // Limiter enforces per-key sliding-window limits. max is evaluated per Allow
 // call so callers (e.g. embed channels) can vary budgets without rebuilding
 // the limiter.
@@ -44,6 +59,73 @@ type Limiter struct {
 	window     time.Duration
 	instanceID string
 	seq        atomic.Uint64
+	// redisDownUntil opens a short circuit after a Redis error so one request
+	// does not pay the retry budget twice (a peek and then an allow) and an
+	// outage does not double request latency. While the window is open the
+	// breaker also holds a probe lease: after expiry only the lease holder
+	// touches Redis, so a blackholed server sees at most one dial per lease
+	// instead of one dial per in-flight request.
+	redisDownUntil atomic.Int64
+}
+
+const (
+	redisRetryAfter = 5 * time.Second
+	// redisProbeLease bounds how long a single caller may probe a Redis that
+	// has already failed. Concurrent requests arriving during the probe use
+	// the local budget instead of each dialing the dead server.
+	redisProbeLease = time.Second
+)
+
+// redisUsable reports whether the caller may talk to Redis. The second result
+// says the caller took the post-expiry probe lease, so it is the one that must
+// clear or re-arm the breaker when its probe finishes.
+func (l *Limiter) redisUsable() (usable bool, probing bool) {
+	if l.redis == nil {
+		return false, false
+	}
+	now := time.Now().UnixNano()
+	for {
+		until := l.redisDownUntil.Load()
+		switch {
+		case until == 0:
+			return true, false
+		case until > now:
+			return false, false
+		default:
+			if l.redisDownUntil.CompareAndSwap(until, now+redisProbeLease.Nanoseconds()) {
+				return true, true
+			}
+		}
+	}
+}
+
+func (l *Limiter) markRedisDown() {
+	l.redisDownUntil.Store(time.Now().Add(redisRetryAfter).UnixNano())
+}
+
+// runRedis executes op against Redis when the breaker allows it. When it
+// returns ok=true the result is authoritative; ok=false means the caller must
+// use the local budget. A failure caused by the caller's own cancellation does
+// not open the shared breaker: otherwise any client disconnect could disable
+// shared counting for every other key.
+func (l *Limiter) runRedis(ctx context.Context, op func() (bool, error)) (allowed bool, ok bool) {
+	usable, probing := l.redisUsable()
+	if !usable {
+		return false, false
+	}
+	allowed, err := op()
+	if err == nil {
+		if probing {
+			l.redisDownUntil.Store(0)
+		}
+		return allowed, true
+	}
+	if ctx.Err() == nil {
+		l.markRedisDown()
+	} else if probing {
+		l.redisDownUntil.Store(0)
+	}
+	return false, false
 }
 
 // New constructs a limiter. keyPrefix should include a trailing delimiter
@@ -69,11 +151,10 @@ func (l *Limiter) Allow(ctx context.Context, key string, max int) bool {
 	if max <= 0 {
 		return true
 	}
-	if l.redis != nil {
-		allowed, err := l.redisAllow(ctx, key, max)
-		if err == nil {
-			return allowed
-		}
+	if allowed, ok := l.runRedis(ctx, func() (bool, error) {
+		return l.redisAllow(ctx, key, max)
+	}); ok {
+		return allowed
 	}
 	return l.local.allow(key, l.window, max)
 }
@@ -102,10 +183,45 @@ func (l *Limiter) redisAllow(ctx context.Context, key string, max int) (bool, er
 	return result == 1, nil
 }
 
+// WouldAllow reports whether key has room for another hit without recording
+// one. It lets a caller check several budgets before spending any of them;
+// the answer is only a snapshot, so a concurrent request can still take the
+// last slot before a following Allow.
+func (l *Limiter) WouldAllow(ctx context.Context, key string, limit int) bool {
+	if limit <= 0 {
+		return true
+	}
+	if allowed, ok := l.runRedis(ctx, func() (bool, error) {
+		return l.redisWouldAllow(ctx, key, limit)
+	}); ok {
+		return allowed
+	}
+	return l.local.wouldAllow(key, l.window, limit)
+}
+
+func (l *Limiter) redisWouldAllow(ctx context.Context, key string, limit int) (bool, error) {
+	redisKey := l.keyPrefix + key
+	result, err := rateLimitPeekScript.Run(ctx, l.redis,
+		[]string{redisKey},
+		time.Now().UnixMilli(), l.window.Milliseconds(), limit,
+	).Int64()
+	if err != nil {
+		return false, err
+	}
+	return result == 1, nil
+}
+
 // StartCleanup runs periodic eviction for the local fallback map. No-op when
 // only Redis is in use, but cheap to call either way.
 func (l *Limiter) StartCleanup(stopCh <-chan struct{}) {
 	l.local.startCleanup(l.window, stopCh)
+}
+
+// CleanupExpired evicts local entries whose hits have all expired. Long-lived
+// limiters shared by the whole process call it opportunistically instead of
+// owning a cleanup goroutine that needs a shutdown hook.
+func (l *Limiter) CleanupExpired() {
+	l.local.cleanup(l.window)
 }
 
 type localEntry struct {
@@ -123,6 +239,14 @@ func newLocalLimiter() *localLimiter {
 }
 
 func (l *localLimiter) allow(key string, window time.Duration, max int) bool {
+	return l.check(key, window, max, true)
+}
+
+func (l *localLimiter) wouldAllow(key string, window time.Duration, limit int) bool {
+	return l.check(key, window, limit, false)
+}
+
+func (l *localLimiter) check(key string, window time.Duration, limit int, record bool) bool {
 	now := time.Now()
 	cutoff := now.Add(-window)
 
@@ -145,11 +269,13 @@ func (l *localLimiter) allow(key string, window time.Duration, max int) bool {
 		}
 		entry.timestamps = valid
 
-		if len(entry.timestamps) >= max {
+		if len(entry.timestamps) >= limit {
 			entry.mu.Unlock()
 			return false
 		}
-		entry.timestamps = append(entry.timestamps, now)
+		if record {
+			entry.timestamps = append(entry.timestamps, now)
+		}
 		entry.mu.Unlock()
 		return true
 	}
@@ -164,28 +290,35 @@ func (l *localLimiter) startCleanup(window time.Duration, stopCh <-chan struct{}
 	for {
 		select {
 		case <-ticker.C:
-			// Evict against the limiter's own window, not a hardcoded minute,
-			// so non-minute limiters (e.g. a per-day cap) are not dropped early.
-			cutoff := time.Now().Add(-window)
-			l.entries.Range(func(key, val any) bool {
-				entry := val.(*localEntry)
-				entry.mu.Lock()
-				allExpired := true
-				for _, t := range entry.timestamps {
-					if t.After(cutoff) {
-						allExpired = false
-						break
-					}
-				}
-				if allExpired {
-					entry.deleted = true
-					l.entries.Delete(key)
-				}
-				entry.mu.Unlock()
-				return true
-			})
+			l.cleanup(window)
 		case <-stopCh:
 			return
 		}
 	}
+}
+
+func (l *localLimiter) cleanup(window time.Duration) {
+	if window <= 0 {
+		window = time.Minute
+	}
+	// Evict against the limiter's own window, not a hardcoded minute, so
+	// non-minute limiters (e.g. a per-day cap) are not dropped early.
+	cutoff := time.Now().Add(-window)
+	l.entries.Range(func(key, val any) bool {
+		entry := val.(*localEntry)
+		entry.mu.Lock()
+		allExpired := true
+		for _, t := range entry.timestamps {
+			if t.After(cutoff) {
+				allExpired = false
+				break
+			}
+		}
+		if allExpired {
+			entry.deleted = true
+			l.entries.Delete(key)
+		}
+		entry.mu.Unlock()
+		return true
+	})
 }

@@ -301,8 +301,20 @@ type SessionListQuery struct {
 	Keyword  string
 	Source   string
 	AgentID  string
-	Page     int
-	PageSize int
+	// SessionID narrows the listing to one session. The channel console uses it
+	// for deep links so a session outside the current page can still be opened.
+	SessionID string
+	// ChatID filters IM sessions by their im_channel_sessions.chat_id (the
+	// group or 1:1 conversation id). Used by the channel console to list the
+	// other askers of the same group chat.
+	ChatID string
+	// ChatKind narrows IM sessions to "direct" (no thread id) or "group"
+	// (thread id present). Empty keeps both.
+	ChatKind string
+	// UpdatedAfter keeps sessions whose updated_at is at or after this time.
+	UpdatedAfter time.Time
+	Page         int
+	PageSize     int
 }
 
 // SessionListItem is a session row enriched with its IM origin (when any).

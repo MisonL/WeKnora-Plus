@@ -68,3 +68,34 @@ func TestValidateRegistrationModes(t *testing.T) {
 		t.Fatal("unknown registration mode accepted")
 	}
 }
+
+func TestValidateAllowedEmailDomains(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   any
+		wantErr bool
+	}{
+		{name: "empty list", value: []any{}},
+		{name: "plain domain", value: []any{"example.com"}},
+		{name: "leading at and case", value: []any{"@Example.COM"}},
+		{name: "subdomain entry", value: []any{"mail.example.com"}},
+		{name: "comma string form", value: "example.com,corp.example"},
+		{name: "scheme rejected", value: []any{"https://example.com"}, wantErr: true},
+		{name: "no dot rejected", value: []any{"localhost"}, wantErr: true},
+		{name: "space rejected", value: []any{"exa mple.com"}, wantErr: true},
+		{name: "leading hyphen rejected", value: []any{"-example.com"}, wantErr: true},
+		{name: "trailing hyphen rejected", value: []any{"example-.com"}, wantErr: true},
+		{name: "at only rejected", value: []any{"@"}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateRegistryEntry("auth.allowed_email_domains", tt.value)
+			if tt.wantErr && err == nil {
+				t.Fatal("expected validation error")
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("unexpected validation error: %v", err)
+			}
+		})
+	}
+}

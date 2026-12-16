@@ -371,6 +371,22 @@ func (h *MessageHandler) SearchMessages(c *gin.Context) {
 		return
 	}
 
+	// scope=channel is the admin channel-console search. It is tenant-wide by
+	// design, so it may only be requested by a workspace Admin/Owner from a
+	// JWT session; API keys keep their per-user/per-session view.
+	scope := strings.ToLower(strings.TrimSpace(request.Scope))
+	if scope != "" && scope != types.MessageSearchScopeChannel {
+		_ = c.Error(errors.NewBadRequestError("unsupported search scope"))
+		return
+	}
+	if scope == types.MessageSearchScopeChannel {
+		if _, isAPIKey := types.TenantAPIKeyScopeFromContext(ctx); isAPIKey ||
+			!types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) {
+			_ = c.Error(errors.NewForbiddenError("Permission denied to search channel sessions"))
+			return
+		}
+	}
+
 	// Clamp the requested page size before it reaches the service. The
 	// service later applies a bounded over-fetch (limit*3) to the keyword
 	// search so it has enough candidates to rank; that multiplier is
@@ -384,6 +400,7 @@ func (h *MessageHandler) SearchMessages(c *gin.Context) {
 		Mode:       types.MessageSearchMode(request.Mode),
 		Limit:      request.Limit,
 		SessionIDs: request.SessionIDs,
+		Scope:      scope,
 	}
 
 	logger.Infof(ctx, "Searching messages with params: query=%s, mode=%s, limit=%d, session_ids=%v",
@@ -398,6 +415,14 @@ func (h *MessageHandler) SearchMessages(c *gin.Context) {
 	}
 
 	logger.Infof(ctx, "Message search completed, found %d results", result.Total)
+	if scope == types.MessageSearchScopeChannel {
+		auditChannelConsole(c, types.AuditActionChannelMessagesSearched, "channel_search", "",
+			map[string]any{
+				"result_count": result.Total,
+				"limit":        request.Limit,
+				"query_length": len([]rune(request.Query)),
+			})
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data":    result,
@@ -414,6 +439,9 @@ type SearchMessagesRequest struct {
 	Limit int `json:"limit" minimum:"1" extensions:"x-agent,x-agent-maximum=20"`
 	// Filter by specific session IDs (optional)
 	SessionIDs []string `json:"session_ids"`
+	// Search scope: empty = the caller's own sessions; "channel" = admin
+	// channel-console search over IM transcripts (Admin+/Owner only).
+	Scope string `json:"scope" enums:"channel"`
 }
 
 // ClearChatHistoryIndex godoc

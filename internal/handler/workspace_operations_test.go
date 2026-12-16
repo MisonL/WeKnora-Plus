@@ -209,6 +209,10 @@ func (r versionInfoReader) GetVersionInfo(context.Context) (string, string, erro
 	return r.version, r.commitID, r.err
 }
 
+// IsConnected is part of DocumentReader; the stub is connected so the
+// GetVersionInfo error path stays covered (reachable, identity unavailable).
+func (versionInfoReader) IsConnected() bool { return true }
+
 func TestSystemInfoDocReaderVersionIsOptional(t *testing.T) {
 	for _, tt := range []struct {
 		name   string

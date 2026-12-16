@@ -37,6 +37,11 @@ type stubAuthTokenRepo struct {
 	reuseMarked bool
 	markCalls   int
 	markErr     error
+	// conditionalCalls records the expected generation of each conditional
+	// teardown. generationMovedOn makes the stub report that a concurrent
+	// bulk revoke already advanced the generation, so nothing is written.
+	conditionalCalls  []int64
+	generationMovedOn bool
 	// onCreate runs after each successful CreateToken, letting a test inject
 	// a replay loser into the window between the two token inserts.
 	onCreate func()
@@ -77,6 +82,7 @@ func (s *stubAuthTokenRepo) GetTokenByID(_ context.Context, id string) (*types.A
 	}
 	return nil, errors.New("token not found")
 }
+
 func (s *stubAuthTokenRepo) GetTokensByUserID(context.Context, string) ([]*types.AuthToken, error) {
 	return nil, nil
 }
@@ -98,6 +104,18 @@ func (s *stubAuthTokenRepo) RevokeTokensByUserID(_ context.Context, userID strin
 	s.revokedUserIDs = append(s.revokedUserIDs, userID)
 	return nil
 }
+
+func (s *stubAuthTokenRepo) RevokeTokensByUserIDIfGeneration(
+	_ context.Context, userID string, expectedGeneration int64,
+) (bool, error) {
+	s.conditionalCalls = append(s.conditionalCalls, expectedGeneration)
+	if s.generationMovedOn {
+		return false, nil
+	}
+	s.revokedUserIDs = append(s.revokedUserIDs, userID)
+	return true, nil
+}
+
 func (s *stubAuthTokenRepo) MarkRefreshTokenReuse(_ context.Context, _ string) error {
 	s.markCalls++
 	if s.markErr != nil {
@@ -106,6 +124,7 @@ func (s *stubAuthTokenRepo) MarkRefreshTokenReuse(_ context.Context, _ string) e
 	s.reuseMarked = true
 	return nil
 }
+
 func (s *stubAuthTokenRepo) RefreshTokenReuseMarked(context.Context, string) (bool, error) {
 	return s.reuseMarked, nil
 }
@@ -116,19 +135,27 @@ type stubUserRepoForAuth struct {
 	// prefsErr, when set, fails UpdateUserPreferencesOnly after the password
 	// hash was already persisted.
 	prefsErr error
+	// getUserByIDErr, when set, fails every GetUserByID call. Login uses it
+	// to exercise the fail-closed generation re-check.
+	getUserByIDErr error
 }
 
 func (s *stubUserRepoForAuth) CreateUser(context.Context, *types.User) error { return nil }
 func (s *stubUserRepoForAuth) GetUserByID(_ context.Context, id string) (*types.User, error) {
+	if s.getUserByIDErr != nil {
+		return nil, s.getUserByIDErr
+	}
 	user, ok := s.users[id]
 	if !ok {
 		return nil, errors.New("user not found")
 	}
 	return user, nil
 }
+
 func (s *stubUserRepoForAuth) GetUsersByIDs(context.Context, []string) (map[string]*types.User, error) {
 	return nil, nil
 }
+
 func (s *stubUserRepoForAuth) GetUserByEmail(_ context.Context, email string) (*types.User, error) {
 	for _, user := range s.users {
 		if user != nil && user.Email == email {
@@ -137,6 +164,7 @@ func (s *stubUserRepoForAuth) GetUserByEmail(_ context.Context, email string) (*
 	}
 	return nil, errors.New("user not found")
 }
+
 func (s *stubUserRepoForAuth) GetUserByOIDCIdentity(_ context.Context, issuer, subject string) (*types.User, error) {
 	for _, user := range s.users {
 		if user != nil && user.OIDCIssuer != nil && user.OIDCSubject != nil &&
@@ -150,13 +178,16 @@ func (s *stubUserRepoForAuth) GetUserByOIDCIdentity(_ context.Context, issuer, s
 func (s *stubUserRepoForAuth) GetUserByUsername(context.Context, string) (*types.User, error) {
 	return nil, nil
 }
+
 func (s *stubUserRepoForAuth) GetUserByTenantID(context.Context, uint64) (*types.User, error) {
 	return nil, nil
 }
+
 func (s *stubUserRepoForAuth) UpdateUser(context.Context, *types.User) error {
 	s.updateCalls++
 	return nil
 }
+
 func (s *stubUserRepoForAuth) UpdateUserPreferencesOnly(
 	_ context.Context, id string, prefs types.UserPreferences,
 ) error {
@@ -169,6 +200,7 @@ func (s *stubUserRepoForAuth) UpdateUserPreferencesOnly(
 	}
 	return nil
 }
+
 func (s *stubUserRepoForAuth) UpdateUserTenantID(_ context.Context, id string, tenantID uint64) error {
 	s.updateCalls++
 	if user := s.users[id]; user != nil {
@@ -176,6 +208,7 @@ func (s *stubUserRepoForAuth) UpdateUserTenantID(_ context.Context, id string, t
 	}
 	return nil
 }
+
 func (s *stubUserRepoForAuth) UpdateUserPasswordHash(_ context.Context, id, hash string) error {
 	s.updateCalls++
 	if user := s.users[id]; user != nil {
@@ -183,6 +216,18 @@ func (s *stubUserRepoForAuth) UpdateUserPasswordHash(_ context.Context, id, hash
 	}
 	return nil
 }
+
+func (s *stubUserRepoForAuth) ResetPasswordHashAndRevoke(
+	_ context.Context, id, hash string, _ time.Time,
+) error {
+	s.updateCalls++
+	if user := s.users[id]; user != nil {
+		user.PasswordHash = hash
+		user.SessionsGeneration++
+	}
+	return nil
+}
+
 func (s *stubUserRepoForAuth) UpdateUserSystemAdmin(_ context.Context, id string, isAdmin bool) error {
 	s.updateCalls++
 	if user := s.users[id]; user != nil {
@@ -190,6 +235,7 @@ func (s *stubUserRepoForAuth) UpdateUserSystemAdmin(_ context.Context, id string
 	}
 	return nil
 }
+
 func (s *stubUserRepoForAuth) UpdateUserOIDCIdentity(_ context.Context, id, issuer, subject string) (bool, error) {
 	s.updateCalls++
 	if user := s.users[id]; user != nil {
@@ -202,12 +248,15 @@ func (s *stubUserRepoForAuth) DeleteUser(context.Context, string) error { return
 func (s *stubUserRepoForAuth) ListUsers(context.Context, string, int, int) ([]*types.User, error) {
 	return nil, nil
 }
+
 func (s *stubUserRepoForAuth) ListSystemAdmins(context.Context, int, int) ([]*types.User, int64, error) {
 	return nil, 0, nil
 }
+
 func (s *stubUserRepoForAuth) RevokeSystemAdmin(context.Context, string, string) (*types.User, error) {
 	return nil, nil
 }
+
 func (s *stubUserRepoForAuth) SearchUsers(context.Context, string, int) ([]*types.User, error) {
 	return nil, nil
 }
@@ -349,8 +398,10 @@ func TestAdminResetPasswordHashesPasswordAndRevokesSessions(t *testing.T) {
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte("NewSecure9")); err != nil {
 		t.Fatalf("stored hash does not match new password: %v", err)
 	}
-	if len(tokenRepo.revokedUserIDs) != 1 || tokenRepo.revokedUserIDs[0] != "user-1" {
-		t.Fatalf("RevokeTokensByUserID calls = %v, want [user-1]", tokenRepo.revokedUserIDs)
+	// The hash write, the session revoke and the generation bump are one
+	// repository transaction; the stub models it by bumping the generation.
+	if user.SessionsGeneration != 1 {
+		t.Fatalf("session generation = %d, want 1", user.SessionsGeneration)
 	}
 }
 

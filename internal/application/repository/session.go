@@ -118,6 +118,31 @@ func (r *sessionRepository) GetIMPlatform(
 	return platform, nil
 }
 
+// GetChannelSender returns the IM platform and sender identity recorded on a
+// session's channel mapping. sessions.user_id is empty for IM-origin rows; the
+// sender lives in im_channel_sessions.user_id.
+func (r *sessionRepository) GetChannelSender(
+	ctx context.Context, tenantID uint64, sessionID string,
+) (string, string, error) {
+	var row struct {
+		Platform string
+		UserID   string
+	}
+	err := r.db.WithContext(ctx).
+		Table("im_channel_sessions AS ics").
+		Joins("JOIN sessions AS s ON s.id = ics.session_id").
+		Select("ics.platform AS platform, ics.user_id AS user_id").
+		Where("ics.session_id = ? AND s.tenant_id = ?", sessionID, tenantID).
+		Take(&row).Error
+	if err != nil {
+		if stderrors.Is(err, gorm.ErrRecordNotFound) {
+			return "", "", apperrors.ErrSessionNotFound
+		}
+		return "", "", err
+	}
+	return row.Platform, row.UserID, nil
+}
+
 // GetByTenantID retrieves normal sessions for a tenant
 func (r *sessionRepository) GetByTenantID(ctx context.Context, tenantID uint64, userID string) ([]*types.Session, error) {
 	var sessions []*types.Session
@@ -191,10 +216,21 @@ func (r *sessionRepository) QueryPaged(
 	// Base filter shared by count and list queries.
 	applyBase := func(db *gorm.DB) *gorm.DB {
 		db = db.Where("s.tenant_id = ? AND s.deleted_at IS NULL AND s.kind = ?", q.TenantID, q.Kind)
+		if q.SessionID != "" {
+			db = db.Where("s.id = ?", q.SessionID)
+		}
 		if q.Kind == types.SessionKindAssistant {
 			db = db.Where("s.user_id = ? AND s.user_id <> ''", q.UserID)
 		} else if q.UserID != "" {
 			db = db.Where("(s.user_id = ? OR s.user_id IS NULL OR s.user_id = '')", q.UserID)
+			// IM channel sessions leave sessions.user_id empty, so the legacy
+			// ownerless fallback above would otherwise expose channel rows to
+			// every unfiltered per-user listing. Channel traffic is only
+			// visible through the admin-gated source/channel filters.
+			if strings.TrimSpace(q.Source) == "" {
+				db = db.Where(
+					"NOT EXISTS (SELECT 1 FROM im_channel_sessions ics_owner WHERE ics_owner.session_id = s.id)")
+			}
 		}
 		// Skill image maintenance runs in a real session so its transcript can
 		// be read back, but it is not a conversation. Excluding it here rather
@@ -257,7 +293,28 @@ func (r *sessionRepository) QueryPaged(
 	}
 	applyAgent := func(db *gorm.DB) *gorm.DB {
 		if q.AgentID != "" {
-			return db.Where("ics.agent_id = ?", q.AgentID)
+			db = db.Where("ics.agent_id = ?", q.AgentID)
+		}
+		if q.ChatID != "" {
+			db = db.Where("ics.chat_id = ?", q.ChatID)
+		}
+		switch q.ChatKind {
+		case "group":
+			// WeCom's default user-mode groups have no thread_id; the chat_id is
+			// what distinguishes a group from a 1:1 chat there.
+			db = db.Where(
+				"(ics.thread_id <> '' OR (ics.platform = ? AND ics.chat_id IS NOT NULL AND ics.chat_id <> ''))",
+				"wecom",
+			)
+		case "direct":
+			db = db.Where(
+				"ics.id IS NOT NULL AND (ics.thread_id IS NULL OR ics.thread_id = '') "+
+					"AND NOT (ics.platform = ? AND ics.chat_id IS NOT NULL AND ics.chat_id <> '')",
+				"wecom",
+			)
+		}
+		if !q.UpdatedAfter.IsZero() {
+			db = db.Where("s.updated_at >= ?", q.UpdatedAfter)
 		}
 		return db
 	}

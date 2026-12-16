@@ -6,6 +6,7 @@ FROM python:3.10.18-bookworm AS builder
 ARG APT_MIRROR="http://mirrors.aliyun.com"
 RUN if [ -n "$APT_MIRROR" ]; then \
         sed -i "s@http://deb.debian.org@${APT_MIRROR}@g" /etc/apt/sources.list.d/debian.sources && \
+        sed -i -E "s|^(URIs: https?://mirrors\.aliyun\.com)(/[^ ]+)|\1\2 https://mirrors.ustc.edu.cn\2|" /etc/apt/sources.list.d/debian.sources && \
         sed -i "s@http://security.debian.org@${APT_MIRROR}@g" /etc/apt/sources.list.d/debian.sources; \
     fi
 
@@ -65,7 +66,7 @@ RUN if [ -z "$TARGETARCH" ]; then \
 
 # 复制依赖文件
 COPY docreader/pyproject.toml docreader/uv.lock ./
-RUN pip install uv --break-system-packages && \
+RUN pip install --break-system-packages -i https://mirrors.aliyun.com/pypi/simple/ uv && \
     python -m uv sync --locked --no-dev
 
 # 复制源代码和生成脚本
@@ -101,6 +102,7 @@ LABEL org.opencontainers.image.title="WeKnora-Plus DocReader" \
 ARG APT_MIRROR="http://mirrors.aliyun.com"
 RUN if [ -n "$APT_MIRROR" ]; then \
         sed -i "s@http://deb.debian.org@${APT_MIRROR}@g" /etc/apt/sources.list.d/debian.sources && \
+        sed -i -E "s|^(URIs: https?://mirrors\.aliyun\.com)(/[^ ]+)|\1\2 https://mirrors.ustc.edu.cn\2|" /etc/apt/sources.list.d/debian.sources && \
         sed -i "s@http://security.debian.org@${APT_MIRROR}@g" /etc/apt/sources.list.d/debian.sources; \
     fi
 
@@ -166,8 +168,8 @@ ENV PATH="${VIRTUAL_ENV}/bin:${PATH}"
 COPY --from=builder /usr/local/bin /usr/local/bin
 
 # 安装 Playwright 浏览器（网页解析）。可在构建时切换为内部制品库或镜像源。
-ARG PLAYWRIGHT_DOWNLOAD_HOST=""
-ARG PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST=""
+ARG PLAYWRIGHT_DOWNLOAD_HOST="https://cdn.npmmirror.com/binaries/playwright"
+ARG PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST="https://cdn.npmmirror.com/binaries/playwright"
 RUN if [ -n "$PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST" ]; then \
         PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST="$PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST" python -m playwright install webkit; \
     elif [ -n "$PLAYWRIGHT_DOWNLOAD_HOST" ]; then \

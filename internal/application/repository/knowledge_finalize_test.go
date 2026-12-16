@@ -24,6 +24,7 @@ import (
 const knowledgesTestDDL = `
 CREATE TABLE IF NOT EXISTS knowledges (
     profile TEXT,
+    operation_id VARCHAR(64),
     id VARCHAR(36) PRIMARY KEY,
     tenant_id INTEGER NOT NULL,
     knowledge_base_id VARCHAR(36) NOT NULL,
@@ -53,6 +54,9 @@ CREATE TABLE IF NOT EXISTS knowledges (
     error_message TEXT,
     deleted_at DATETIME
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_knowledges_tenant_operation
+    ON knowledges (tenant_id, operation_id)
+    WHERE operation_id IS NOT NULL AND operation_id <> '' AND deleted_at IS NULL;
 `
 
 // setupKnowledgeTestDB returns an in-memory SQLite db with the knowledges

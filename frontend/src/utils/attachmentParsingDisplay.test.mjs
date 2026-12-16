@@ -52,3 +52,13 @@ test('getAttachmentParsingSummaryHtml renders skipped count', () => {
   })
   assert.equal(html, '已解析 <strong>2</strong> 个附件，<strong>1</strong> 个未完成已跳过')
 })
+
+test('getAttachmentParsingSummaryHtml escapes attachment failure text', () => {
+  const html = getAttachmentParsingSummaryHtml(t, {
+    success: false,
+    error: '附件解析失败: <img src=x onerror=alert(1)>.docx 无法解析',
+  })
+  assert.ok(!html.includes('<img'), html)
+  assert.ok(html.includes('&lt;img'), html)
+  assert.ok(html.includes('无法解析'), html)
+})

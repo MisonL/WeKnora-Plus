@@ -48,6 +48,18 @@ func (s *wikiSearchShareService) CheckTenantKBPermission(
 	return types.OrgRoleViewer, s.allowed[kbID][callerTenantID], nil
 }
 
+type wikiSearchPermissionService struct {
+	interfaces.KBPermissionService
+	grants map[string]types.OrgMemberRole
+}
+
+func (s *wikiSearchPermissionService) PermissionForUser(
+	_ context.Context, _ string, userID string,
+) (types.OrgMemberRole, bool, error) {
+	role, ok := s.grants[userID]
+	return role, ok, nil
+}
+
 func makeWikiSearchKB(id string, tenantID uint64) *types.KnowledgeBase {
 	return &types.KnowledgeBase{
 		ID:               id,
@@ -66,7 +78,7 @@ func setupWikiSearchService(
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&types.WikiFolder{}, &types.WikiPage{}, &types.WikiPageRevision{}))
 	repo := repository.NewWikiPageRepository(db)
-	svc := NewWikiPageService(repo, nil, &wikiSearchKBService{byID: kbs}, nil, nil, share)
+	svc := NewWikiPageService(repo, nil, &wikiSearchKBService{byID: kbs}, nil, nil, share, nil)
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1))
 	return ctx, svc, db
 }
@@ -97,6 +109,45 @@ func TestSearchPagesAcross_RanksAcrossEnabledKBs(t *testing.T) {
 	require.Len(t, pages, 2)
 	assert.Equal(t, "p-title", pages[0].ID)
 	assert.Equal(t, "p-body", pages[1].ID)
+}
+
+// TestSearchPagesAcross_RestrictedKBRequiresGrant pins the restricted-mode
+// check on cross-KB wiki search: a same-workspace viewer without a member
+// grant must not read the wiki of a restricted KB by supplying its id.
+func TestSearchPagesAcross_RestrictedKBRequiresGrant(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&types.WikiFolder{}, &types.WikiPage{}, &types.WikiPageRevision{}))
+	require.NoError(t, db.Create(&types.WikiPage{
+		ID: "p1", TenantID: 1, KnowledgeBaseID: "kb-r",
+		Slug: "entity/secret", Title: "Secret", PageType: types.WikiPageTypeEntity,
+		Status: types.WikiPageStatusPublished, Content: "secret", Version: 1,
+		CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}).Error)
+
+	kb := makeWikiSearchKB("kb-r", 1)
+	kb.AccessMode = types.KBAccessModeRestricted
+	permissions := &wikiSearchPermissionService{grants: map[string]types.OrgMemberRole{}}
+	svc := NewWikiPageService(
+		repository.NewWikiPageRepository(db), nil,
+		&wikiSearchKBService{byID: map[string]*types.KnowledgeBase{"kb-r": kb}},
+		nil, nil, nil, permissions,
+	)
+	ctx := types.WithCaller(
+		context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1)),
+		types.Caller{TenantID: 1, UserID: "viewer-1", Role: types.TenantRoleViewer},
+	)
+
+	_, err = svc.SearchPagesAcross(ctx, []string{"kb-r"}, "secret", 10)
+	require.Error(t, err, "viewer without a grant must not search a restricted KB")
+	if app, ok := apperrors.IsAppError(err); ok {
+		assert.Equal(t, apperrors.ErrNotFound, app.Code)
+	}
+
+	permissions.grants["viewer-1"] = types.OrgRoleViewer
+	pages, err := svc.SearchPagesAcross(ctx, []string{"kb-r"}, "secret", 10)
+	require.NoError(t, err)
+	require.Len(t, pages, 1)
 }
 
 func TestSearchPagesAcross_RejectsNonWikiKB(t *testing.T) {

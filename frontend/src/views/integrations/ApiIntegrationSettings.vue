@@ -124,6 +124,12 @@
                     <tr v-for="key in apiKeys" :key="key.id">
                       <td>
                         <span class="api-key-name">{{ key.name }}</span>
+                        <span v-if="key.agent_id" class="api-key-agent-binding">
+                          {{ $t('integrations.api.apiKeyAgentBindingBadge', { agent: agentLabelForId(key.agent_id) }) }}
+                        </span>
+                        <span v-if="apiKeyLimitLabel(key)" class="api-key-agent-binding">
+                          {{ apiKeyLimitLabel(key) }}
+                        </span>
                       </td>
                       <td>
                         <code class="api-key-fingerprint">{{ formatKeyMaskedValue(key) }}</code>
@@ -172,6 +178,14 @@
                             @click="copy(key.api_key)"
                           >
                             <t-icon name="file-copy" />
+                          </t-button>
+                          <t-button
+                            shape="square"
+                            variant="text"
+                            :title="$t('integrations.api.rotateApiKey')"
+                            @click="confirmRotateAPIKey(key)"
+                          >
+                            <t-icon name="refresh" />
                           </t-button>
                           <t-button
                             shape="square"
@@ -503,6 +517,49 @@
           </p>
         </div>
 
+        <div class="api-key-dialog-row">
+          <div class="api-key-dialog-row__label">
+            <label>{{ $t('integrations.api.apiKeyAgentBinding') }}</label>
+          </div>
+          <t-select
+            v-model="apiKeyForm.agent_id"
+            :options="agentOptions"
+            :loading="agentsLoading"
+            filterable
+            clearable
+            :placeholder="$t('integrations.api.apiKeyAgentBindingPlaceholder')"
+          />
+          <p class="scope-hint">{{ $t('integrations.api.apiKeyAgentBindingHint') }}</p>
+          <p v-if="agentsError" class="drawer-form-desc drawer-form-desc--error">{{ agentsError }}</p>
+        </div>
+
+        <div class="api-key-dialog-row">
+          <div class="api-key-dialog-row__label">
+            <label>{{ $t('integrations.api.apiKeyRateLimits') }}</label>
+          </div>
+          <div class="api-key-rate-limit-row">
+            <div class="api-key-rate-limit-field">
+              <span class="scope-hint">{{ $t('integrations.api.apiKeyRateLimitPerMinute') }}</span>
+              <t-input-number
+                v-model="apiKeyForm.rate_limit_per_minute"
+                :min="0"
+                :max="10000"
+                theme="normal"
+              />
+            </div>
+            <div class="api-key-rate-limit-field">
+              <span class="scope-hint">{{ $t('integrations.api.apiKeyRateLimitDaily') }}</span>
+              <t-input-number
+                v-model="apiKeyForm.daily_quota"
+                :min="0"
+                :max="100000"
+                theme="normal"
+              />
+            </div>
+          </div>
+          <p class="scope-hint">{{ $t('integrations.api.apiKeyRateLimitHint') }}</p>
+        </div>
+
         <div v-if="!apiKeyFullAccessEnabled" class="api-key-dialog-row">
           <div class="api-key-dialog-row__label">
             <label>{{ $t('integrations.api.apiKeyCapabilities') }}</label>
@@ -606,6 +663,49 @@
           </p>
         </div>
 
+        <div class="api-key-dialog-row">
+          <div class="api-key-dialog-row__label">
+            <label>{{ $t('integrations.api.apiKeyAgentBinding') }}</label>
+          </div>
+          <t-select
+            v-model="editingAPIKeyForm.agent_id"
+            :options="agentOptions"
+            :loading="agentsLoading"
+            filterable
+            clearable
+            :placeholder="$t('integrations.api.apiKeyAgentBindingPlaceholder')"
+          />
+          <p class="scope-hint">{{ $t('integrations.api.apiKeyAgentBindingHint') }}</p>
+          <p v-if="agentsError" class="drawer-form-desc drawer-form-desc--error">{{ agentsError }}</p>
+        </div>
+
+        <div class="api-key-dialog-row">
+          <div class="api-key-dialog-row__label">
+            <label>{{ $t('integrations.api.apiKeyRateLimits') }}</label>
+          </div>
+          <div class="api-key-rate-limit-row">
+            <div class="api-key-rate-limit-field">
+              <span class="scope-hint">{{ $t('integrations.api.apiKeyRateLimitPerMinute') }}</span>
+              <t-input-number
+                v-model="editingAPIKeyForm.rate_limit_per_minute"
+                :min="0"
+                :max="10000"
+                theme="normal"
+              />
+            </div>
+            <div class="api-key-rate-limit-field">
+              <span class="scope-hint">{{ $t('integrations.api.apiKeyRateLimitDaily') }}</span>
+              <t-input-number
+                v-model="editingAPIKeyForm.daily_quota"
+                :min="0"
+                :max="100000"
+                theme="normal"
+              />
+            </div>
+          </div>
+          <p class="scope-hint">{{ $t('integrations.api.apiKeyRateLimitHint') }}</p>
+        </div>
+
         <div v-if="!editingAPIKeyFullAccessEnabled" class="api-key-dialog-row">
           <div class="api-key-dialog-row__label">
             <label>{{ $t('integrations.api.apiKeyCapabilities') }}</label>
@@ -685,6 +785,7 @@ import {
   createAPIPrincipalTestToken,
   getAPIPrincipalConfig,
   listTenantAPIKeys,
+  rotateTenantAPIKey,
   updateTenantAPIKey,
   updateAPIPrincipalConfig,
   type APIPrincipalConfig,
@@ -774,6 +875,9 @@ const editingAPIKeyForm = reactive({
   name: '',
   knowledge_base_ids: [] as string[],
   tenant_full_enabled: false,
+  agent_id: '',
+  rate_limit_per_minute: 0,
+  daily_quota: 0,
   expires_at_unix: undefined as number | undefined,
 })
 
@@ -813,6 +917,12 @@ const apiKeyForm = reactive({
   // retrieval + chat + agent reads so a fresh integration can ask questions
   // and present an agent picker immediately.
   tenant_full_enabled: false,
+  // Empty means the key may name any agent in the workspace; set it to pin
+  // the key to one agent for integrations that should never switch agents.
+  agent_id: '',
+  // 0 disables the respective limit. The daily quota is a rolling 24 hours.
+  rate_limit_per_minute: 0,
+  daily_quota: 0,
 })
 
 const apiKeyFullAccessEnabled = computed(() => apiKeyForm.tenant_full_enabled)
@@ -902,6 +1012,19 @@ function formatApiKeyAccessModeLabel(key: TenantAPIKey): string {
     : t('integrations.api.apiKeyScopedAccess')
 }
 
+// Both limits are optional; an unset (0) limit is omitted instead of shown as
+// "unlimited" so the list only calls out keys that are actually throttled.
+function apiKeyLimitLabel(key: TenantAPIKey): string {
+  const parts: string[] = []
+  if (key.rate_limit_per_minute && key.rate_limit_per_minute > 0) {
+    parts.push(t('integrations.api.apiKeyLimitBadgePerMinute', { value: key.rate_limit_per_minute }))
+  }
+  if (key.daily_quota && key.daily_quota > 0) {
+    parts.push(t('integrations.api.apiKeyLimitBadgeDaily', { value: key.daily_quota }))
+  }
+  return parts.join(' · ')
+}
+
 type PlaygroundStatus = '' | 'running' | 'success' | 'failed' | 'stopped'
 
 type WeKnoraDesktopWindow = Window & {
@@ -987,6 +1110,14 @@ const agentOptions = computed(() => agents.value.map((agent) => ({
   label: `${agent.name}${agent.is_builtin ? ` · ${t('integrations.api.playgroundBuiltin')}` : ''}`,
   value: agent.id,
 })))
+
+// Fall back to the raw ID when the bound agent was deleted, so the binding
+// stays visible instead of silently disappearing from the list.
+function agentLabelForId(agentId: string): string {
+  const id = (agentId || '').trim()
+  if (!id) return ''
+  return agents.value.find((agent) => agent.id === id)?.name || id
+}
 
 const knowledgeBaseOptions = computed(() => knowledgeBases.value.map((kb) => ({
   label: kb.name || kb.id,
@@ -1439,11 +1570,15 @@ function openCreateAPIKeyDialog() {
   apiKeyForm.name = ''
   apiKeyForm.knowledge_base_ids = []
   apiKeyForm.tenant_full_enabled = false
+  apiKeyForm.agent_id = ''
+  apiKeyForm.rate_limit_per_minute = 0
+  apiKeyForm.daily_quota = 0
   API_KEY_CAPABILITIES.forEach((capability) => {
     capabilitySelections[capability] = DEFAULT_API_KEY_CAPABILITIES.has(capability)
   })
   apiKeyDialogVisible.value = true
   void loadKnowledgeBaseOptions()
+  if (agents.value.length === 0 && !agentsLoading.value) void loadAgents()
 }
 
 async function createScopedAPIKey() {
@@ -1464,6 +1599,9 @@ async function createScopedAPIKey() {
       knowledge_base_ids: apiKeyKnowledgeScopeApplies.value ? apiKeyForm.knowledge_base_ids : [],
       // Capabilities only matter below full access; full access already covers them all.
       capabilities: apiKeyFullAccessEnabled.value ? [] : selectedCapabilities(),
+      agent_id: (apiKeyForm.agent_id || '').trim(),
+      rate_limit_per_minute: apiKeyForm.rate_limit_per_minute || 0,
+      daily_quota: apiKeyForm.daily_quota || 0,
     })
     if (!resp.success || !resp.data?.api_key) {
       throw new Error(resp.message || t('integrations.api.createApiKeyFailed'))
@@ -1484,6 +1622,9 @@ function openEditAPIKeyScope(key: TenantAPIKey) {
   editingAPIKey.value = key
   editingAPIKeyForm.name = key.name
   editingAPIKeyForm.tenant_full_enabled = key.full_access
+  editingAPIKeyForm.agent_id = (key.agent_id || '').trim()
+  editingAPIKeyForm.rate_limit_per_minute = key.rate_limit_per_minute ?? 0
+  editingAPIKeyForm.daily_quota = key.daily_quota ?? 0
   editingAPIKeyForm.knowledge_base_ids = normalizeAPIKeyKnowledgeBaseIDs(key.knowledge_base_ids)
   const expiresAt = key.expires_at ? Date.parse(key.expires_at) : Number.NaN
   editingAPIKeyForm.expires_at_unix = Number.isNaN(expiresAt)
@@ -1495,6 +1636,7 @@ function openEditAPIKeyScope(key: TenantAPIKey) {
   })
   apiKeyScopeDialogVisible.value = true
   void loadKnowledgeBaseOptions()
+  if (agents.value.length === 0 && !agentsLoading.value) void loadAgents()
 }
 
 // 保存完整配置后刷新列表，确保鉴权范围与界面立即一致。
@@ -1516,6 +1658,9 @@ async function saveAPIKeyConfiguration() {
       full_access: editingAPIKeyFullAccessEnabled.value,
       capabilities: editingAPIKeyFullAccessEnabled.value ? [] : editingSelectedCapabilities.value,
       knowledge_base_ids: editingKnowledgeScopeApplies.value ? editingAPIKeyForm.knowledge_base_ids : [],
+      agent_id: (editingAPIKeyForm.agent_id || '').trim(),
+      rate_limit_per_minute: editingAPIKeyForm.rate_limit_per_minute || 0,
+      daily_quota: editingAPIKeyForm.daily_quota || 0,
       expires_at_unix: editingAPIKeyForm.expires_at_unix,
     })
     if (!resp.success || !resp.data) {
@@ -1553,6 +1698,35 @@ async function deleteScopedAPIKey(id: number) {
     return
   }
   MessagePlugin.success(t('integrations.api.deleteApiKeySuccess'))
+  await loadAPIKeys()
+}
+
+// 轮换：服务端换发新密钥并立即吊销旧密钥，授权范围保持不变。
+function confirmRotateAPIKey(key: TenantAPIKey) {
+  const dialog = DialogPlugin.confirm({
+    header: t('integrations.api.rotateApiKey'),
+    body: t('integrations.api.rotateApiKeyConfirm', { name: key.name }),
+    confirmBtn: { content: t('integrations.api.rotateApiKey'), theme: 'warning' },
+    cancelBtn: t('common.cancel'),
+    onConfirm: async () => {
+      await rotateScopedAPIKey(key)
+      dialog.destroy()
+    },
+    onClose: () => dialog.destroy(),
+  })
+}
+
+async function rotateScopedAPIKey(key: TenantAPIKey) {
+  const resp = await rotateTenantAPIKey(tenantId.value, key.id)
+  if (!resp.success || !resp.data?.api_key) {
+    MessagePlugin.error(resp.message || t('integrations.api.rotateApiKeyFailed'))
+    return
+  }
+  // 轮换后旧密钥立即失效；若 playground 正在用它，换为新值以免测试请求 401。
+  if (apiKey.value && apiKey.value === key.api_key) {
+    apiKey.value = resp.data.api_key
+  }
+  MessagePlugin.success(t('integrations.api.rotateApiKeySuccess'))
   await loadAPIKeys()
 }
 
@@ -1635,6 +1809,13 @@ async function ensurePlaygroundSignedToken() {
   playground.signed_token = resp.data.token
 }
 
+// The playground talks to the real API with the selected key, so a key at its
+// per-minute or 24h cap answers 429. Surface the wait instead of "HTTP 429".
+function playgroundRetrySeconds(resp: Response): number {
+  const raw = Number(resp.headers.get('Retry-After'))
+  return Number.isFinite(raw) && raw > 0 ? Math.ceil(raw) : 60
+}
+
 async function runPlayground() {
   if (!canRunPlayground.value) return
   const controller = new AbortController()
@@ -1669,6 +1850,11 @@ async function runPlayground() {
     playground.session_response = sessionPayload ? formatJSON(sessionPayload) : compactText(sessionRaw)
     if (!sessionResp.ok || sessionPayload?.success === false) {
       playground.session_status = 'failed'
+      if (sessionResp.status === 429) {
+        throw new Error(t('integrations.api.playgroundRateLimited', {
+          seconds: playgroundRetrySeconds(sessionResp),
+        }))
+      }
       throw new Error(sessionPayload?.message || sessionPayload?.error?.message || `HTTP ${sessionResp.status}`)
     }
     playground.session_status = 'success'
@@ -1692,6 +1878,11 @@ async function runPlayground() {
     })
     if (!chatResp.ok) {
       playground.chat_status = 'failed'
+      if (chatResp.status === 429) {
+        throw new Error(t('integrations.api.playgroundRateLimited', {
+          seconds: playgroundRetrySeconds(chatResp),
+        }))
+      }
       const body = await readResponseBody(chatResp)
       playground.stream_output = body
       throw new Error(body || `HTTP ${chatResp.status}`)
@@ -1969,6 +2160,31 @@ onBeforeUnmount(stopPlayground)
   color: var(--td-text-color-primary);
   font-size: var(--app-text-md);
   font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.api-key-rate-limit-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.api-key-rate-limit-field {
+  display: flex;
+  flex: 1;
+  min-width: 160px;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.api-key-agent-binding {
+  display: block;
+  min-width: 0;
+  margin-top: 2px;
+  color: var(--td-text-color-secondary);
+  font-size: var(--app-text-sm);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

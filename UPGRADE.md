@@ -37,6 +37,47 @@ image-only rollback: revert the image tags and restart the app/UI containers.
    backup. Large upstream migrations are usually not downward compatible; do
    not assume the old image can run against the new schema.
 
+## r41 (post-r40 review fixes) — image-only rollback
+
+r41 contains only the review fixes for the r40 features (rate-limit
+degradation, embed read-only enforcement, deep-link errors, i18n) and no
+migrations: PostgreSQL stays at 150 and SQLite at 065.
+
+- Upgrading from r40: swap `NORA_IMAGE_TAG`/`NORA_UI_IMAGE_TAG` to
+  `weknora-plus-v0.9.1-r41` and recreate `app frontend`; no database action.
+- Upgrading from r39 (a production host that skipped r40): identical to the
+  r40 path above — migrations 000147–000150 run at boot; back up `.env` and
+  the database first, and verify `/system/info` reports DB 150.
+- Rollback to r40 is image-only (same schema). Rollback past r40 to r39
+  follows the r40 section (state restore, or emergency image swap with
+  `AUTO_MIGRATE=false`).
+
+## r40 (channel console, API-key limits, per-KB permissions) — additive migrations
+
+r40 adds four additive migrations: 000147 (API-key agent binding column),
+000148 (API-key per-minute/daily limits), 000149 (the `kb_grants` table for
+member access to restricted libraries) and 000150 (the `im_contact_labels`
+table for operator remarks on channel senders). SQLite mirrors are 062–065.
+No existing column is rewritten and no stored value changes meaning.
+
+- Before deploy: back up `/opt/nora/.env`, the PostgreSQL database, and record
+  the current r39 image tags/digests and DB version 146/061.
+- Upgrade: change `NORA_IMAGE_TAG`/`NORA_UI_IMAGE_TAG`, then
+  `bin/nora-up.sh up -d --no-deps app frontend`. Migrations run at boot.
+  Verify `/system/info` reports `0.9.1-r40` with DB 150, and check the two
+  WeCom long connections and the channel console pages.
+- Preferred rollback: restore the pre-r40 database dump and the r39 images, as
+  in the full state-restore procedure above.
+- Emergency image swap: because the four migrations are additive, an r39 image
+  can run against the r40 schema with `AUTO_MIGRATE=false`. Stop the app, set
+  `AUTO_MIGRATE=false`, restore the r39 image tags, and restart. Channel
+  remarks, member grants and API-key limits written by r40 are simply not read
+  by r39; re-upgrading replays the same additive migrations and keeps them.
+  Do not use this path if any later release adds a destructive migration.
+- Gate check: `scripts/validate-release.sh --rollback weknora-plus-v0.9.1-r39`
+  reports a migration diff, so the image-only default does not apply; use
+  either rollback path above deliberately.
+
 ## r34 (WeKnora-Plus rename) — image-only rollback
 
 r34 changes branding, release identity, CI, Helm overlays, license packaging,
@@ -72,3 +113,104 @@ schema stays at 142.
 - Gate check: `scripts/validate-release.sh --rollback weknora-plus-v0.9.1-r34`
   must report no migration diff. If it reports a diff, stop and use the full
   state-restore procedure above.
+
+## r36 (round-ten review fixes) — image-only rollback
+
+r36 carries the post-r35 review fixes (X-Forwarded-Proto trust restricted to
+loopback/private proxy peers, http(s)-only web citation URLs, escaped
+attachment failure text, desktop data/path/updater hardening, release-pipeline
+fixes). It does not add migrations or change database write semantics; the
+schema stays at 142.
+
+- Before deploy: back up `/opt/nora/.env` and record the current r35 image
+  tags/digests.
+- Upgrade: change `NORA_IMAGE_TAG` and `NORA_UI_IMAGE_TAG`, then
+  `bin/nora-up.sh up -d --no-deps app frontend`. `DOCREADER_IMAGE` stays
+  pinned unless a separate docreader rebuild is authorized.
+- Rollback: restore the two tag variables, run the same command, and verify
+  `/system/info` reports r35 and the DB version is still 142.
+- Gate check: `scripts/validate-release.sh --rollback weknora-plus-v0.9.1-r35`
+  must report no migration diff. If it reports a diff, stop and use the full
+  state-restore procedure above.
+
+## r37 (self-service password reset) — additive migrations; image-only rollback
+
+r37 adds migrations 000143 (`password_reset_tokens`) and 000144
+(`session_generation`). Both are additive: a new table and a new column with a
+default. The r36 image never references either, so it runs unchanged on the
+migrated schema.
+
+- Before deploy: back up `/opt/nora/.env`, record the current r36 image
+  tags/digests, and take a database dump (the app applies migrations on start;
+  the dump is the cheap insurance for the first r37 boot).
+- Upgrade: change `NORA_IMAGE_TAG` and `NORA_UI_IMAGE_TAG`, then
+  `bin/nora-up.sh up -d --no-deps app frontend`. Watch the app log for
+  migrations 143/144 to apply; `/system/info` must report r37 and DB 144.
+- Rollback: restore the two tag variables, run the same command, and verify
+  `/system/info` reports r36. The old image ignores the new table and column,
+  so no database restore is needed; the down migrations exist but are not part
+  of the rollback path.
+- Gate check: `scripts/validate-release.sh --rollback weknora-plus-v0.9.1-r36`
+  reports the migration diff; this release deliberately allows it because both
+  migrations are additive. If a future migration in the same window is not
+  backward-compatible, stop and use the full state-restore procedure above.
+
+## r39 (planned, not yet released) — additive migrations; rollback needs state restore
+
+r39 bundles the pending work on the working tree: email verification,
+registration domain allowlist, idempotent upload retries, CAS JWT exchange,
+per-tenant/IP upload admission, chunk status writes, STS presign clamping,
+startup storage backfill, and web-search credential encryption. It adds
+additive migrations 000145 (`knowledges.operation_id` plus a tenant partial
+unique index), 000146 (`users.email_verified_at` backfilled for existing users,
+and `email_verification_tokens`), and the SQLite counterparts 000060/000061.
+No existing column is dropped or rewritten, but two rollback caveats make a
+plain image swap unsafe: the r38 binary runs golang-migrate on startup, and
+the migration runner refuses a database whose recorded version it does not
+know (`no migration found for version 146` / SQLite 61) and aborts startup;
+and r39 encrypts the legacy web-search API key / proxy URL, which r38 reads
+as plaintext. A rollback therefore needs the steps below.
+
+- **Before deploy:** back up `/opt/nora/.env`, record the current r38 image
+  tags/digests, and take a database dump (the app applies migrations on start).
+- **Upgrade:** change `NORA_IMAGE_TAG` and `NORA_UI_IMAGE_TAG`, then
+  `bin/nora-up.sh up -d --no-deps app frontend`. Watch the app log for
+  migrations 145/146 (SQLite 060/061) to apply; `/system/info` must report
+  r39 and DB 146 (SQLite 061), not dirty. Verify a verified-domain
+  registration, an idempotent CLI upload retry, and (if CAS is enabled) one
+  ticket exchange.
+- **Rollback (emergency, image swap with schema kept):** restore the r38 tags
+  **and set `AUTO_MIGRATE=false`** for the rolled-back app — with the default
+  `true`, startup fails before serving because the r38 migration source tops
+  out at 144 while the database records 146. The r38 schema statements ignore
+  the new columns and tables. After rolling back, re-enter (or restore from
+  the pre-deploy dump) any legacy `web-search-config` values that r39 saved:
+  r38 has no decryptor and would use the AES ciphertext as the API key /
+  proxy URL. Re-enable `AUTO_MIGRATE` when upgrading again.
+- **Preferred rollback:** because of those two edges, the release gate treats
+  r39 as a state-restore rollback: restore the pre-deploy database dump along
+  with the r38 images, then delete the snapshot only after the stack is
+  healthy. Do not delete the migration tooling's `schema_migrations` rows.
+- **Gate check:** `scripts/validate-release.sh --rollback weknora-plus-v0.9.1-r38`
+  reports the migration diff; since r39 adds migrations, that path requires
+  the full state-restore procedure above. The emergency image-swap variant
+  (with `AUTO_MIGRATE=false`) is documented for availability incidents where
+  restoring the dump is not immediately possible.
+- **Drill (staging, 2026-12-14):** both paths were rehearsed against the
+  staging database, not just reasoned about.
+  - Image swap with `AUTO_MIGRATE=false`: the r38 binary started on the
+    146 schema, reported `/health` 200, then completed register, login and a
+    knowledge-base read. `AUTO_MIGRATE=true` on the same database exited with
+    the documented `no migration found for version 146` error, so the flag is
+    not optional.
+  - State restore: a `pg_dump -Fc` of the 146 database and the pre-r39
+    plain-SQL dump were both restored into fresh databases; r38 ran the same
+    smoke checks against the restored 144 database, and
+    `schema_migrations` stayed at 144 / `dirty=false`.
+  - Restore gotcha: create the target database with `TEMPLATE template0`.
+    A database cloned from `template1` already contains the `paradedb`,
+    `tiger` and `topology` schemas that the ParadeDB image installs, so the
+    dump's `CREATE SCHEMA` statements fail with "already exists". Those three
+    errors are the only ones produced by such a restore and are harmless, but
+    `psql -v ON_ERROR_STOP=1` aborts on the first one and leaves the database
+    empty.

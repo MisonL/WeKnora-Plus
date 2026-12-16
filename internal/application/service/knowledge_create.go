@@ -93,6 +93,43 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 	// a failed row for asynchronous parse errors). Replacement entry points
 	// validate JSON before retiring the previous source.
 
+	// A retry of the same logical upload (stable operation id from the client)
+	// must reattach to the row the earlier attempt stored, even when that row
+	// ended up `failed` — failed rows are excluded from the hash duplicate
+	// check by design, so without this lookup the retry would store a second
+	// copy. Checked before the hash computation to keep a retry cheap.
+	tenantID := ctx.Value(types.TenantIDContextKey).(uint64)
+	operationID := uploadOperationID(ctx)
+	if operationID != "" {
+		existing, err := s.repo.GetKnowledgeByOperationID(ctx, tenantID, operationID)
+		if err != nil {
+			logger.Errorf(ctx, "Failed to resolve upload operation %s: %v", operationID, err)
+			return nil, err
+		}
+		if existing != nil {
+			// A retry always targets the KB the first attempt used. Reusing one
+			// operation id across knowledge bases is a client bug; answering
+			// with the other KB's row would mislead the caller.
+			if existing.KnowledgeBaseID != kbID {
+				logger.Errorf(ctx, "Upload operation %s was recorded in KB %s, not %s",
+					operationID, existing.KnowledgeBaseID, kbID)
+				return nil, werrors.NewValidationError(
+					"X-Operation-ID already belongs to an upload in another knowledge base")
+			}
+			logger.Infof(ctx, "Upload operation %s already recorded as knowledge %s (status=%s)",
+				operationID, existing.ID, existing.ParseStatus)
+			if existing.ParseStatus == types.ParseStatusFailed {
+				// The bytes are present but parsing never started; report the
+				// same stored-unparsed signal the first attempt returned so the
+				// client reparses instead of uploading again.
+				return existing, enqueueFailedError(existing)
+			}
+			// Idempotent replay: the earlier attempt of this same logical
+			// upload succeeded, so return the row as a normal success.
+			return existing, nil
+		}
+	}
+
 	// Calculate file hash for deduplication
 	logger.Info(ctx, "Calculating file hash")
 	hash, err := calculateFileHash(file)
@@ -102,7 +139,6 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 	}
 
 	// Check if file already exists
-	tenantID := ctx.Value(types.TenantIDContextKey).(uint64)
 	logger.Infof(ctx, "Checking if file exists, tenant ID: %d", tenantID)
 	checkParams := &types.KnowledgeCheckParams{
 		Type:     "file",
@@ -188,6 +224,7 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 		FileType:         getFileType(safeFilename),
 		FileSize:         file.Size,
 		FileHash:         hash,
+		OperationID:      operationID,
 		ParseStatus:      "pending",
 		EnableStatus:     "disabled",
 		CreatedAt:        time.Now(),
@@ -217,6 +254,35 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 	logger.Info(ctx, "Saving knowledge record to database")
 	if err := s.persistKnowledgeForCreation(ctx, knowledge, replacement); err != nil {
 		logger.Errorf(ctx, "Failed to create knowledge record, ID: %s, error: %v", knowledge.ID, err)
+		// Two concurrent retries of the same operation can both pass the
+		// pre-insert lookup; the unique index rejects the loser here. Reattach
+		// to the winner's row instead of surfacing a 500. This attempt's file
+		// copy was never referenced by a row, so the cleanup below still runs.
+		existing, recovered, recoveryErr := s.recoverUploadRetryAfterInsertRace(
+			ctx, tenantID, kbID, operationID, err)
+		if recoveryErr != nil {
+			if replacement == nil || !replacement.keepFile {
+				if deleteErr := fileSvc.DeleteFile(context.WithoutCancel(ctx), filePath); deleteErr != nil {
+					logger.Errorf(ctx, "Failed to delete saved file after retry race, path: %s, error: %v",
+						filePath, deleteErr)
+				}
+			}
+			return nil, recoveryErr
+		}
+		if recovered {
+			logger.Infof(ctx, "Upload operation %s raced another retry; reattached to knowledge %s",
+				operationID, existing.ID)
+			if replacement == nil || !replacement.keepFile {
+				if deleteErr := fileSvc.DeleteFile(context.WithoutCancel(ctx), filePath); deleteErr != nil {
+					logger.Errorf(ctx, "Failed to delete saved file after retry race, path: %s, error: %v",
+						filePath, deleteErr)
+				}
+			}
+			if existing.ParseStatus == types.ParseStatusFailed {
+				return existing, enqueueFailedError(existing)
+			}
+			return existing, nil
+		}
 		if replacement == nil || !replacement.keepFile {
 			if deleteErr := fileSvc.DeleteFile(context.WithoutCancel(ctx), filePath); deleteErr != nil {
 				logger.Errorf(ctx, "Failed to delete saved file after knowledge creation failed, path: %s, error: %v",

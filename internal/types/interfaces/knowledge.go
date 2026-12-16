@@ -307,6 +307,10 @@ type KnowledgeRepository interface {
 		kbID string,
 		params *types.KnowledgeCheckParams,
 	) (bool, *types.Knowledge, error)
+	// GetKnowledgeByOperationID returns the live (not soft-deleted) knowledge
+	// recorded under a client-supplied upload operation id, or (nil, nil) when
+	// none exists. Idempotent upload retries resolve through this lookup.
+	GetKnowledgeByOperationID(ctx context.Context, tenantID uint64, operationID string) (*types.Knowledge, error)
 	// ListKnowledgeFolderCounts aggregates the number of knowledge entries
 	// stored directly in each folder_path of a knowledge base.
 	ListKnowledgeFolderCounts(
