@@ -75,6 +75,12 @@ func (l *APIKeyRateLimiters) sweepLocal() {
 // the peeks, a minute rejection costs at most a seat that recovers within 60
 // seconds, never a rolling-24h slot.
 //
+// While Redis is unreachable both limiters use process-local counters, which
+// start empty: a key that already spent its Redis budget can get a fresh
+// local budget during the outage. Single instance, the worst case is roughly
+// twice the quota for the overlap window; with several replicas the factor
+// grows with the replica count, and Lite (no Redis) has only local counters.
+//
 // The daily quota is a rolling 24-hour window rather than a calendar day: it
 // cannot be reset by firing a burst just after midnight, and it needs no
 // midnight-boundary bookkeeping.

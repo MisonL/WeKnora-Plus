@@ -234,3 +234,25 @@ func TestResolveKBRestrictedSyntheticAndAPIKeyCallers(t *testing.T) {
 		t.Fatal("API key outside the KB allowlist must be denied")
 	}
 }
+
+// TestResolveKBRestrictedZeroTenantContextStillFindsGrant pins the access
+// layer and the fixture's zero-tenant branch: with no workspace in the
+// context the fake, like the repository, drops the tenant filter and still
+// finds the grant. The repository's own no-filter behavior is covered in
+// internal/repository/kb_grant_test.go.
+func TestResolveKBRestrictedZeroTenantContextStillFindsGrant(t *testing.T) {
+	kb := restrictedKB(types.KBAccessModeRestricted)
+	caller := types.Caller{TenantID: 42, UserID: "member", Role: types.TenantRoleViewer}
+	grants := &fakeGrantLookup{permissions: map[grantScope]types.OrgMemberRole{
+		{tenantID: 42, kbID: "kb-1", userID: "member"}: types.OrgRoleViewer,
+	}}
+
+	grant, err := ResolveKB(context.Background(), KBRequest{Caller: caller}, kb,
+		types.OrgRoleViewer, nil, nil, grants)
+	if err != nil || grant == nil || grant.Permission != types.OrgRoleViewer {
+		t.Fatalf("zero-tenant context grant = %+v (err %v), want viewer", grant, err)
+	}
+	if !grant.ExplicitGrant {
+		t.Fatal("the permission must come from the stored grant, not the fallback")
+	}
+}

@@ -312,8 +312,9 @@ func TestAPIKeyRateLimitFallsBackToLocalWhenRedisFails(t *testing.T) {
 	mini.Close()
 
 	gin.SetMode(gin.TestMode)
+	scope := &types.TenantAPIKeyScope{KeyID: 34, RateLimitPerMinute: 2, DailyQuota: 1}
 	r := gin.New()
-	r.Use(withAPIKeyScope(&types.TenantAPIKeyScope{KeyID: 34, RateLimitPerMinute: 1}))
+	r.Use(withAPIKeyScope(scope))
 	r.GET("/x", NewAPIKeyRateLimiters(client).Middleware(), func(c *gin.Context) {
 		c.Status(http.StatusOK)
 	})
@@ -321,8 +322,23 @@ func TestAPIKeyRateLimitFallsBackToLocalWhenRedisFails(t *testing.T) {
 	if w := requestRateLimited(r); w.Code != http.StatusOK {
 		t.Fatalf("first request with Redis down status = %d, want 200", w.Code)
 	}
+	rejected := requestRateLimited(r)
+	if rejected.Code != http.StatusTooManyRequests || rejected.Header().Get("Retry-After") != "3600" {
+		t.Fatalf("second request = %d/%q, want 429/3600 (daily fallback budget)",
+			rejected.Code, rejected.Header().Get("Retry-After"))
+	}
+
+	// A daily rejection must not consume the minute budget: with two minute
+	// slots, this request would already be refused. The next request then
+	// pins the minute side. The peek-side fail-open guard lives in
+	// TestLimiterWouldAllowFallsBackToLocalAfterRedisError, where the closed
+	// circuit does not mask it.
+	scope.DailyQuota = 10
+	if w := requestRateLimited(r); w.Code != http.StatusOK {
+		t.Fatalf("request after daily rejection status = %d, want 200: daily must not spend minute budget", w.Code)
+	}
 	if w := requestRateLimited(r); w.Code != http.StatusTooManyRequests {
-		t.Fatalf("second request with Redis down status = %d, want 429 (local fallback budget)", w.Code)
+		t.Fatalf("status = %d, want 429 once the local minute budget is exhausted", w.Code)
 	}
 }
 
@@ -379,7 +395,11 @@ func TestAPIKeyRateLimitConcurrentMinuteRejectsDoNotSpendDaily(t *testing.T) {
 
 // TestAPIKeyRateLimitConcurrentMinuteRejectsKeepLocalDaily is the local
 // fallback counterpart: after a burst that only one request survived, the
-// daily budget must still have all but that one slot left.
+// daily budget must still have all but that one slot left. The local variant
+// is deterministic too: under the old daily-first order every goroutine would
+// spend a daily slot, so the post-burst request would be refused regardless
+// of interleaving. The Redis variant above additionally covers the race
+// between peek and record across instances.
 func TestAPIKeyRateLimitConcurrentMinuteRejectsKeepLocalDaily(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	scope := &types.TenantAPIKeyScope{KeyID: 52, RateLimitPerMinute: 1, DailyQuota: 3}
@@ -417,7 +437,10 @@ func TestAPIKeyRateLimitConcurrentMinuteRejectsKeepLocalDaily(t *testing.T) {
 	scope.RateLimitPerMinute = 10
 	for i := 0; i < 2; i++ {
 		if w := requestRateLimited(r); w.Code != http.StatusOK {
-			t.Fatalf("post-burst request %d status = %d, want 200: only the served request may spend a daily slot", i+1, w.Code)
+			t.Fatalf(
+				"post-burst request %d status = %d, want 200: "+
+					"only the served request may spend a daily slot", i+1, w.Code,
+			)
 		}
 	}
 	exhausted := requestRateLimited(r)
