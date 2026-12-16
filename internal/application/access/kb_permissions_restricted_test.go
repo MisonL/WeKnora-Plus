@@ -239,7 +239,7 @@ func TestResolveKBRestrictedSyntheticAndAPIKeyCallers(t *testing.T) {
 // layer and the fixture's zero-tenant branch: with no workspace in the
 // context the fake, like the repository, drops the tenant filter and still
 // finds the grant. The repository's own no-filter behavior is covered in
-// internal/repository/kb_grant_test.go.
+// internal/application/repository/kb_grant_test.go.
 func TestResolveKBRestrictedZeroTenantContextStillFindsGrant(t *testing.T) {
 	kb := restrictedKB(types.KBAccessModeRestricted)
 	caller := types.Caller{TenantID: 42, UserID: "member", Role: types.TenantRoleViewer}

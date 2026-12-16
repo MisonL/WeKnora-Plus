@@ -62,9 +62,9 @@ type Limiter struct {
 	// redisDownUntil opens a short circuit after a Redis error so one request
 	// does not pay the retry budget twice (a peek and then an allow) and an
 	// outage does not double request latency. While the window is open the
-	// breaker also holds a probe lease: only the first caller after expiry
-	// touches Redis, so a blackholed server is dialed once instead of once per
-	// in-flight request.
+	// breaker also holds a probe lease: after expiry only the lease holder
+	// touches Redis, so a blackholed server sees at most one dial per lease
+	// instead of one dial per in-flight request.
 	redisDownUntil atomic.Int64
 }
 

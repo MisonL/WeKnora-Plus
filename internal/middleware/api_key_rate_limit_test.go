@@ -396,10 +396,11 @@ func TestAPIKeyRateLimitConcurrentMinuteRejectsDoNotSpendDaily(t *testing.T) {
 // TestAPIKeyRateLimitConcurrentMinuteRejectsKeepLocalDaily is the local
 // fallback counterpart: after a burst that only one request survived, the
 // daily budget must still have all but that one slot left. The local variant
-// is deterministic too: under the old daily-first order every goroutine would
-// spend a daily slot, so the post-burst request would be refused regardless
-// of interleaving. The Redis variant above additionally covers the race
-// between peek and record across instances.
+// is deterministic too: under the old daily-first order a request that lost
+// the minute slot had already recorded a daily hit, so once the three daily
+// slots are gone the post-burst request is refused by the daily quota
+// regardless of interleaving. The Redis variant above additionally covers the
+// race between peek and record across instances.
 func TestAPIKeyRateLimitConcurrentMinuteRejectsKeepLocalDaily(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	scope := &types.TenantAPIKeyScope{KeyID: 52, RateLimitPerMinute: 1, DailyQuota: 3}

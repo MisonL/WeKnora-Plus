@@ -81,6 +81,13 @@ func TestLimiterBreakerWindowSkipsRedisThenRecovers(t *testing.T) {
 	if !mini.Exists("breaker:k") {
 		t.Fatal("expired breaker did not record the hit in Redis")
 	}
+	before = mini.CommandCount()
+	if !limiter.Allow(context.Background(), "k", 15) {
+		t.Fatal("the request after recovery should be allowed")
+	}
+	if mini.CommandCount() == before {
+		t.Fatal("a successful probe must clear the breaker, not leave later requests on the lease path")
+	}
 }
 
 // TestLimiterWouldAllowFallsBackToLocalAfterRedisError pins the peek side of
@@ -118,12 +125,18 @@ func TestLimiterWouldAllowFallsBackToLocalAfterRedisError(t *testing.T) {
 	}
 }
 
-// TestLimiterBreakerProbeLeaseBoundsConcurrentDials pins the amplification
-// bound: once the breaker expires against a server that accepts connections
-// but never answers, only the lease holder may dial. Without the lease every
-// in-flight request would dial the dead server and pay its own read timeout.
-func TestLimiterBreakerProbeLeaseBoundsConcurrentDials(t *testing.T) {
-	var accepted atomic.Int32
+// deadRedis accepts connections but never answers, which is how a hung or
+// blackholed Redis behaves. It counts dials and how many were in flight at
+// once, so tests can tell a lease-shaped bound from one dial per request.
+type deadRedis struct {
+	addr     string
+	accepted *atomic.Int32
+	peak     *atomic.Int32
+}
+
+func startDeadRedis(t *testing.T) *deadRedis {
+	t.Helper()
+	var accepted, inFlight, peak atomic.Int32
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -140,15 +153,31 @@ func TestLimiterBreakerProbeLeaseBoundsConcurrentDials(t *testing.T) {
 				return
 			}
 			accepted.Add(1)
+			cur := inFlight.Add(1)
+			for {
+				p := peak.Load()
+				if cur <= p || peak.CompareAndSwap(p, cur) {
+					break
+				}
+			}
 			go func() {
+				defer inFlight.Add(-1)
 				defer func() { _ = conn.Close() }()
 				<-done
 			}()
 		}
 	}()
+	return &deadRedis{addr: ln.Addr().String(), accepted: &accepted, peak: &peak}
+}
 
+// TestLimiterBreakerProbeLeaseBoundsConcurrentDials pins the amplification
+// bound: once the breaker expires against a server that accepts connections
+// but never answers, only the lease holder may dial. Without the lease every
+// in-flight request would dial the dead server and pay its own read timeout.
+func TestLimiterBreakerProbeLeaseBoundsConcurrentDials(t *testing.T) {
+	dead := startDeadRedis(t)
 	client := redis.NewClient(&redis.Options{
-		Addr: ln.Addr().String(), MaxRetries: -1,
+		Addr: dead.addr, MaxRetries: -1,
 		DialTimeout: 500 * time.Millisecond, ReadTimeout: 100 * time.Millisecond,
 	})
 	t.Cleanup(func() { _ = client.Close() })
@@ -173,7 +202,47 @@ func TestLimiterBreakerProbeLeaseBoundsConcurrentDials(t *testing.T) {
 	close(start)
 	wg.Wait()
 
-	if got := accepted.Load(); got < 1 || got > 2 {
+	if got := dead.accepted.Load(); got < 1 || got > 2 {
 		t.Fatalf("%d concurrent dials reached the dead server, want 1 or 2 (probe lease)", got)
+	}
+	if got := dead.peak.Load(); got > 2 {
+		t.Fatalf("%d dials were in flight at once, want at most 2 (probe lease)", got)
+	}
+}
+
+// A probe that outlives the lease (the default client read timeout is longer
+// than the lease) must still hand over at the lease rate, not let every
+// waiting request dial.
+func TestLimiterProbeLeaseRateHoldsWhenProbeOutlivesIt(t *testing.T) {
+	dead := startDeadRedis(t)
+	client := redis.NewClient(&redis.Options{
+		Addr: dead.addr, MaxRetries: -1,
+		DialTimeout: 500 * time.Millisecond, ReadTimeout: 1500 * time.Millisecond,
+	})
+	t.Cleanup(func() { _ = client.Close() })
+	limiter := New(client, "lease:", time.Minute, "inst")
+	limiter.redisDownUntil.Store(time.Now().Add(-time.Second).UnixNano())
+
+	const callers = 40
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if !limiter.Allow(context.Background(), "k", callers) {
+				t.Error("local fallback rejected a caller within budget")
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if got := dead.accepted.Load(); got < 1 || got > 3 {
+		t.Fatalf("%d dials reached the dead server, want at most 3 while probes outlive the lease", got)
+	}
+	if got := dead.peak.Load(); got > 2 {
+		t.Fatalf("%d dials were in flight at once, want at most 2 (probe lease)", got)
 	}
 }
