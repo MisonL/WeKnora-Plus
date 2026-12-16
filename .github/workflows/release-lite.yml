@@ -556,8 +556,22 @@ jobs:
       - name: Package macOS app
         if: runner.os == 'macOS'
         run: |
-          APP_BUNDLE="WeKnora Lite.app"
-          SRC="cmd/desktop/build/bin/${APP_BUNDLE}"
+          # Wails names the bundle after the project (wails.json `name`), not
+          # after the `-o` binary name. Hard-coding "WeKnora Lite.app" once
+          # produced a DMG that never contained an executable: mkdir -p
+          # created a Resources-only shell under the wrong name while the real
+          # app sat next to it. Locate the built bundle and fail loudly if it
+          # does not look launchable.
+          SRC="$(find cmd/desktop/build/bin -maxdepth 1 -name '*.app' -print -quit)"
+          if [ -z "${SRC}" ] || [ ! -d "${SRC}" ]; then
+            echo "no .app bundle found under cmd/desktop/build/bin" >&2
+            exit 1
+          fi
+          BIN_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${SRC}/Contents/Info.plist")"
+          if [ ! -x "${SRC}/Contents/MacOS/${BIN_NAME}" ]; then
+            echo "app bundle ${SRC} has no executable at Contents/MacOS/${BIN_NAME}" >&2
+            exit 1
+          fi
           RESOURCES="${SRC}/Contents/Resources"
 
           mkdir -p "${RESOURCES}/config"
@@ -577,11 +591,17 @@ jobs:
             cp -r config/* "${RESOURCES}/config/"
           fi
 
+          # Inserting Resources invalidates the signature Wails applied, and a
+          # DMG carrying an invalid signature is refused on launch. Re-sign
+          # ad hoc so the distributed bundle verifies.
+          codesign --force --deep --sign - "${SRC}"
+          codesign --verify --deep --strict "${SRC}"
+
           DMG_NAME="WeKnora-Lite-App_${{ steps.ver.outputs.version }}_${{ matrix.arch_label }}"
 
           DMG_SRC="dmg_staging"
           mkdir -p "${DMG_SRC}"
-          cp -R "cmd/desktop/build/bin/${APP_BUNDLE}" "${DMG_SRC}/"
+          cp -R "${SRC}" "${DMG_SRC}/"
           ln -s /Applications "${DMG_SRC}/Applications"
 
           hdiutil create -volname "WeKnora Lite" \
