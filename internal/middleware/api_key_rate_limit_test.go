@@ -1,8 +1,10 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -321,5 +323,108 @@ func TestAPIKeyRateLimitFallsBackToLocalWhenRedisFails(t *testing.T) {
 	}
 	if w := requestRateLimited(r); w.Code != http.StatusTooManyRequests {
 		t.Fatalf("second request with Redis down status = %d, want 429 (local fallback budget)", w.Code)
+	}
+}
+
+// TestAPIKeyRateLimitConcurrentMinuteRejectsDoNotSpendDaily pins the burst
+// behavior the sequential tests cannot see: when many requests pass both peeks
+// and only one gets the minute slot, the losers must not have spent a daily
+// slot. The old daily-first order left one daily hit per rejected request.
+func TestAPIKeyRateLimitConcurrentMinuteRejectsDoNotSpendDaily(t *testing.T) {
+	t.Setenv("WEKNORA_REDIS_NAMESPACE", "")
+	mini := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mini.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	gin.SetMode(gin.TestMode)
+	scope := &types.TenantAPIKeyScope{KeyID: 51, RateLimitPerMinute: 1, DailyQuota: 1000}
+	limiter := NewAPIKeyRateLimiters(client)
+	r := gin.New()
+	r.Use(withAPIKeyScope(scope))
+	r.GET("/x", limiter.Middleware(), func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	const burst = 200
+	start := make(chan struct{})
+	results := make(chan int, burst)
+	var wg sync.WaitGroup
+	for i := 0; i < burst; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			results <- requestRateLimited(r).Code
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	ok := 0
+	for code := range results {
+		if code == http.StatusOK {
+			ok++
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("burst served %d requests, want 1", ok)
+	}
+	zcard, err := client.ZCard(context.Background(), apiKeyDailyLimitKeyPrefix+"51").Result()
+	if err != nil {
+		t.Fatalf("read daily zset: %v", err)
+	}
+	if zcard != 1 {
+		t.Fatalf("daily zset cardinality = %d, want 1: minute-rejected bursts must not spend daily quota", zcard)
+	}
+}
+
+// TestAPIKeyRateLimitConcurrentMinuteRejectsKeepLocalDaily is the local
+// fallback counterpart: after a burst that only one request survived, the
+// daily budget must still have all but that one slot left.
+func TestAPIKeyRateLimitConcurrentMinuteRejectsKeepLocalDaily(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	scope := &types.TenantAPIKeyScope{KeyID: 52, RateLimitPerMinute: 1, DailyQuota: 3}
+	limiter := NewAPIKeyRateLimiters(nil)
+	r := gin.New()
+	r.Use(withAPIKeyScope(scope))
+	r.GET("/x", limiter.Middleware(), func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	const burst = 100
+	start := make(chan struct{})
+	results := make(chan int, burst)
+	var wg sync.WaitGroup
+	for i := 0; i < burst; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			results <- requestRateLimited(r).Code
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	ok := 0
+	for code := range results {
+		if code == http.StatusOK {
+			ok++
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("burst served %d requests, want 1", ok)
+	}
+
+	scope.RateLimitPerMinute = 10
+	for i := 0; i < 2; i++ {
+		if w := requestRateLimited(r); w.Code != http.StatusOK {
+			t.Fatalf("post-burst request %d status = %d, want 200: only the served request may spend a daily slot", i+1, w.Code)
+		}
+	}
+	exhausted := requestRateLimited(r)
+	if exhausted.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429 once the daily quota is exhausted", exhausted.Code)
+	}
+	if got := exhausted.Header().Get("Retry-After"); got != "3600" {
+		t.Fatalf("Retry-After = %q, want 3600", got)
 	}
 }

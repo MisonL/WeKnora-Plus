@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Improved
+
+- **Channel conversation review is easier to share and use** — opening a conversation keeps its link in the address bar, so a copied or bookmarked link reopens the same conversation; a dead link says the conversation is gone or not yours, while a temporary failure asks the reviewer to retry. Conversation rows and search results open from the keyboard, and long Markdown exports keep a readable structure.
+- **Integration limits are counted more fairly** — a request refused by a credential's per-minute limit no longer eats into its 24-hour quota, including when several requests arrive at once, and a credential keeps working against its local budget for a few seconds if the shared counter store is unreachable instead of stalling each request twice.
+
 ## [WeKnora-Plus r40] - 2026-12-15
 
 ### New

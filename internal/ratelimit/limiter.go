@@ -103,7 +103,11 @@ func (l *Limiter) Allow(ctx context.Context, key string, max int) bool {
 		if err == nil {
 			return allowed
 		}
-		l.markRedisDown()
+		// A canceled caller is not a Redis outage; opening the breaker here
+		// would let any client disconnect disable shared counting for a while.
+		if ctx.Err() == nil {
+			l.markRedisDown()
+		}
 	}
 	return l.local.allow(key, l.window, max)
 }
@@ -145,7 +149,9 @@ func (l *Limiter) WouldAllow(ctx context.Context, key string, limit int) bool {
 		if err == nil {
 			return allowed
 		}
-		l.markRedisDown()
+		if ctx.Err() == nil {
+			l.markRedisDown()
+		}
 	}
 	return l.local.wouldAllow(key, l.window, limit)
 }

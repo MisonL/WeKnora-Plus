@@ -37,8 +37,9 @@
   拒绝的请求不消耗分钟槽，反之亦然。并发争抢最后一个槽时残余只落在分钟槽（扣额顺序
   分钟在前、日配额在后）：被分钟限额拒掉的并发请求不会吃掉 24 小时才恢复的日配额，
   最坏只损失一个 60 秒内恢复的分钟槽。共享限流器不自建清理 goroutine：本地兜底条目
-  由请求路径最多每分钟清理一次；Redis 报错后打开 5 秒短熔断，避免同一请求的 peek 与
-  扣额各付一次重试预算。
+  由请求路径最多每分钟清理一次；Redis 连接/超时报错后打开 5 秒短熔断（调用方自己取消的
+  请求不算），避免同一请求的 peek 与扣额各付一次重试预算，也避免客户端断连被用来关闭
+  共享计数。
 - Redis 键前缀包含 `WEKNORA_REDIS_NAMESPACE`（设置时追加为
   `apikey:ratelimit:min:<ns>:<keyId>` / `apikey:quota:day:<ns>:<keyId>`），多个部署
   共用同一 Redis 时不会因数字 key ID 相同而互相占用额度。
@@ -53,8 +54,11 @@
 ## 测试
 
 - `internal/middleware`：无 scope/无限额放行；每分钟与每日超限返回 429 与
-  `Retry-After`；不同密钥额度互不影响；日配额拒绝不消耗分钟槽（本地与 Redis 两条
-  路径各一条用例）。
+  `Retry-After`；不同密钥额度互不影响；日配额拒绝不消耗分钟槽、分钟拒绝不消耗日配额
+  （本地与 Redis 各一条顺序用例）；200 并发下只有 1 个请求获得分钟槽时，日配额只被
+  扣 1 次（Redis ZCARD 与本地两条路径各一条并发用例）。
+- `internal/ratelimit`：取消的调用方不触发熔断；熔断窗口内不发 Redis 命令，到期后
+  恢复探测并重新记账。
 - `internal/router`：`/files` 第二次请求返回 429 且带 `Retry-After`（`router_files_test.go`）。
 - `internal/handler`：限额取值边界校验。
 - `internal/application/service`：创建、更新、轮换携带限额。
