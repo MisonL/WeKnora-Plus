@@ -18,6 +18,7 @@ export default {
       copyLink: '링크 복사',
       copied: '링크가 복사되었습니다',
       copyFailed: '복사에 실패했습니다. 주소 표시줄의 링크를 직접 복사하세요',
+      deepLinkMissing: '링크된 세션이 없거나 접근 권한이 없습니다',
       loadOlder: '이전 메시지 불러오기',
       badgeUnresolved: '미확인',
       groupChat: '그룹',

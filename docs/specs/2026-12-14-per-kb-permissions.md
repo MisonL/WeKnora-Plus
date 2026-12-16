@@ -121,6 +121,9 @@
   时 fail closed（不再回退到 caller 租户）；embed 渠道按本节「本期不做」保持原有
   只读放行，不随 restricted 收紧（`KBPermissions`、`ResolveKB`、`FilterVisible`
   同步豁免）。
+- 五轮修正（2026-12-16）：embed 只读与 RBAC 开关无关——`kbWritableIDs` 在
+  `EnableRBAC=false`（角色检查只记日志）时仍直接拒绝 `AuthSourceEmbed`，避免嵌入访客
+  经智能体 wiki 工具写同租户 workspace 库。
 
 ## 影响面（实现前逐项核对）
 
@@ -134,6 +137,9 @@
 
 - 组织共享与成员授权的级别合并仍按现有 `kb_shares` 规则叠加，不新增「取较高者」。
 - 分享链接与 embed 不随 KB 模式收紧（与 `kb_shares` 一致，另行评审）。
+- MCP endpoint 按管理员显式配置委托：未配置 `KnowledgeBaseIDs` 的「全库」endpoint
+  会包含 restricted 库，与 API key/合成用户「机器主体按密钥自身白名单判定」的口径
+  一致，不额外套成员 grant；需要收口时应给 endpoint 配置明确的库清单。
 - 列表/搜索在过滤后的分页总数不做精确重算。
 
 ## 风险

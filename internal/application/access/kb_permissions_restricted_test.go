@@ -32,8 +32,8 @@ func TestKBPermissionsCheckKBHonorsRestrictedAccessMode(t *testing.T) {
 		t.Fatalf("workspace KB viewer = %v, %v; want allowed", allowed, err)
 	}
 
-	grants := &fakeGrantLookup{permissions: map[string]types.OrgMemberRole{
-		"member": types.OrgRoleViewer,
+	grants := &fakeGrantLookup{permissions: map[grantScope]types.OrgMemberRole{
+		{tenantID: 42, kbID: "kb-r", userID: "member"}: types.OrgRoleViewer,
 	}}
 	allowed, err = NewKBPermissions(viewer, nil, grants).CheckKB(kb, types.OrgRoleViewer)
 	if err != nil || !allowed {
@@ -44,8 +44,8 @@ func TestKBPermissionsCheckKBHonorsRestrictedAccessMode(t *testing.T) {
 		t.Fatalf("viewer grant for editor = %v, %v; want denied", allowed, err)
 	}
 
-	editorGrants := &fakeGrantLookup{permissions: map[string]types.OrgMemberRole{
-		"member": types.OrgRoleEditor,
+	editorGrants := &fakeGrantLookup{permissions: map[grantScope]types.OrgMemberRole{
+		{tenantID: 42, kbID: "kb-r", userID: "member"}: types.OrgRoleEditor,
 	}}
 	allowed, err = NewKBPermissions(viewer, nil, editorGrants).CheckKB(kb, types.OrgRoleEditor)
 	if err != nil || !allowed {
@@ -99,15 +99,15 @@ func TestKBPermissionsCheckWriteKBHonorsRestrictedGrants(t *testing.T) {
 		t.Fatalf("workspace KB write = %v, %v; want allowed", writable, err)
 	}
 
-	viewerGrants := &fakeGrantLookup{permissions: map[string]types.OrgMemberRole{
-		"member": types.OrgRoleViewer,
+	viewerGrants := &fakeGrantLookup{permissions: map[grantScope]types.OrgMemberRole{
+		{tenantID: 42, kbID: "kb-r", userID: "member"}: types.OrgRoleViewer,
 	}}
 	writable, err = NewKBPermissions(member, nil, viewerGrants).CheckWriteKB(kb)
 	if err != nil || writable {
 		t.Fatalf("viewer member grant write = %v, %v; want denied", writable, err)
 	}
-	editorGrants := &fakeGrantLookup{permissions: map[string]types.OrgMemberRole{
-		"member": types.OrgRoleEditor,
+	editorGrants := &fakeGrantLookup{permissions: map[grantScope]types.OrgMemberRole{
+		{tenantID: 42, kbID: "kb-r", userID: "member"}: types.OrgRoleEditor,
 	}}
 	writable, err = NewKBPermissions(member, nil, editorGrants).CheckWriteKB(kb)
 	if err != nil || !writable {
@@ -158,5 +158,78 @@ func TestKBPermissionsCheckWriteKBHonorsRestrictedGrants(t *testing.T) {
 	}
 	if _, err := ResolveKB(embedCtx, KBRequest{Caller: caller}, kb, types.OrgRoleEditor, nil, nil); err == nil {
 		t.Fatal("ResolveKB embed editor must be denied")
+	}
+}
+
+// TestKBPermissionsGrantLookupIsScopedByWorkspaceAndKB pins the lookup
+// contract: a grant for another KB, another workspace or another user must not
+// admit the caller. The production repository filters on all three.
+func TestKBPermissionsGrantLookupIsScopedByWorkspaceAndKB(t *testing.T) {
+	kb := &types.KnowledgeBase{
+		ID: "kb-r", TenantID: 42, AccessMode: types.KBAccessModeRestricted, CreatorID: "creator",
+	}
+	ctx := restrictedPermissionContext(types.TenantRoleViewer, "member")
+
+	cases := map[string]*fakeGrantLookup{
+		"other KB": {permissions: map[grantScope]types.OrgMemberRole{
+			{tenantID: 42, kbID: "kb-other", userID: "member"}: types.OrgRoleEditor,
+		}},
+		"other workspace": {permissions: map[grantScope]types.OrgMemberRole{
+			{tenantID: 99, kbID: "kb-r", userID: "member"}: types.OrgRoleEditor,
+		}},
+		"other user": {permissions: map[grantScope]types.OrgMemberRole{
+			{tenantID: 42, kbID: "kb-r", userID: "someone-else"}: types.OrgRoleEditor,
+		}},
+	}
+	for name, grants := range cases {
+		allowed, err := NewKBPermissions(ctx, nil, grants).CheckKB(kb, types.OrgRoleViewer)
+		if err != nil || allowed {
+			t.Fatalf("%s grant leaked into kb-r: allowed=%v err=%v", name, allowed, err)
+		}
+	}
+}
+
+func TestResolveKBRestrictedSharedAgentGrantsViewerReadOnly(t *testing.T) {
+	caller := types.Caller{TenantID: 42, UserID: "member", Role: types.TenantRoleViewer}
+	ctx := restrictedPermissionContext(types.TenantRoleViewer, "member")
+	agents := &agentLookup{any: true}
+
+	grant, err := ResolveKB(ctx, KBRequest{Caller: caller},
+		restrictedKB(types.KBAccessModeRestricted), types.OrgRoleViewer, nil, agents)
+	if err != nil || grant == nil || grant.Permission != types.OrgRoleViewer {
+		t.Fatalf("shared agent read = %+v (err %v), want viewer", grant, err)
+	}
+	if grant.ExplicitGrant {
+		t.Fatal("a shared agent scope is not a member grant")
+	}
+	forbidden, err := ResolveKB(ctx, KBRequest{Caller: caller},
+		restrictedKB(types.KBAccessModeRestricted), types.OrgRoleEditor, nil, agents)
+	if !stderrors.Is(err, ErrForbidden) {
+		t.Fatalf("shared agent editor requirement = %+v (err %v), want ErrForbidden", forbidden, err)
+	}
+}
+
+func TestResolveKBRestrictedSyntheticAndAPIKeyCallers(t *testing.T) {
+	kb := restrictedKB(types.KBAccessModeRestricted)
+	synthetic := types.Caller{TenantID: 42, UserID: "system-42", Role: types.TenantRoleViewer}
+	ctx := restrictedPermissionContext(types.TenantRoleViewer, "system-42")
+	if _, err := ResolveKB(ctx, KBRequest{Caller: synthetic}, kb, types.OrgRoleEditor, nil, nil); err != nil {
+		t.Fatalf("system-<digits> caller denied: %v", err)
+	}
+
+	apiKeyCtx := func(kbs ...string) context.Context {
+		return types.WithTenantAPIKeyScope(ctx, types.TenantAPIKeyScope{
+			KeyID:            1,
+			ScopeType:        types.APIKeyScopeTenant,
+			KnowledgeBaseIDs: types.StringArray(kbs),
+		})
+	}
+	if _, err := ResolveKB(apiKeyCtx("kb-1"), KBRequest{Caller: synthetic}, kb,
+		types.OrgRoleEditor, nil, nil); err != nil {
+		t.Fatalf("KB-allowlisted API key denied: %v", err)
+	}
+	if _, err := ResolveKB(apiKeyCtx("kb-2"), KBRequest{Caller: synthetic}, kb,
+		types.OrgRoleEditor, nil, nil); err == nil {
+		t.Fatal("API key outside the KB allowlist must be denied")
 	}
 }

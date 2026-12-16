@@ -18,6 +18,7 @@ export default {
       copyLink: 'Copy link',
       copied: 'Link copied',
       copyFailed: 'Copy failed, copy the URL from the address bar instead',
+      deepLinkMissing: 'The linked session does not exist or you no longer have access',
       loadOlder: 'Load earlier messages',
       badgeUnresolved: 'Unresolved',
       groupChat: 'Group',

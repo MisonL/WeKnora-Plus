@@ -18,6 +18,7 @@ export default {
       copyLink: '複製連結',
       copied: '連結已複製',
       copyFailed: '複製失敗，請手動複製網址欄連結',
+      deepLinkMissing: '連結中的工作階段不存在或無權存取',
       loadOlder: '載入更早的訊息',
       badgeUnresolved: '未解析',
       groupChat: '群聊',

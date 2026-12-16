@@ -480,6 +480,7 @@ export default {
       playgroundSuccess: '測試完成（{ms}ms）',
       playgroundStopped: '測試已停止',
       playgroundFailed: 'API Playground 測試失敗',
+      playgroundRateLimited: '此 API Key 已觸發限流（HTTP 429），請等待 {seconds} 秒後重試',
       loadFailed: '載入 API 集成設定失敗',
       saveFailed: '儲存 API 集成設定失敗',
       saveSuccess: 'API 集成設定已儲存',

@@ -480,6 +480,7 @@ export default {
       playgroundSuccess: '테스트 완료({ms}ms)',
       playgroundStopped: '테스트가 중지되었습니다',
       playgroundFailed: 'API Playground 테스트 실패',
+      playgroundRateLimited: '이 API 키가 요청 한도를 초과했습니다(HTTP 429). {seconds}초 후 다시 시도하세요.',
       loadFailed: 'API 통합 설정을 불러오지 못했습니다',
       saveFailed: 'API 통합 설정 저장 실패',
       saveSuccess: 'API 통합 설정이 저장되었습니다',

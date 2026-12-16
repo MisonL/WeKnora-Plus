@@ -982,6 +982,7 @@ export default {
       playgroundSuccess: 'テストが完了しました（{ms}ms）',
       playgroundStopped: 'テストを停止しました',
       playgroundFailed: 'API Playgroundのテストに失敗しました',
+      playgroundRateLimited: 'この API キーはレート制限に達しました（HTTP 429）。{seconds} 秒後に再試行してください。',
       loadFailed: 'API連携設定の読み込みに失敗しました',
       saveFailed: 'API連携設定の保存に失敗しました',
       saveSuccess: 'API連携設定を保存しました',

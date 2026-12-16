@@ -112,6 +112,12 @@ func TestKBWritableIDs(t *testing.T) {
 	require.Equal(t, []string{"own", "restricted-editor"},
 		kbWritableIDs(caller(types.TenantRoleViewer, "u"), shares, grants, kbs, targets, false))
 
+	// Embed visitors stay read-only regardless of the RBAC switch: with RBAC
+	// off the role check above is skipped, which must not turn an embed Viewer
+	// into a writer of workspace KBs.
+	embedCaller := types.WithPrincipalAuthSource(caller(types.TenantRoleViewer, "u"), types.AuthSourceEmbed)
+	require.Empty(t, kbWritableIDs(embedCaller, shares, grants, kbs, targets, false))
+
 	// Scoped API keys write only with the ingest capability.
 	chatOnly := types.TenantAPIKeyScope{Capabilities: types.StringArray{string(types.APIKeyCapabilityChat)}}
 	require.Empty(t, kbWritableIDs(apiKey(chatOnly), shares, grants, kbs, targets, true))

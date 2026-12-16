@@ -8,18 +8,25 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
+type grantScope struct {
+	tenantID uint64
+	kbID     string
+	userID   string
+}
+
 type fakeGrantLookup struct {
-	permissions map[string]types.OrgMemberRole // userID -> permission
+	permissions map[grantScope]types.OrgMemberRole
 	err         error
 }
 
 func (f *fakeGrantLookup) PermissionForUser(
-	_ context.Context, _ string, userID string,
+	ctx context.Context, kbID string, userID string,
 ) (types.OrgMemberRole, bool, error) {
 	if f.err != nil {
 		return "", false, f.err
 	}
-	permission, ok := f.permissions[userID]
+	tenantID, _ := types.TenantIDFromContext(ctx)
+	permission, ok := f.permissions[grantScope{tenantID: tenantID, kbID: kbID, userID: userID}]
 	return permission, ok, nil
 }
 
@@ -31,7 +38,10 @@ func resolveRestricted(
 	t *testing.T, mode string, caller types.Caller, required types.OrgMemberRole, grants KBGrantLookup,
 ) (*KBAccess, error) {
 	t.Helper()
-	return ResolveKB(context.Background(), KBRequest{Caller: caller}, restrictedKB(mode), required, nil, nil, grants)
+	// Production contexts carry the caller's workspace; grant lookups are
+	// scoped by (tenant, KB, user), so the fixture must carry it too.
+	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(42))
+	return ResolveKB(ctx, KBRequest{Caller: caller}, restrictedKB(mode), required, nil, nil, grants)
 }
 
 func TestResolveKBWorkspaceModeKeepsFullWorkspaceAccess(t *testing.T) {
@@ -55,7 +65,9 @@ func TestResolveKBRestrictedWithoutGrantIsForbidden(t *testing.T) {
 
 func TestResolveKBRestrictedGrantLevels(t *testing.T) {
 	caller := types.Caller{TenantID: 42, UserID: "member", Role: types.TenantRoleViewer}
-	grants := &fakeGrantLookup{permissions: map[string]types.OrgMemberRole{"member": types.OrgRoleViewer}}
+	grants := &fakeGrantLookup{permissions: map[grantScope]types.OrgMemberRole{
+		{tenantID: 42, kbID: "kb-1", userID: "member"}: types.OrgRoleViewer,
+	}}
 
 	grant, err := resolveRestricted(t, types.KBAccessModeRestricted, caller, types.OrgRoleViewer, grants)
 	if err != nil || grant.Permission != types.OrgRoleViewer {

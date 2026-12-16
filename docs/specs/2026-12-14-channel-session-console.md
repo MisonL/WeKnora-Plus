@@ -295,6 +295,12 @@ GET  /api/v1/channel-sessions/filters   # 新增：平台/Agent/时间范围等�
   - 通讯录请求错误经 `RedactRequestError` 脱敏后再记录，避免 corpsecret/access_token 进日志。
   - 导出审计上报校验会话存在（不存在/跨租户 404），并须具备 `wecom` 渠道映射，
     普通 Web 会话不能记为渠道导出；「未解析」筛选仅作用于当前页并在控件提示。
+  - 五轮前端修正（2026-12-16）：打开会话时把 `?s=<id>` 同步到地址栏，复制失败的
+    「手动复制地址栏链接」提示与实际链接一致；深链指向不存在/无权会话时给专用文案；
+    角色为 button 的会话行/命中项补 Space 激活与 `aria-current` 选中态；成员搜索加
+    250ms 防抖并沿用请求序号；成员标签统一 ASCII 括号；Playground 命中 429 时显示
+    本地化的等待秒数；Blob 下载延迟 1s 回收；Markdown 导出的标题与元信息做转义
+    （换行折叠、Markdown 控制字符转义），会话正文保持原样。
   - 身份解析不阻塞列表（失败只回落 ID 尾巴）；「加载更早」在切换会话后丢弃回包，避免串写转录。
 - 对外 API（2026-12-15）：`GET /channel-sessions`（列表）、`GET /channel-sessions/:session_id`、
   `GET /channel-sessions/identities` 对 full-access API key 只读开放；服务层同时复核

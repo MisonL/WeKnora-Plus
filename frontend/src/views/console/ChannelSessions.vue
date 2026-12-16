@@ -106,6 +106,7 @@
           tabindex="0"
           @click="openHit(hit)"
           @keydown.enter.prevent="openHit(hit)"
+          @keydown.space.prevent="openHit(hit)"
         >
           <div class="cs-hit__title">{{ hit.session_title || hit.session_id }}</div>
           <div class="cs-hit__snippet">{{ hit.query_content }}</div>
@@ -127,8 +128,10 @@
               :class="{ 'cs-row--active': selected?.id === item.id }"
               role="button"
               tabindex="0"
+              :aria-current="selected?.id === item.id ? 'page' : undefined"
               @click="openSession(item)"
               @keydown.enter.prevent="openSession(item)"
+              @keydown.space.prevent="openSession(item)"
             >
               <div class="cs-row__top">
                 <span class="cs-row__name" :title="identityOf(item).label">
@@ -294,7 +297,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { DialogPlugin, MessagePlugin } from 'tdesign-vue-next'
 
@@ -331,6 +334,7 @@ import { safeMarkdownToHTML, sanitizeMarkdownHTML } from '@/utils/security'
 
 const { t } = useI18n()
 const route = useRoute()
+const router = useRouter()
 
 const PAGE_SIZE = 20
 const MESSAGE_PAGE = 50
@@ -503,9 +507,21 @@ function onPageChange(next: number) {
   void loadPage(next)
 }
 
+// Keep the address bar pointed at the open session so a manual copy (or a
+// bookmark) carries the same deep link the copy button hands out.
+function syncDeepLink(sessionId: string | null) {
+  const current = typeof route.query.s === 'string' ? route.query.s : ''
+  if (current === (sessionId || '')) return
+  const query = { ...route.query }
+  if (sessionId) query.s = sessionId
+  else delete query.s
+  void router.replace({ query })
+}
+
 async function openSession(item: ChannelSessionItem) {
   const seq = ++sessionOpenSeq
   selected.value = item
+  syncDeepLink(item.id)
   transcript.value = []
   groupSiblings.value = []
   hasMoreMessages.value = false
@@ -550,6 +566,7 @@ async function loadGroupSiblings(item: ChannelSessionItem) {
 
 function closeSession() {
   selected.value = null
+  syncDeepLink(null)
   transcript.value = []
   groupSiblings.value = []
 }
@@ -707,7 +724,9 @@ function downloadText(filename: string, content: string, mime: string) {
   document.body.appendChild(anchor)
   anchor.click()
   anchor.remove()
-  URL.revokeObjectURL(url)
+  // Revoking synchronously can cancel the download in browsers that start it
+  // asynchronously; the blob is small and the delay costs nothing.
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 function exportCSV() {
@@ -802,7 +821,7 @@ onMounted(async () => {
           void loadIdentities([res.data])
         }
       } catch {
-        MessagePlugin.error(t('console.channelSessions.loadFailed'))
+        MessagePlugin.error(t('console.channelSessions.deepLinkMissing'))
       }
     }
   }
@@ -910,7 +929,7 @@ onMounted(async () => {
 .cs-row__time {
   margin-left: auto;
   font-size: var(--app-text-xs);
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
 }
 .cs-row__title {
   margin-top: 4px;

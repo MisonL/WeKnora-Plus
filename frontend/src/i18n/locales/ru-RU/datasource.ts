@@ -480,6 +480,7 @@ export default {
       playgroundSuccess: 'Тест завершён ({ms}ms)',
       playgroundStopped: 'Тест остановлен',
       playgroundFailed: 'Тест API Playground не удался',
+      playgroundRateLimited: 'Ключ API достиг ограничения (HTTP 429). Повторите через {seconds} с.',
       loadFailed: 'Не удалось загрузить настройки API-интеграции',
       saveFailed: 'Не удалось сохранить настройки API-интеграции',
       saveSuccess: 'Настройки API-интеграции сохранены',

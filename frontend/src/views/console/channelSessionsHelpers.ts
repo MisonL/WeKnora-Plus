@@ -150,10 +150,20 @@ function exportMeta(opts: TranscriptExportOptions): Array<[string, string]> {
   ].filter(([, value]) => value) as Array<[string, string]>
 }
 
+// markdownMeta keeps a metadata value on one line and stops it from being
+// read as structure when the exported file is rendered (a title with a
+// newline or a leading # must not become a second heading).
+export function markdownMeta(value: string): string {
+  return value
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/([\\`*_{}\[\]<>#|])/g, '\\$1')
+    .trim()
+}
+
 export function buildTranscriptMarkdown(opts: TranscriptExportOptions): string {
-  const out: string[] = [`# ${opts.title || opts.sessionId}`, '']
+  const out: string[] = [`# ${markdownMeta(opts.title || opts.sessionId)}`, '']
   for (const [key, value] of exportMeta(opts)) {
-    out.push(`- ${key}: ${value}`)
+    out.push(`- ${key}: ${markdownMeta(value)}`)
   }
   out.push('', '---', '')
   for (const message of opts.messages) {

@@ -18,6 +18,7 @@ export default {
       copyLink: '复制链接',
       copied: '链接已复制',
       copyFailed: '复制失败，请手动复制地址栏链接',
+      deepLinkMissing: '链接中的会话不存在或无权访问',
       loadOlder: '载入更早的消息',
       badgeUnresolved: '未解析',
       groupChat: '群聊',

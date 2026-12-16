@@ -143,3 +143,15 @@ test('buildTranscriptJSON is parseable and drops undefined ids', () => {
   assert.equal(parsed.messages[0].content, 'hi')
   assert.ok(parsed.exported_at)
 })
+
+test('buildTranscriptMarkdown escapes metadata that would break structure', () => {
+  const md = buildTranscriptMarkdown({
+    title: 'a\n# b',
+    identity: '张三 <x>',
+    sessionId: 's1',
+    messages: [],
+  })
+  assert.ok(md.startsWith('# a \\# b'))
+  assert.ok(md.includes('- identity: 张三 \\<x\\>'))
+  assert.ok(!md.includes('\n# b'))
+})

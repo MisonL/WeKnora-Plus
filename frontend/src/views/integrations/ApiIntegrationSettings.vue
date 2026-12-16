@@ -1809,6 +1809,13 @@ async function ensurePlaygroundSignedToken() {
   playground.signed_token = resp.data.token
 }
 
+// The playground talks to the real API with the selected key, so a key at its
+// per-minute or 24h cap answers 429. Surface the wait instead of "HTTP 429".
+function playgroundRetrySeconds(resp: Response): number {
+  const raw = Number(resp.headers.get('Retry-After'))
+  return Number.isFinite(raw) && raw > 0 ? Math.ceil(raw) : 60
+}
+
 async function runPlayground() {
   if (!canRunPlayground.value) return
   const controller = new AbortController()
@@ -1843,6 +1850,11 @@ async function runPlayground() {
     playground.session_response = sessionPayload ? formatJSON(sessionPayload) : compactText(sessionRaw)
     if (!sessionResp.ok || sessionPayload?.success === false) {
       playground.session_status = 'failed'
+      if (sessionResp.status === 429) {
+        throw new Error(t('integrations.api.playgroundRateLimited', {
+          seconds: playgroundRetrySeconds(sessionResp),
+        }))
+      }
       throw new Error(sessionPayload?.message || sessionPayload?.error?.message || `HTTP ${sessionResp.status}`)
     }
     playground.session_status = 'success'
@@ -1866,6 +1878,11 @@ async function runPlayground() {
     })
     if (!chatResp.ok) {
       playground.chat_status = 'failed'
+      if (chatResp.status === 429) {
+        throw new Error(t('integrations.api.playgroundRateLimited', {
+          seconds: playgroundRetrySeconds(chatResp),
+        }))
+      }
       const body = await readResponseBody(chatResp)
       playground.stream_output = body
       throw new Error(body || `HTTP ${chatResp.status}`)

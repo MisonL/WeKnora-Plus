@@ -19,7 +19,9 @@
 - 超限响应：HTTP 429，`Retry-After`（每分钟超限 60 秒、每日超限 3600 秒），
   响应体 `{"error": "..."}` 与现有网关一致。
 - 平台级 API Key 不受密钥级限额影响（由运维控制台管理）。
-- 轮换密钥（rotate）沿用原密钥的全部配置，包括两项限额。
+- 轮换密钥（rotate）沿用原密钥的全部配置，包括两项限额；旧密钥吊销与新密钥创建在
+  同一数据库事务内完成。轮换产生新的 `KeyID`，该 key 的分钟/滚动 24 小时计数随之
+  从零开始（配额不是按租户共享）。
 
 ## 实现
 
@@ -31,7 +33,9 @@
   （`AllowFileServeAPIKey` 之后），因此无权限路由不会消耗额度，且两处共享同一份
   分钟/日额度（含无 Redis 时的进程内兜底计数）；JWT 请求直接放行。
 - 限流器复用 `internal/ratelimit`（Redis 滑动窗口 + 进程内兜底），Redis 不可用时
-  退化为单实例内存计数。
+  退化为单实例内存计数。两项预算先检查（`WouldAllow`，不记账）再扣额，因此被日配额
+  拒绝的请求不消耗分钟槽，反之亦然；只有并发争抢最后一个槽时才会花掉一项后被另一项
+  拒绝。共享限流器不自建清理 goroutine：本地兜底条目由请求路径最多每分钟清理一次。
 - Redis 键前缀包含 `WEKNORA_REDIS_NAMESPACE`（设置时追加为
   `apikey:ratelimit:min:<ns>:<keyId>` / `apikey:quota:day:<ns>:<keyId>`），多个部署
   共用同一 Redis 时不会因数字 key ID 相同而互相占用额度。
@@ -46,7 +50,8 @@
 ## 测试
 
 - `internal/middleware`：无 scope/无限额放行；每分钟与每日超限返回 429 与
-  `Retry-After`；不同密钥额度互不影响。
+  `Retry-After`；不同密钥额度互不影响；日配额拒绝不消耗分钟槽（本地与 Redis 两条
+  路径各一条用例）。
 - `internal/router`：`/files` 第二次请求返回 429 且带 `Retry-After`（`router_files_test.go`）。
 - `internal/handler`：限额取值边界校验。
 - `internal/application/service`：创建、更新、轮换携带限额。

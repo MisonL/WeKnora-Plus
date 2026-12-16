@@ -45,7 +45,7 @@
             :loading="memberLoading"
             :options="memberOptions"
             :placeholder="t('knowledgeEditor.access.searchPlaceholder')"
-            @search="searchMembers"
+            @search="onMemberSearch"
           />
           <t-select v-model="selectedPermission" class="kb-access-add__permission">
             <t-option value="viewer" :label="t('knowledgeEditor.access.permissionViewer')" />
@@ -98,7 +98,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { DialogPlugin, MessagePlugin } from 'tdesign-vue-next'
 
@@ -132,7 +132,7 @@ const selectedPermission = ref<KBGrantPermission>('viewer')
 const adding = ref(false)
 
 function grantLabel(grant: KBAccessGrant): string {
-  if (grant.username && grant.email) return `${grant.username}（${grant.email}）`
+  if (grant.username && grant.email) return `${grant.username} (${grant.email})`
   return grant.username || grant.email || grant.user_id
 }
 
@@ -198,6 +198,21 @@ function onModeChange(value: unknown) {
 }
 
 let memberSearchSeq = 0
+let memberSearchTimer: ReturnType<typeof setTimeout> | undefined
+
+// Typing re-queries the directory on every keystroke otherwise; debounce keeps
+// it to one request per pause. Programmatic reloads call searchMembers directly.
+function onMemberSearch(keyword: string) {
+  if (memberSearchTimer) clearTimeout(memberSearchTimer)
+  memberSearchTimer = setTimeout(() => {
+    memberSearchTimer = undefined
+    void searchMembers(keyword)
+  }, 250)
+}
+
+onBeforeUnmount(() => {
+  if (memberSearchTimer) clearTimeout(memberSearchTimer)
+})
 
 async function searchMembers(keyword: string) {
   const tenantId = authStore.effectiveTenantId
@@ -214,7 +229,7 @@ async function searchMembers(keyword: string) {
         value: member.user_id,
         label:
           member.username && member.email
-            ? `${member.username}（${member.email}）`
+            ? `${member.username} (${member.email})`
             : member.username || member.email || member.user_id,
       }))
   } catch {

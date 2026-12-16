@@ -34,6 +34,21 @@ end
 return 0
 `)
 
+// rateLimitPeekScript prunes expired ZSET members and reports whether the key
+// still has room, without recording a hit.
+var rateLimitPeekScript = redis.NewScript(`
+local key     = KEYS[1]
+local now     = tonumber(ARGV[1])
+local window  = tonumber(ARGV[2])
+local maxReq  = tonumber(ARGV[3])
+
+redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
+if redis.call('ZCARD', key) < maxReq then
+    return 1
+end
+return 0
+`)
+
 // Limiter enforces per-key sliding-window limits. max is evaluated per Allow
 // call so callers (e.g. embed channels) can vary budgets without rebuilding
 // the limiter.
@@ -102,10 +117,46 @@ func (l *Limiter) redisAllow(ctx context.Context, key string, max int) (bool, er
 	return result == 1, nil
 }
 
+// WouldAllow reports whether key has room for another hit without recording
+// one. It lets a caller check several budgets before spending any of them;
+// the answer is only a snapshot, so a concurrent request can still take the
+// last slot before a following Allow.
+func (l *Limiter) WouldAllow(ctx context.Context, key string, limit int) bool {
+	if limit <= 0 {
+		return true
+	}
+	if l.redis != nil {
+		allowed, err := l.redisWouldAllow(ctx, key, limit)
+		if err == nil {
+			return allowed
+		}
+	}
+	return l.local.wouldAllow(key, l.window, limit)
+}
+
+func (l *Limiter) redisWouldAllow(ctx context.Context, key string, limit int) (bool, error) {
+	redisKey := l.keyPrefix + key
+	result, err := rateLimitPeekScript.Run(ctx, l.redis,
+		[]string{redisKey},
+		time.Now().UnixMilli(), l.window.Milliseconds(), limit,
+	).Int64()
+	if err != nil {
+		return false, err
+	}
+	return result == 1, nil
+}
+
 // StartCleanup runs periodic eviction for the local fallback map. No-op when
 // only Redis is in use, but cheap to call either way.
 func (l *Limiter) StartCleanup(stopCh <-chan struct{}) {
 	l.local.startCleanup(l.window, stopCh)
+}
+
+// CleanupExpired evicts local entries whose hits have all expired. Long-lived
+// limiters shared by the whole process call it opportunistically instead of
+// owning a cleanup goroutine that needs a shutdown hook.
+func (l *Limiter) CleanupExpired() {
+	l.local.cleanup(l.window)
 }
 
 type localEntry struct {
@@ -123,6 +174,14 @@ func newLocalLimiter() *localLimiter {
 }
 
 func (l *localLimiter) allow(key string, window time.Duration, max int) bool {
+	return l.check(key, window, max, true)
+}
+
+func (l *localLimiter) wouldAllow(key string, window time.Duration, limit int) bool {
+	return l.check(key, window, limit, false)
+}
+
+func (l *localLimiter) check(key string, window time.Duration, limit int, record bool) bool {
 	now := time.Now()
 	cutoff := now.Add(-window)
 
@@ -145,11 +204,13 @@ func (l *localLimiter) allow(key string, window time.Duration, max int) bool {
 		}
 		entry.timestamps = valid
 
-		if len(entry.timestamps) >= max {
+		if len(entry.timestamps) >= limit {
 			entry.mu.Unlock()
 			return false
 		}
-		entry.timestamps = append(entry.timestamps, now)
+		if record {
+			entry.timestamps = append(entry.timestamps, now)
+		}
 		entry.mu.Unlock()
 		return true
 	}
@@ -164,28 +225,35 @@ func (l *localLimiter) startCleanup(window time.Duration, stopCh <-chan struct{}
 	for {
 		select {
 		case <-ticker.C:
-			// Evict against the limiter's own window, not a hardcoded minute,
-			// so non-minute limiters (e.g. a per-day cap) are not dropped early.
-			cutoff := time.Now().Add(-window)
-			l.entries.Range(func(key, val any) bool {
-				entry := val.(*localEntry)
-				entry.mu.Lock()
-				allExpired := true
-				for _, t := range entry.timestamps {
-					if t.After(cutoff) {
-						allExpired = false
-						break
-					}
-				}
-				if allExpired {
-					entry.deleted = true
-					l.entries.Delete(key)
-				}
-				entry.mu.Unlock()
-				return true
-			})
+			l.cleanup(window)
 		case <-stopCh:
 			return
 		}
 	}
+}
+
+func (l *localLimiter) cleanup(window time.Duration) {
+	if window <= 0 {
+		window = time.Minute
+	}
+	// Evict against the limiter's own window, not a hardcoded minute, so
+	// non-minute limiters (e.g. a per-day cap) are not dropped early.
+	cutoff := time.Now().Add(-window)
+	l.entries.Range(func(key, val any) bool {
+		entry := val.(*localEntry)
+		entry.mu.Lock()
+		allExpired := true
+		for _, t := range entry.timestamps {
+			if t.After(cutoff) {
+				allExpired = false
+				break
+			}
+		}
+		if allExpired {
+			entry.deleted = true
+			l.entries.Delete(key)
+		}
+		entry.mu.Unlock()
+		return true
+	})
 }

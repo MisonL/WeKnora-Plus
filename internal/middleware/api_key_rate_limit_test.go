@@ -199,3 +199,52 @@ func TestAPIKeyRateLimitRedisKeysCarryNamespace(t *testing.T) {
 	}
 	t.Fatalf("expected namespaced redis key %q, got %v", want, mini.Keys())
 }
+
+// dailyRejectionKeepsMinuteBudget drives one limiter whose daily quota is
+// raised after a daily rejection. If the rejected request had spent a minute
+// slot, the minute budget would run out one request early.
+func dailyRejectionKeepsMinuteBudget(t *testing.T, redisClient *redis.Client) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	scope := types.TenantAPIKeyScope{KeyID: 31, RateLimitPerMinute: 3, DailyQuota: 1}
+	limiter := NewAPIKeyRateLimiters(redisClient)
+	r := gin.New()
+	r.Use(withAPIKeyScope(&scope))
+	r.GET("/x", limiter.Middleware(), func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	if w := requestRateLimited(r); w.Code != http.StatusOK {
+		t.Fatalf("first request status = %d, want 200", w.Code)
+	}
+	rejected := requestRateLimited(r)
+	if rejected.Code != http.StatusTooManyRequests {
+		t.Fatalf("second request status = %d, want 429 for the daily quota", rejected.Code)
+	}
+	if got := rejected.Header().Get("Retry-After"); got != "3600" {
+		t.Fatalf("Retry-After = %q, want 3600", got)
+	}
+
+	scope.DailyQuota = 10
+	for i := 0; i < 2; i++ {
+		if w := requestRateLimited(r); w.Code != http.StatusOK {
+			t.Fatalf(
+				"request after daily rejection %d status = %d, want 200: "+
+					"a daily-rejected call must not spend a minute slot", i+1, w.Code,
+			)
+		}
+	}
+	if w := requestRateLimited(r); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429 once the minute budget is exhausted", w.Code)
+	}
+}
+
+func TestAPIKeyRateLimitDailyRejectionKeepsMinuteBudget(t *testing.T) {
+	dailyRejectionKeepsMinuteBudget(t, nil)
+}
+
+func TestAPIKeyRateLimitRedisDailyRejectionKeepsMinuteBudget(t *testing.T) {
+	t.Setenv("WEKNORA_REDIS_NAMESPACE", "")
+	mini := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mini.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	dailyRejectionKeepsMinuteBudget(t, client)
+}

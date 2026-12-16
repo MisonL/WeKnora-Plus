@@ -982,6 +982,7 @@ export default {
       playgroundSuccess: 'Test completed ({ms}ms)',
       playgroundStopped: 'Test stopped',
       playgroundFailed: 'API Playground test failed',
+      playgroundRateLimited: 'This API key hit its rate limit (HTTP 429). Retry in {seconds} seconds.',
       loadFailed: 'Failed to load API integration settings',
       saveFailed: 'Failed to save API integration settings',
       saveSuccess: 'API integration settings saved',

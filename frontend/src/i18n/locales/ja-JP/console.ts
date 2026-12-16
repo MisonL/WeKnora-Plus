@@ -18,6 +18,7 @@ export default {
       copyLink: 'リンクをコピー',
       copied: 'リンクをコピーしました',
       copyFailed: 'コピーに失敗しました。アドレスバーのリンクを手動でコピーしてください',
+      deepLinkMissing: 'リンク先のセッションが存在しないか、アクセス権がありません',
       loadOlder: '前のメッセージを読み込む',
       badgeUnresolved: '未解決',
       groupChat: 'グループ',

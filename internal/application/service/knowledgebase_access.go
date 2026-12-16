@@ -28,10 +28,10 @@ func kbReadPermissions(
 // a KB writable.
 //
 // The caller must also be allowed to write KB content at all, as on the HTTP
-// write routes: Contributor+ (a tenant Viewer, and the IM, embed and MCP
-// endpoint principals that run as Viewer, stay read-only), or for a scoped API
-// key the ingest capability, as in access.RequireKBWrite. roleEnforced mirrors
-// the RBAC rollout switch, under which role checks only log.
+// write routes: Contributor+ (a tenant Viewer stays read-only), or for a scoped
+// API key the ingest capability, as in access.RequireKBWrite. Embed visitors
+// stay read-only even when RBAC is not enforced. roleEnforced mirrors the RBAC
+// rollout switch, under which role checks only log.
 //
 // KB metadata is loaded from lookup; a load failure fails closed (no writable
 // KBs) instead of treating every target as a same-tenant workspace KB.
@@ -48,6 +48,10 @@ func kbWritableIDs(
 		if !scope.FullAccess && !scope.HasCapability(types.APIKeyCapabilityIngest) {
 			return nil
 		}
+	} else if types.PrincipalAuthSourceFromContext(ctx) == types.AuthSourceEmbed {
+		// Embed visitors are read-only regardless of the RBAC rollout switch:
+		// the role check below is skipped when RBAC is not enforced.
+		return nil
 	} else if roleEnforced && !caller.Role.HasPermission(types.TenantRoleContributor) {
 		return nil
 	}

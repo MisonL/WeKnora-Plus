@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/ratelimit"
@@ -33,26 +34,45 @@ func apiKeyLimitPrefix(base string) string {
 // enforces API-key budgets (/api/v1 and /files): the local no-Redis fallback
 // keeps its state per limiter instance, so two independently built instances
 // would each allow the full budget and let a key exceed its combined quota.
+// It owns no goroutine; expired local entries are swept inline at most once
+// per cleanup interval.
 type APIKeyRateLimiters struct {
-	minute *ratelimit.Limiter
-	daily  *ratelimit.Limiter
+	minute    *ratelimit.Limiter
+	daily     *ratelimit.Limiter
+	lastSweep atomic.Int64
 }
 
-// NewAPIKeyRateLimiters builds the shared limiters and starts their local
-// cleanup loops.
+// NewAPIKeyRateLimiters builds the shared limiters.
 func NewAPIKeyRateLimiters(redisClient *redis.Client) *APIKeyRateLimiters {
-	minute := ratelimit.New(redisClient, apiKeyLimitPrefix(apiKeyMinuteLimitKeyPrefix), time.Minute, "")
-	daily := ratelimit.New(redisClient, apiKeyLimitPrefix(apiKeyDailyLimitKeyPrefix), 24*time.Hour, "")
-	stopCh := make(chan struct{})
-	go minute.StartCleanup(stopCh)
-	go daily.StartCleanup(stopCh)
-	return &APIKeyRateLimiters{minute: minute, daily: daily}
+	return &APIKeyRateLimiters{
+		minute: ratelimit.New(redisClient, apiKeyLimitPrefix(apiKeyMinuteLimitKeyPrefix), time.Minute, ""),
+		daily:  ratelimit.New(redisClient, apiKeyLimitPrefix(apiKeyDailyLimitKeyPrefix), 24*time.Hour, ""),
+	}
+}
+
+// sweepLocal evicts expired local entries at most once per cleanup interval.
+func (l *APIKeyRateLimiters) sweepLocal() {
+	now := time.Now().UnixNano()
+	last := l.lastSweep.Load()
+	if now-last < int64(time.Minute) {
+		return
+	}
+	if !l.lastSweep.CompareAndSwap(last, now) {
+		return
+	}
+	l.minute.CleanupExpired()
+	l.daily.CleanupExpired()
 }
 
 // Middleware enforces the per-key budgets stored on the key row. It runs
 // after Auth (which puts the scope in the context) and after the API-key gate
 // (so a route the key may not use never consumes budget). JWT principals and
 // keys without limits pass straight through.
+//
+// Both budgets are peeked before either is spent, so a request rejected by the
+// daily quota does not consume a minute slot (and vice versa). Only a
+// concurrent request racing for the last slot can spend one budget and fail
+// the other.
 //
 // The daily quota is a rolling 24-hour window rather than a calendar day: it
 // cannot be reset by firing a burst just after midnight, and it needs no
@@ -65,13 +85,22 @@ func (l *APIKeyRateLimiters) Middleware() gin.HandlerFunc {
 			return
 		}
 		key := strconv.FormatUint(scope.KeyID, 10)
-		if scope.RateLimitPerMinute > 0 &&
-			!l.minute.Allow(c.Request.Context(), key, scope.RateLimitPerMinute) {
+		ctx := c.Request.Context()
+		l.sweepLocal()
+		if scope.DailyQuota > 0 && !l.daily.WouldAllow(ctx, key, scope.DailyQuota) {
+			abortAPIKeyRateLimited(c, "daily quota exceeded", time.Hour)
+			return
+		}
+		if scope.RateLimitPerMinute > 0 && !l.minute.WouldAllow(ctx, key, scope.RateLimitPerMinute) {
 			abortAPIKeyRateLimited(c, "rate limit exceeded", time.Minute)
 			return
 		}
-		if scope.DailyQuota > 0 && !l.daily.Allow(c.Request.Context(), key, scope.DailyQuota) {
+		if scope.DailyQuota > 0 && !l.daily.Allow(ctx, key, scope.DailyQuota) {
 			abortAPIKeyRateLimited(c, "daily quota exceeded", time.Hour)
+			return
+		}
+		if scope.RateLimitPerMinute > 0 && !l.minute.Allow(ctx, key, scope.RateLimitPerMinute) {
+			abortAPIKeyRateLimited(c, "rate limit exceeded", time.Minute)
 			return
 		}
 		c.Next()
