@@ -2,13 +2,13 @@
 
 > 2026-11-10 确立分叉方针：从"少量向上游提 PR"转为**独立分叉开发 + 定期同步上游**。
 > 2026-11-12 重构为单一工作区，并压缩自有历史、固化本节流程。
-> 2026-12-03 对外 fork 名改为 **WeKnora-Plus**；Nora 只是业务/部署代号（`/opt/nora`、`nora.qdama.cn`、compose 项目 `nora`、`NORA_IMAGE_TAG`），不再作为 fork 名称。
+> 2026-12-03 对外 fork 名改为 **WeKnora-Plus**；Nora 只是业务/部署代号（`<deploy-root>`、`nora.example.com`、compose 项目 `nora`、`NORA_IMAGE_TAG`），不再作为 fork 名称。
 
 ## 一、仓库与分支
 
 | 位置 | 用途 |
 |---|---|
-| `/Volumes/Work/code/WeKnora` | **唯一工作树**，停在 `main` |
+| `<workspace-root>/code/WeKnora` | **唯一工作树**，停在 `main` |
 | `origin` = `github.com/MisonL/WeKnora-Plus` | 自己的 fork（public），远端只有 `main` 和发布/留档 tag（`nora/sts` 已于 2026-11-14 删除） |
 | `upstream` = `github.com/Tencent/WeKnora` | 上游 |
 

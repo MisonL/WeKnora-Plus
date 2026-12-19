@@ -127,6 +127,63 @@ func newStorageMigrationTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+func TestMigrateLegacyStorageBackendsRefreshesECSRoleAliasFromEnvironment(t *testing.T) {
+	for name, value := range map[string]string{
+		"STORAGE_TYPE":                "oss",
+		"OSS_ENDPOINT":                "oss-cn-hangzhou.aliyuncs.com",
+		"OSS_REGION":                  "cn-hangzhou",
+		"OSS_BUCKET_NAME":             "environment-bucket",
+		"OSS_ACCESS_KEY":              "",
+		"OSS_SECRET_KEY":              "",
+		"OSS_AUTH_TYPE":               types.OSSAuthTypeECSRAMRole,
+		"OSS_ROLE_ARN":                "",
+		"OSS_ROLE_SESSION_NAME":       "",
+		"OSS_ROLE_SESSION_EXPIRATION": "",
+		"OSS_STS_ENDPOINT":            "",
+		"OSS_POLICY":                  "",
+		"OSS_EXTERNAL_ID":             "",
+		"OSS_ROLE_EXTERNAL_ID":        "",
+		"OSS_PRESIGN_TTL_SECONDS":     "",
+	} {
+		t.Setenv(name, value)
+	}
+
+	db := newStorageMigrationTestDB(t)
+	legacy := &types.StorageEngineConfig{
+		DefaultProvider: "oss",
+		OSS: &types.OSSEngineConfig{
+			Endpoint: "oss-cn-hangzhou.aliyuncs.com", Region: "cn-hangzhou",
+			AccessKey: "legacy-access-key", SecretKey: "legacy-secret-key", BucketName: "legacy-bucket",
+		},
+	}
+	legacyValue, err := legacy.Value()
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(
+		"INSERT INTO tenants(id, name, storage_engine_config) VALUES (?, ?, ?)",
+		7, "workspace", legacyValue).Error)
+
+	alias := &types.StorageBackend{
+		TenantID: 7, Name: "System OSS", Provider: "oss",
+		Config: types.StorageBackendConfig{
+			Endpoint: "old-environment-endpoint", Region: "old-region", BucketName: "old-bucket",
+			AuthType: types.OSSAuthTypeECSRAMRole,
+		},
+		Source: types.StorageBackendSourceEnv, Status: types.StorageBackendStatusActive,
+		LegacyAlias: true,
+	}
+	require.NoError(t, db.Create(alias).Error)
+
+	migrateLegacyStorageBackends(db)
+
+	var refreshed types.StorageBackend
+	require.NoError(t, db.First(&refreshed, "id = ?", alias.ID).Error)
+	assert.Equal(t, types.StorageBackendSourceEnv, refreshed.Source)
+	assert.Equal(t, types.OSSAuthTypeECSRAMRole, refreshed.Config.AuthType)
+	assert.Equal(t, "environment-bucket", refreshed.Config.BucketName)
+	assert.Empty(t, refreshed.Config.AccessKeyID)
+	assert.Empty(t, refreshed.Config.SecretAccessKey)
+}
+
 // Todo #8: a KB whose backend binding is unset must follow the workspace's
 // explicit default backend, not its provider column. The provider column can
 // be rewritten to "local" by a partial-update bug (#5204 class); trusting it

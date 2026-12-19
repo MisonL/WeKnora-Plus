@@ -18,7 +18,7 @@
 #   sudo cp -a /opt/app/config /opt/app-stg/config
 #   # copy docker-compose.yml and this file from the repo, then:
 #   sudo -E env APP_PORT=127.0.0.1:8001 FRONTEND_PORT=8002 \
-#        OSS_PATH_PREFIX=weknora-stg/ OSS_ROLE_SESSION_NAME=weknora-stg \
+#        OSS_PATH_PREFIX=staging/ \
 #     docker compose -p app-stg \
 #       -f docker-compose.yml \
 #       -f deploy/nora/docker-compose.staging.yml up -d
@@ -39,8 +39,8 @@
 #     cannot collide with the running production containers.
 #   - Volumes and the compose network are project-scoped (app-stg_*), so no
 #     shared state with the production project is possible.
-#   - OSS objects go under OSS_PATH_PREFIX with a distinct
-#     OSS_ROLE_SESSION_NAME so rehearsal artifacts are easy to find and clean.
+#   - OSS objects go under OSS_PATH_PREFIX so rehearsal artifacts are easy to
+#     find and clean.
 services:
   frontend:
     image: weknora-ui:${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r40}
@@ -74,8 +74,8 @@ services:
       # the shared production .env. Leave empty when no relay is needed.
       - SSRF_WHITELIST=${SSRF_WHITELIST:-}
       # ---- OSS/STS rehearsal -------------------------------------------
-      # The base compose only forwards the eight legacy OSS_* variables, and
-      # staging shares production's .env through a symlink, so the role
+      # The base compose forwards OSS_* variables, and staging shares the
+      # production .env through a symlink, so the role
       # variables cannot come from the file without editing production. They
       # are set here instead; only the caller AK/SK and the account-specific
       # identifiers are interpolated from the shell so no secret or account
@@ -86,15 +86,21 @@ services:
       - STORAGE_TYPE=${STORAGE_TYPE:-}
       - OSS_AUTH_TYPE=${OSS_AUTH_TYPE:-}
       - OSS_ROLE_ARN=${OSS_ROLE_ARN:-}
-      - OSS_ROLE_SESSION_NAME=${OSS_ROLE_SESSION_NAME:-weknora-stg}
-      - OSS_ROLE_SESSION_EXPIRATION=${OSS_ROLE_SESSION_EXPIRATION:-3600}
+      - OSS_ROLE_SESSION_NAME=${OSS_ROLE_SESSION_NAME:-}
+      - OSS_ROLE_SESSION_EXPIRATION=${OSS_ROLE_SESSION_EXPIRATION:-}
       - OSS_ENDPOINT=${OSS_ENDPOINT:-}
       - OSS_REGION=${OSS_REGION:-}
       - OSS_BUCKET_NAME=${OSS_BUCKET_NAME:-}
-      - OSS_PATH_PREFIX=${OSS_PATH_PREFIX:-weknora-stg/}
+      - OSS_PATH_PREFIX=${OSS_PATH_PREFIX:-staging/}
       - OSS_PRESIGN_TTL_SECONDS=${OSS_PRESIGN_TTL_SECONDS:-3000}
       - OSS_ACCESS_KEY=${OSS_ACCESS_KEY:-}
       - OSS_SECRET_KEY=${OSS_SECRET_KEY:-}
+      - OSS_ECS_ROLE_NAME=${OSS_ECS_ROLE_NAME:-}
+      - OSS_IMDS_ENDPOINT=${OSS_IMDS_ENDPOINT:-}
+      - OSS_IMDS_ALLOW_V1=${OSS_IMDS_ALLOW_V1:-}
+      - OSS_STS_ENDPOINT=${OSS_STS_ENDPOINT:-}
+      - OSS_POLICY=${OSS_POLICY:-}
+      - OSS_EXTERNAL_ID=${OSS_EXTERNAL_ID:-}
   docreader:
     image: ${DOCREADER_IMAGE:-docker.m.daocloud.io/wechatopenai/weknora-docreader:v0.9.0}
     pull_policy: never

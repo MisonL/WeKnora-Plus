@@ -51,6 +51,24 @@ func TestStorageBackendFromEnvironment(t *testing.T) {
 	assert.Equal(t, "bucket", backend.Config.BucketName)
 }
 
+func TestStorageBackendFromEnvironmentCarriesECSRoleAuthWithoutStaticKeys(t *testing.T) {
+	t.Setenv("STORAGE_TYPE", "oss")
+	t.Setenv("OSS_ENDPOINT", "oss-cn-hangzhou.aliyuncs.com")
+	t.Setenv("OSS_REGION", "cn-hangzhou")
+	t.Setenv("OSS_BUCKET_NAME", "bucket")
+	t.Setenv("OSS_ACCESS_KEY", "")
+	t.Setenv("OSS_SECRET_KEY", "")
+	t.Setenv("OSS_AUTH_TYPE", OSSAuthTypeECSRAMRole)
+	t.Setenv("OSS_ROLE_ARN", "")
+
+	backend := StorageBackendFromEnvironment(42)
+	require.NotNil(t, backend)
+	assert.Equal(t, OSSAuthTypeECSRAMRole, backend.Config.AuthType)
+	assert.Empty(t, backend.Config.AccessKeyID)
+	assert.Empty(t, backend.Config.SecretAccessKey)
+	require.NoError(t, backend.Validate())
+}
+
 func TestStorageBackendRejectsTraversingPathPrefix(t *testing.T) {
 	backend := &StorageBackend{
 		TenantID: 1, Name: "unsafe", Provider: "local",

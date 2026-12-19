@@ -46,7 +46,7 @@ func TestRotateAPIKeyReturnsTheNewSecret(t *testing.T) {
 	svc := &rotateKeyServiceStub{result: &interfaces.TenantAPIKeyCreateResult{
 		APIKey: &types.TenantAPIKey{
 			ID: 9, TenantID: &tenantID, ScopeType: types.APIKeyScopeTenant,
-			Name: "exam-core", Capabilities: types.StringArray{"retrieve", "chat"},
+			Name: "example-project", Capabilities: types.StringArray{"retrieve", "chat"},
 		},
 		Token: "sk-new-secret",
 	}}
@@ -56,7 +56,7 @@ func TestRotateAPIKeyReturnsTheNewSecret(t *testing.T) {
 
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), `"token":"sk-new-secret"`)
-	assert.Contains(t, rec.Body.String(), `"name":"exam-core"`)
+	assert.Contains(t, rec.Body.String(), `"name":"example-project"`)
 	assert.Equal(t, [2]uint64{42, 7}, svc.lastArg, "the handler must pass the path workspace and key")
 }
 

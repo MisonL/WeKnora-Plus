@@ -2,8 +2,8 @@
 
 - 状态：implemented（随 r40 发布）
 - 日期：2026-12-14
-- 负责人：梁明森
-- 关联：`tools/agent-history`（临时只读看板 nora-history，需求原型来源）
+- 负责人：维护者
+- 关联：`tools/agent-history`（临时只读看板 history dashboard，需求原型来源）
 
 ## 1. 背景与目标
 
@@ -12,7 +12,7 @@
 只是「顺带能看到」：侧边栏按平台分文件夹，管理员能点开历史；但没有发送人身份、
 没有按人/时间/单群聊筛选、没有正文检索和导出。
 
-临时看板 `nora-history`（NORA01 上的独立服务）补齐了这些运维真正需要的能⼒。本规格
+临时看板 `history dashboard`（production-host 上的独立服务）补齐了这些运维真正需要的能⼒。本规格
 讨论怎样把这些能⼒按产品方式做进 WeKnora，最终下线临时服务。
 
 目标：

@@ -87,11 +87,12 @@ func (b *StorageBackend) Validate() error {
 	default:
 		return errors.NewValidationError(fmt.Sprintf("unsupported storage backend source: %q", b.Source))
 	}
-	// Role credentials may only come from the environment snapshot. This is a
-	// whitelist (not an equality check against "user") so that any future or
-	// misspelled source cannot slip a role config through.
-	if NormalizeOSSAuthType(b.Config.AuthType) == OSSAuthTypeRAMRoleARN && b.Source != StorageBackendSourceEnv {
-		return errors.NewValidationError("oss ram_role_arn is only allowed on the environment storage backend")
+	// Environment-bound role credentials must not be supplied by workspace
+	// configuration. This is a whitelist so an unrecognized source cannot slip
+	// a role config through.
+	authType := NormalizeOSSAuthType(b.Config.AuthType)
+	if (authType == OSSAuthTypeRAMRoleARN || authType == OSSAuthTypeECSRAMRole) && b.Source != StorageBackendSourceEnv {
+		return errors.NewValidationError("oss role authentication is only allowed on the environment storage backend")
 	}
 	return b.Config.ValidateForProvider(b.Provider)
 }
@@ -123,7 +124,8 @@ type StorageBackendConfig struct {
 	TempBucketName  string `json:"temp_bucket_name,omitempty"`
 	TempRegion      string `json:"temp_region,omitempty"`
 	// OSS RAM role authentication (aliyun only). AuthType is empty or
-	// "access_key" for static credentials; "ram_role_arn" enables STS.
+	// "access_key" for static credentials; "ram_role_arn" uses a caller key
+	// for STS; "ecs_ram_role" uses ECS instance metadata credentials.
 	AuthType              string `json:"auth_type,omitempty"`
 	RoleARN               string `json:"role_arn,omitempty"`
 	RoleSessionName       string `json:"role_session_name,omitempty"`
@@ -242,6 +244,17 @@ func (c StorageBackendConfig) ValidateForProvider(provider string) error {
 				if err := required(name, value); err != nil {
 					return err
 				}
+			}
+			return ValidateOSSRoleAuth(c.RoleARN, c.RoleSessionName, c.STSEndpoint, c.Policy, c.RoleSessionExpiration)
+		case OSSAuthTypeECSRAMRole:
+			if c.AccessKeyID != "" || c.SecretAccessKey != "" {
+				return errors.NewValidationError("oss access_key_id and secret_access_key must be empty when auth_type=ecs_ram_role")
+			}
+			if strings.TrimSpace(c.RoleARN) == "" {
+				if c.RoleSessionName != "" || c.STSEndpoint != "" || c.Policy != "" || c.ExternalID != "" || c.RoleSessionExpiration != 0 {
+					return errors.NewValidationError("oss role parameters require role_arn when auth_type=ecs_ram_role")
+				}
+				return nil
 			}
 			return ValidateOSSRoleAuth(c.RoleARN, c.RoleSessionName, c.STSEndpoint, c.Policy, c.RoleSessionExpiration)
 		case OSSAuthTypeAccessKey:

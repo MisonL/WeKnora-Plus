@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### New
+
+- **Administrators can see which storage credential the deployment uses** — the system administration page gains a read-only storage credential panel: it shows the authentication mode in effect (static AccessKey, RAM role, or ECS instance role), whether the role credentials are complete, how long the cached credential still lasts, and whether credential refreshes are succeeding, including the last error code when they are not. The panel changes nothing and never shows keys, tokens, role identifiers or bucket names.
+- **OSS can use ECS instance RAM-role credentials** — Set `OSS_AUTH_TYPE=ecs_ram_role` on an ECS deployment to obtain temporary credentials from IMDSv2, without storing an AccessKey or SecretKey. The role may be selected automatically when the instance reports exactly one role, or set with `OSS_ECS_ROLE_NAME`; an optional `OSS_ROLE_ARN` can assume a narrower role using the instance credentials. IMDSv1 remains disabled unless explicitly enabled, metadata expiration controls refresh and presigned URL lifetime, and workspace storage configuration cannot select this environment identity.
+
+### Improved
+
+- **Infrastructure examples are portable** — Public runbooks, specs and test fixtures use neutral host, path and contact placeholders instead of machine-specific values.
+
 ## [WeKnora-Plus r41] - 2026-12-16
 
 ### Improved
@@ -351,7 +362,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- **Fork renamed to WeKnora-Plus** — the public fork, repository links, UI/desktop titles, CLI help, Helm metadata, cloud-image default source and package metadata now use WeKnora-Plus. Nora remains the internal deployment name (`/opt/nora`, `nora.qdama.cn`, compose project `nora`, `NORA_IMAGE_TAG`); the Go module, `weknora` command, chart name, image repository names and database/container names are unchanged.
+- **Fork renamed to WeKnora-Plus** — the public fork, repository links, UI/desktop titles, CLI help, Helm metadata, cloud-image default source and package metadata now use WeKnora-Plus. Nora remains the internal deployment name (`<deploy-root>`, `nora.example.com`, compose project `nora`, `NORA_IMAGE_TAG`); the Go module, `weknora` command, chart name, image repository names and database/container names are unchanged.
 - **Single release identity** — `VERSION` stays the upstream baseline, `UPSTREAM_COMMIT` records the baseline commit, and `RELEASE_TAG` records the fork tag. Builds inject the full `weknora-plus-v0.9.1-r34` tag, the `0.9.1-r34` release version, the upstream version/commit and the full 40-character commit SHA into `/system/info`, OCI labels and frontend version display. `scripts/validate-release.sh` checks tag grammar, rN monotonicity, `RELEASE_TAG`/`VERSION` consistency, the release ledger and migration diffs.
 - **Release automation** — Docker image and Lite/desktop workflows trigger on `weknora-plus-v*`; release tags produce the matching image tag and `latest`, while rc tags only produce candidates and real tags publish GitHub Releases. The desktop updater reads fork releases and compares upstream `X.Y.Z` plus the rN sequence, so `0.9.1` upgrades to `0.9.1-r34`; clients older than r34 need one manual download.
 - **License bundle** — added the root `NOTICE` (WeKnora-Plus contributors), included it in app/Lite/desktop bundles, copied the bundle into the UI (`/licenses/`) and docreader (`/app/licenses/`) images, and added OCI `licenses=MIT`. npm and docreader Python dependency licenses are checked against allowlists; jszip uses its MIT option.

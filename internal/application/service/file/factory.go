@@ -154,10 +154,14 @@ func NewFileServiceFromStorageConfig(
 			return nil, p, fmt.Errorf("incomplete oss config")
 		}
 		authType := types.NormalizeOSSAuthType(sec.OSS.AuthType)
-		if authType == types.OSSAuthTypeRAMRoleARN && source != types.StorageBackendSourceEnv {
-			return nil, p, fmt.Errorf("%w: oss ram_role_arn is only allowed on the environment storage backend", ErrStorageRoleNotAllowed)
+		if (authType == types.OSSAuthTypeRAMRoleARN || authType == types.OSSAuthTypeECSRAMRole) && source != types.StorageBackendSourceEnv {
+			return nil, p, fmt.Errorf("%w: oss role authentication is only allowed on the environment storage backend", ErrStorageRoleNotAllowed)
 		}
-		if sec.OSS.AccessKey == "" || sec.OSS.SecretKey == "" {
+		if authType == types.OSSAuthTypeECSRAMRole {
+			if sec.OSS.AccessKey != "" || sec.OSS.SecretKey != "" {
+				return nil, p, fmt.Errorf("oss access_key and secret_key must be empty when auth_type=ecs_ram_role")
+			}
+		} else if sec.OSS.AccessKey == "" || sec.OSS.SecretKey == "" {
 			return nil, p, fmt.Errorf("incomplete oss config")
 		}
 		pathPrefix := strings.TrimSpace(sec.OSS.PathPrefix)
@@ -181,7 +185,7 @@ func NewFileServiceFromStorageConfig(
 			ExternalID:   sec.OSS.ExternalID,
 			Expiration:   sec.OSS.RoleSessionExpiration,
 			PresignTTL:   sec.OSS.PresignTTLSeconds,
-			EnsureBucket: authType != types.OSSAuthTypeRAMRoleARN,
+			EnsureBucket: authType != types.OSSAuthTypeRAMRoleARN && authType != types.OSSAuthTypeECSRAMRole,
 		})
 		return svc, p, err
 
