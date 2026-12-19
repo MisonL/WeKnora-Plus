@@ -417,7 +417,8 @@ export default {
         },
         auth: {
           allowed_email_domains: '註冊信箱網域允許清單。為空表示不限制；填寫 example.com 後，只有該網域的電子郵件可以自助註冊或透過邀請連結註冊。精確比對（不自動包含子網域，需要時逐筆列出；項目可帶前置 {\'@\'}）。管理員建立使用者與 OIDC 登入不受影響。儲存後立即生效。',
-          require_email_verification: '註冊後是否必須完成信箱驗證才能登入。僅在郵件通道已啟用（mail.enabled）時生效；管理員建立的帳號與升級前已存在的帳號不受影響。儲存後立即生效。',
+          require_email_verification: '註冊後是否必須完成信箱驗證才能登入。僅在郵件通道已啟用（mail.enabled）時生效；透過 auth.registration_otp 驗證的帳號已證明信箱歸屬，不需要再點擊驗證連結。 管理員建立的帳號與升級前已存在的帳號不受影響。儲存後立即生效。',
+          registration_otp: '啟用後，自助註冊和邀請註冊都必須驗證一次性信箱驗證碼。只有出站郵件通道（mail.enabled）已啟用且設定可用時才能寄送驗證碼；郵件不可用時註冊仍會被阻擋。管理員建立的帳號、自動初始化的首位管理員及 OIDC/CAS 登入不受影響。驗證碼成功也會滿足 auth.require_email_verification。儲存後立即生效。',
           registration_mode: '註冊模式。開放註冊允許任何人建立帳號；僅限邀請註冊要求有效邀請連結；禁止註冊不允許建立帳號，但已有帳號仍可接受邀請。儲存後立即生效。',
           default_tenant_mode: '公開註冊後的空間初始化策略。create_personal 會自動建立個人空間並授予 Owner；tenantless 僅建立帳戶，使用者需要接受邀請或主動建立空間。只影響之後註冊的使用者。',
           complex_password_enabled: '是否啟用複雜密碼。開啟後密碼必須包含大小寫字母、數字和特殊字符。修改後立即生效，只影響新註冊使用者或新密碼修改/重設操作。特殊字符包含：{specialChars}'
@@ -479,6 +480,7 @@ export default {
         auth: {
           allowed_email_domains: '允許註冊的信箱網域',
           require_email_verification: '要求信箱驗證',
+          registration_otp: '要求註冊信箱驗證碼',
           registration_mode: '註冊模式',
           default_tenant_mode: '註冊預設空間策略',
           complex_password_enabled: '啟用複雜密碼'

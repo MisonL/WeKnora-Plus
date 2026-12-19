@@ -157,6 +157,14 @@ var registry = map[string]settingSpec{
 		Description: "注册邮箱域名白名单。为空表示不限制；填写 example.com 后，只有该域名的邮箱可以自助注册或通过邀请链接注册。" +
 			"精确匹配（不自动包含子域，需要时逐条列出；条目可带前导 @）。管理员创建用户与 OIDC 登录不受影响。保存后立即生效。",
 	},
+	"auth.registration_otp": {
+		Type:     "bool",
+		Default:  false,
+		Category: "auth",
+		Description: "是否要求自助注册与邀请注册先验证邮箱验证码。验证码只能在出站邮件通道（mail.enabled）已启用且配置可用时发送；" +
+			"启用后若邮件不可用，新注册仍会被拦截。管理员创建的账号、自动初始化的首个管理员及 OIDC/CAS 登录不受影响。" +
+			"通过验证码注册也会直接完成邮箱验证要求。保存后立即生效。",
+	},
 	// Outbound mail (issue #14). Values are read on every send, so edits
 	// take effect immediately. The password is a registry-declared secret:
 	// it is encrypted with SYSTEM_AES_KEY before it ever reaches the DB.
@@ -332,7 +340,7 @@ var registry = map[string]settingSpec{
 		Default:  false,
 		Category: "auth",
 		Description: "注册后是否必须通过邮件验证邮箱才能登录。仅在邮件通道已启用（mail.enabled）时生效；" +
-			"管理员创建的账号和升级前已存在的账号不受影响。修改后立即生效。",
+			"管理员创建的账号和升级前已存在的账号不受影响。通过 auth.registration_otp 注册的账号已完成邮箱验证，无需再次点击验证链接。保存后立即生效。",
 	},
 	// gallery.policy is the platform-wide image-gallery attribute policy:
 	// a JSON document (types.GalleryPolicyTier) that can toggle attribute
@@ -900,6 +908,27 @@ func (s *systemSettingService) GetBool(ctx context.Context, key string, envName 
 		}
 	}
 	return def
+}
+
+// GetBoolStrict is the fail-closed resolver for security gates that cannot
+// degrade to a disabled default after a settings-store failure. Get reads the
+// saved value directly and applies the same registry fallback for absent rows.
+func (s *systemSettingService) GetBoolStrict(ctx context.Context, key string) (bool, error) {
+	row, err := s.Get(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	var value *bool
+	if row == nil {
+		return false, errors.New("system setting is unavailable")
+	}
+	if err := json.Unmarshal(row.Value, &value); err != nil {
+		return false, err
+	}
+	if value == nil {
+		return false, errors.New("system setting must be a boolean")
+	}
+	return *value, nil
 }
 
 // GetStringList resolves a []string setting. Priority: DB > ENV > def.
@@ -1677,6 +1706,10 @@ func validateRegistryEntry(key string, rawValue any) error {
 			if !isPlausibleEmailDomain(entry) {
 				return fmt.Errorf("invalid email domain %q: expected a domain name like example.com", entry)
 			}
+		}
+	case "auth.registration_otp":
+		if _, ok := rawValue.(bool); !ok {
+			return fmt.Errorf("expected bool, got %T", rawValue)
 		}
 	}
 	return nil

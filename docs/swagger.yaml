@@ -7622,6 +7622,8 @@ definitions:
         type: string
       email:
         type: string
+      otp:
+        type: string
       password:
         minLength: 6
         type: string
@@ -11832,6 +11834,8 @@ definitions:
         type: boolean
       registration_mode:
         type: string
+      registration_otp:
+        type: boolean
       success:
         example: true
         type: boolean
@@ -14834,6 +14838,8 @@ definitions:
         type: string
       email:
         type: string
+      otp:
+        type: string
       password:
         minLength: 6
         type: string
@@ -14846,6 +14852,11 @@ definitions:
     - password
     - token
     - username
+    type: object
+  internal_handler.registrationCodeRequest:
+    properties:
+      email:
+        type: string
     type: object
   internal_handler.resendVerificationRequest:
     properties:
@@ -17044,6 +17055,7 @@ paths:
       description: |-
         注册新用户账号
         当系统设置 auth.allowed_email_domains 非空时，只有该白名单内的邮箱域（精确匹配）可以注册。
+        启用 auth.registration_otp 时需提供有效邮箱验证码。服务端确认有效的首管理员 bootstrap 凭据可跳过验证码。
       parameters:
       - description: 注册请求参数
         in: body
@@ -17077,6 +17089,7 @@ paths:
         通过共享邀请链接 token 完成注册，仅 self_serve / invite_register 模式允许。
         注册者自填邮箱（与 token 不绑定）；注册成功后自动加入对应空间。
         可选的 bootstrap_token 携带 WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN，使 invite_register 部署也能提升首个系统管理员。
+        启用 auth.registration_otp 时先校验邮箱验证码，再查询邀请链接状态。服务端确认有效的首管理员 bootstrap 凭据可跳过验证码。
       parameters:
       - description: 邀请注册请求
         in: body
@@ -17108,6 +17121,33 @@ paths:
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       summary: 使用共享链接注册
+      tags:
+      - 认证
+  /auth/registration-code:
+    post:
+      consumes:
+      - application/json
+      description: 允许匿名调用，使用公共认证 IP 限流桶。对符合注册条件的邮箱异步发送一次性验证码，所有格式有效的邮箱都返回相同响应，避免泄露账号状态。
+      parameters:
+      - description: 注册邮箱
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.registrationCodeRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 已受理
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: 邮箱格式错误
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      summary: 请求注册邮箱验证码
       tags:
       - 认证
   /auth/resend-verification:

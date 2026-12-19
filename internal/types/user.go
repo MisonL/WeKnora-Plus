@@ -259,6 +259,7 @@ type RegisterRequest struct {
 	Username string `json:"username" binding:"required,min=2,max=50"`
 	Email    string `json:"email"    binding:"required,email"`
 	Password string `json:"password" binding:"required,min=6"`
+	OTP      string `json:"otp,omitempty"`
 
 	// BootstrapToken proves the registrant holds the deployment's bootstrap
 	// secret (WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN). Nothing verifies that the
@@ -276,6 +277,10 @@ type RegisterRequest struct {
 	// provisions the account has taken responsibility for the identity, so
 	// the account starts verified instead of waiting for a mail round-trip.
 	EmailAlreadyVerified bool `json:"-"`
+	// RegistrationOTPRequired and RegistrationOTPChallengeID are set only
+	// by the public registration handlers after checking auth.registration_otp.
+	RegistrationOTPRequired    bool   `json:"-"`
+	RegistrationOTPChallengeID string `json:"-"`
 }
 
 // AdminCreateUserRequest is the payload for a SystemAdmin provisioning a

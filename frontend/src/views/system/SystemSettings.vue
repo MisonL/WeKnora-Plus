@@ -332,6 +332,7 @@ const HIGH_IMPACT_KEYS = new Set<string>([
   'auth.registration_mode',
   'auth.allowed_email_domains',
   'auth.require_email_verification',
+  'auth.registration_otp',
   'tenant.auto_create_api_key',
   'ssrf.whitelist',
   'sandbox.docker_enabled',
@@ -425,12 +426,13 @@ type SettingsSection = 'users' | 'access' | 'tenant' | 'runtime' | 'security' | 
 const SETTINGS_SECTION_KEYS: Record<Exclude<SettingsSection, 'other' | 'users'>, readonly string[]> = {
   access: [
     'auth.registration_mode',
-    // Registration gates: who may register (email-domain allowlist) and
-    // whether a new account must verify its email first. Both are high-impact
-    // (see HIGH_IMPACT_KEYS) and belong with the registration mode, not in
-    // the catch-all Other tab.
+    // Registration gates: who may register (email-domain allowlist), whether
+    // a new account must verify its email first, and whether registration
+    // asks for a one-time code. All are high-impact (see HIGH_IMPACT_KEYS)
+    // and belong with the registration mode, not in the catch-all Other tab.
     'auth.allowed_email_domains',
     'auth.require_email_verification',
+    'auth.registration_otp',
     'auth.complex_password_enabled',
     'auth.default_tenant_mode',
     'tenant.self_service_creation_enabled',

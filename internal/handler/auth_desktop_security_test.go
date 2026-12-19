@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http/httptest"
 	"testing"
 
@@ -62,7 +63,11 @@ func TestAutoSetupBootstrapAccountStartsVerified(t *testing.T) {
 	Edition = "lite"
 	SetLiteSetupToken("test-native-capability")
 	users := &desktopSetupUsers{}
-	h := &AuthHandler{userService: users, tenantService: &desktopTestTenants{}}
+	otp := &registrationOTPHandlerService{prepareErr: errors.New("bootstrap must not verify registration OTP")}
+	h := &AuthHandler{
+		userService: users, tenantService: &desktopTestTenants{},
+		systemSettingSvc: &registrationOTPHandlerSettings{enabled: true}, registrationOTPSvc: otp,
+	}
 
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
@@ -74,6 +79,8 @@ func TestAutoSetupBootstrapAccountStartsVerified(t *testing.T) {
 	require.NotNil(t, users.created)
 	require.True(t, users.created.EmailAlreadyVerified,
 		"the one-time setup account must not be stranded by the email-verification gate")
+	require.False(t, users.created.RegistrationOTPRequired)
+	require.Zero(t, otp.prepareCalls, "AutoSetup must bypass public registration OTP verification")
 }
 
 func TestAutoSetupRequiresNativeCapability(t *testing.T) {

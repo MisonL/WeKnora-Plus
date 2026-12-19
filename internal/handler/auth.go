@@ -84,7 +84,8 @@ type AuthHandler struct {
 	// (auth.require_email_verification). Nil is a valid state: the whole
 	// gate stays dormant, which is every deployment that never enables
 	// the setting.
-	verificationSvc interfaces.EmailVerificationService
+	verificationSvc    interfaces.EmailVerificationService
+	registrationOTPSvc interfaces.RegistrationEmailOTPService
 	// casReplay keeps CAS tickets single-use; nil disables the check
 	// (legacy tests, or a handler built without a cache).
 	casReplay *casReplayGuard
@@ -106,6 +107,12 @@ func (h *AuthHandler) WithCASReplay(redisClient *redis.Client) *AuthHandler {
 // call sites (and tests) that do not exercise the gate stay untouched.
 func (h *AuthHandler) WithEmailVerification(svc interfaces.EmailVerificationService) *AuthHandler {
 	h.verificationSvc = svc
+	return h
+}
+
+// WithRegistrationEmailOTP attaches the opt-in registration code service.
+func (h *AuthHandler) WithRegistrationEmailOTP(svc interfaces.RegistrationEmailOTPService) *AuthHandler {
+	h.registrationOTPSvc = svc
 	return h
 }
 
@@ -230,6 +237,7 @@ func (h *SystemHandler) complexPasswordEnabled(ctx context.Context) bool {
 // @Summary      用户注册
 // @Description  注册新用户账号
 // @Description  当系统设置 auth.allowed_email_domains 非空时，只有该白名单内的邮箱域（精确匹配）可以注册。
+// @Description  启用 auth.registration_otp 时需提供有效邮箱验证码。服务端确认有效的首管理员 bootstrap 凭据可跳过验证码。
 // @Tags         认证
 // @Accept       json
 // @Produce      json
@@ -301,7 +309,16 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	// Fail before creating an account the new user could never unlock: with
 	// the gate on and no usable frontend base URL, SendForUser mails
 	// nothing while login stays blocked.
-	if h.verificationSvc != nil && h.verificationSvc.Required(ctx) &&
+	otpPassed, otpErr := h.prepareRegistrationOTP(ctx, req.Email, req.OTP, &req)
+	if otpErr != nil {
+		if !reportRegistrationOTPError(c, otpErr) {
+			logger.Warn(ctx, "[registration-otp] registration verification failed")
+			_ = c.Error(errors.NewInternalServerError("Registration verification is unavailable"))
+		}
+		return
+	}
+
+	if !otpPassed && h.verificationSvc != nil && h.verificationSvc.Required(ctx) &&
 		!absoluteFrontendBaseURL(frontendBaseURLFor(h.configInfo)) {
 		logger.Error(ctx, "Registration blocked: auth.require_email_verification is enabled "+
 			"but FRONTEND_BASE_URL is not absolute")
@@ -313,6 +330,16 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	// Call service to register user
 	user, err := h.userService.Register(ctx, &req)
 	if err != nil {
+		if reportRegistrationOTPError(c, err) {
+			return
+		}
+		if req.RegistrationOTPRequired &&
+			!stderrors.Is(err, service.ErrUserEmailExists) &&
+			!stderrors.Is(err, service.ErrUserUsernameExists) {
+			logger.Warn(ctx, "[registration-otp] account creation failed after code verification")
+			_ = c.Error(errors.NewInternalServerError("Registration verification is unavailable"))
+			return
+		}
 		logger.Errorf(ctx, "Failed to register user: %v", err)
 		appErr := errors.NewBadRequestError(err.Error())
 		c.Error(appErr)
@@ -323,7 +350,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	// When the deployment requires email ownership, mail the first
 	// verification link now. A delivery failure must not fail the
 	// registration: the account exists and the user can resend later.
-	verificationRequired := h.verificationSvc != nil && h.verificationSvc.Required(ctx)
+	verificationRequired := h.verificationSvc != nil && h.verificationSvc.Required(ctx) && user.EmailVerifiedAt == nil
 	if verificationRequired {
 		if err := h.verificationSvc.SendForUser(ctx, user, frontendBaseURLFor(h.configInfo)); err != nil {
 			logger.Warnf(ctx, "Failed to send verification email: %v", err)
@@ -1346,9 +1373,13 @@ func (h *AuthHandler) GetAuthConfig(c *gin.Context) {
 	// delivered. It must not gate anything else: the request endpoint stays
 	// indistinguishable for known and unknown addresses.
 	mailEnabled := false
+	registrationOTP := false
 	if h.systemSettingSvc != nil {
 		mailEnabled = h.systemSettingSvc.GetBool(
 			c.Request.Context(), "mail.enabled", "WEKNORA_MAIL_ENABLED", false,
+		)
+		registrationOTP = h.systemSettingSvc.GetBool(
+			c.Request.Context(), service.RegistrationOTPSettingKey, "", false,
 		)
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -1356,6 +1387,7 @@ func (h *AuthHandler) GetAuthConfig(c *gin.Context) {
 		"registration_mode":        mode,
 		"complex_password_enabled": complexPasswordEnabled,
 		"mail_enabled":             mailEnabled,
+		"registration_otp":         registrationOTP,
 	})
 }
 

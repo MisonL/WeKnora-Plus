@@ -49,6 +49,7 @@ var versionedSQLiteTables = []string{
 	"sandbox_user_machines",
 	"credential_vault_items",
 	"email_verification_tokens",
+	"registration_email_otps",
 	"kb_grants",
 	"im_contact_labels",
 }
@@ -97,7 +98,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"tenant_api_keys": {"agent_id", "rate_limit_per_minute", "daily_quota"}, // 000062, 000063
 }
 
-const expectedSQLiteMigrationVersion = 65
+const expectedSQLiteMigrationVersion = 66
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)

@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### New
 
 - **API key usage is visible and can be reset** — the API keys page now shows, for each key that has a limit, how many requests it has made in the current minute and in the rolling 24 hours together with the remaining budget, and an administrator can clear those counters for one key without changing its limits. The system administration page gains a read-only overview of every workspace's limited keys and their current usage. Opening the page never spends quota, a key without a limit shows "No limit", and on a deployment without a shared counter store the figures simply start at zero.
+- **New local accounts can prove mailbox ownership during registration** — administrators can require a one-time email code for self-service and invitation registration. Codes use the existing outbound mail channel, expire after 10 minutes, and are limited per address; a verified registration also satisfies the separate email-confirmation requirement. Existing accounts and administrator, setup, OIDC and CAS account creation remain unaffected.
 
 ### Improved
 
@@ -14,6 +15,10 @@ All notable changes to this project will be documented in this file.
 - **Third-party licenses are reachable from the app** — the version information page now offers a link to the license and notice bundle shipped with the web portal, so anyone can read the component notices without knowing the address; deployments that do not carry the bundle do not show the link.
 - **Sign-in credentials are out of reach of page scripts** — after signing in to the web portal, the session is now carried in a protected cookie that page code cannot read, so a malicious script injected into a page no longer finds a reusable sign-in token in the browser's storage. Refreshing the page, switching workspaces and signing out keep working as before, and an existing signed-in session is carried over once on the next visit without asking the person to sign in again. The desktop app, the embedded chat widget and command-line integrations keep their current behaviour.
 - **The web portal refuses injected scripts** — the portal now runs only its own script files and rejects inline or generated scripts in the browser, closing a common way for injected code to run. PDF previews, document uploads, streamed answers and the MCP pages continue to work.
+
+### Fixed
+
+- **Registration codes are available before sign-in** — anonymous applicants can request a code through the shared registration rate limit, and access logs retain only registration request metadata. Valid first-administrator bootstrap credentials can complete setup with email codes enabled. Incorrect email codes receive the same response across invitation states.
 
 ## [WeKnora-Plus r41] - 2026-12-16
 

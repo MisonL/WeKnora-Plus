@@ -2,6 +2,7 @@
 
 | 规格 | 状态 | 负责人 | 说明 |
 | --- | --- | --- | --- |
+| [2026-12-18-registration-email-otp.md](2026-12-18-registration-email-otp.md) | implemented | 维护者 | 自助注册与邀请注册的邮箱一次性验证码（待办 #17 阶段 1） |
 | [2026-12-18-api-key-usage-display.md](2026-12-18-api-key-usage-display.md) | implemented | 维护者 | API Key 额度用量展示与按 Key 重置（待办 #19） |
 | [2026-12-17-auth-httponly-cookie-csp.md](2026-12-17-auth-httponly-cookie-csp.md) | implemented | 维护者 | 会话凭据迁 HttpOnly cookie + SPA CSP script-src（待办 #4） |
 | [2026-12-14-channel-session-console.md](2026-12-14-channel-session-console.md) | implemented | 维护者 | IM 渠道会话记录台产品化；对外 API 已做，MCP 未做 |

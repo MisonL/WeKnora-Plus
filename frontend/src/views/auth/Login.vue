@@ -305,6 +305,24 @@
                   autocomplete="email" size="large" :disabled="loading" />
               </t-form-item>
 
+              <t-form-item v-if="registrationOTPRequired" :label="$t('auth.registrationCodeLabel')" name="otp">
+                <div class="registration-code-control">
+                  <t-input v-model="registerData.otp" :placeholder="$t('auth.registrationCodePlaceholder')"
+                    inputmode="numeric" autocomplete="one-time-code" :maxlength="6" size="large" :disabled="loading" />
+                  <t-button type="button" theme="primary" variant="outline" size="large"
+                    :loading="registrationCodeSending"
+                    :disabled="loading || registrationCodeSending || registrationCodeButtonCoolingDown"
+                    @click="handleSendRegistrationCode">
+                    {{ registrationCodeButtonCoolingDown
+                      ? $t('auth.registrationCodeCountdown', { seconds: registrationCodeCooldown })
+                      : registrationCodeSending ? $t('auth.sendingRegistrationCode') : $t('auth.sendRegistrationCode') }}
+                  </t-button>
+                </div>
+                <p class="registration-code-hint">{{ $t('auth.registrationCodeHint') }}</p>
+                <t-alert v-if="registrationCodeError" theme="error" :message="registrationCodeError"
+                  class="registration-code-error" />
+              </t-form-item>
+
               <t-form-item :label="$t('auth.password')" name="password">
                 <t-input v-model="registerData.password" :placeholder="$t('auth.passwordPlaceholder')" type="password"
                   autocomplete="new-password" size="large" :disabled="loading" />
@@ -358,6 +376,7 @@ import { useRoleLabel } from '@/composables/useRoleLabel'
 import { notifyLoginSuccess } from '@/utils/loginNotify'
 import { canRegister } from './registrationPolicy'
 import { newPasswordRules } from '@/utils/passwordPolicy'
+import { registrationCodeCooldownSeconds } from '@/utils/registrationCodeCooldown'
 import { Swiper, SwiperSlide } from 'swiper/vue'
 import { Autoplay, EffectFade, Pagination } from 'swiper/modules'
 import 'swiper/css'
@@ -373,6 +392,7 @@ import {
   userInfoFromApi,
   getInvitationByToken,
   registerByInvite,
+  requestRegistrationCode,
   resendVerificationEmail,
   exchangeCASJWT,
   type InviteLookup,
@@ -437,6 +457,13 @@ const oidcProviderName = ref('')
 const registrationMode = ref('')
 const registrationEnabled = computed(() => canRegister(registrationMode.value, !!inviteLookup.value))
 const complexPasswordEnabled = ref(false)
+const registrationOTPRequired = ref(false)
+const registrationCodeSending = ref(false)
+const registrationCodeCooldown = ref(0)
+const registrationCodeCooldownEmail = ref('')
+const registrationCodeError = ref('')
+let registrationCodeTimer: ReturnType<typeof setInterval> | undefined
+let registrationCodeCooldownDeadline = 0
 
 // Set when login is refused with code "email_not_verified": renders the
 // inline resend panel instead of a one-off toast that would leave the user
@@ -484,7 +511,8 @@ const registerData = reactive<{ [key: string]: any }>({
   username: '',
   email: '',
   password: '',
-  confirmPassword: ''
+  confirmPassword: '',
+  otp: ''
 })
 
 // Login form validation rules
@@ -524,8 +552,52 @@ const registerRules = computed(() => ({
       message: t('auth.passwordMismatch'),
       type: 'error'
     }
-  ]
+  ],
+  otp: registrationOTPRequired.value
+    ? [
+        { required: true, message: t('auth.registrationCodeLabel'), type: 'error' },
+        { pattern: /^\d{6}$/, message: t('auth.registrationCodeInvalid'), type: 'error' }
+      ]
+    : []
 }))
+
+const registrationCodeButtonCoolingDown = computed(() =>
+  registrationCodeCooldown.value > 0 &&
+  registerData.email.trim().toLowerCase() === registrationCodeCooldownEmail.value
+)
+
+const handleSendRegistrationCode = async () => {
+  const email = String(registerData.email || '').trim()
+  if (!email) {
+    registrationCodeError.value = t('auth.emailRequired')
+    return
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    registrationCodeError.value = t('auth.emailInvalid')
+    return
+  }
+  registrationCodeError.value = ''
+  registrationCodeSending.value = true
+  try {
+    await requestRegistrationCode(email)
+    registrationCodeCooldownEmail.value = email.toLowerCase()
+    registrationCodeCooldown.value = 60
+    registrationCodeCooldownDeadline = Date.now() + 60_000
+    if (registrationCodeTimer) clearInterval(registrationCodeTimer)
+    registrationCodeTimer = setInterval(() => {
+      registrationCodeCooldown.value = registrationCodeCooldownSeconds(registrationCodeCooldownDeadline)
+      if (registrationCodeCooldown.value === 0 && registrationCodeTimer) {
+        clearInterval(registrationCodeTimer)
+        registrationCodeTimer = undefined
+      }
+    }, 1000)
+    MessagePlugin.success(t('auth.registrationCodeSent'))
+  } catch (error: any) {
+    registrationCodeError.value = error?.message || t('auth.registrationCodeError')
+  } finally {
+    registrationCodeSending.value = false
+  }
+}
 
 // Toggle login/register mode
 const toggleMode = () => {
@@ -571,6 +643,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('click', handleClickOutside)
+  if (registrationCodeTimer) clearInterval(registrationCodeTimer)
 })
 
 const persistLoginResponse = async (response: any, skipRedirect = false) => {
@@ -666,9 +739,11 @@ const loadAuthConfig = async () => {
     const response = await getAuthConfig()
     registrationMode.value = response.success ? response.registration_mode : ''
     complexPasswordEnabled.value = response.complex_password_enabled
+    registrationOTPRequired.value = !!response.registration_otp
   } catch {
     registrationMode.value = ''
     complexPasswordEnabled.value = false
+    registrationOTPRequired.value = false
   }
 }
 
@@ -792,6 +867,7 @@ const handleRegister = async () => {
         username: registerData.username,
         email: registerData.email,
         password: registerData.password,
+        otp: registerData.otp,
       })
       if (!response.success) {
         MessagePlugin.error(response.message || t('auth.registerFailed'))
@@ -820,7 +896,8 @@ const handleRegister = async () => {
     const response = await register({
       username: registerData.username,
       email: registerData.email,
-      password: registerData.password
+      password: registerData.password,
+      otp: registerData.otp
     })
 
     if (response.success) {
@@ -1963,6 +2040,44 @@ onMounted(async () => {
 .email-verify-resend {
   align-self: flex-start;
   min-height: 32px;
+}
+
+.registration-code-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.registration-code-control .t-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.registration-code-control .t-button {
+  flex: 0 0 auto;
+  min-height: 40px;
+}
+
+.registration-code-hint {
+  margin: 6px 0 0;
+  color: var(--td-text-color-secondary);
+  font-size: var(--app-text-sm);
+}
+
+.registration-code-error {
+  margin-top: 8px;
+}
+
+@media (max-width: 480px) {
+  .registration-code-control {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .registration-code-control .t-button {
+    width: 100%;
+  }
 }
 
 .forgot-password-link {

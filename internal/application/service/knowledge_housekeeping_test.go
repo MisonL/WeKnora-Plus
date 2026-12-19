@@ -202,7 +202,7 @@ func newHousekeepingSvcWithInspector(db *gorm.DB, inspector interfaces.TaskInspe
 		// default of 2h+10min is just a constant scale factor.
 		DocumentProcessTimeout: 1 * time.Hour,
 	}}
-	return NewHousekeepingService(db, cfg, inspector, nil, nil)
+	return NewHousekeepingService(db, cfg, inspector, nil, nil, nil)
 }
 
 // TestHousekeeping_RecoversAbandoned exercises the happy path: a

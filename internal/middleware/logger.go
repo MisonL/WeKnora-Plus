@@ -62,7 +62,7 @@ func (r *loggerResponseBodyWriter) Write(b []byte) (int, error) {
 // app_secret、钉钉 app_secret/signing_secret、Telegram bot_token、Slack
 // signing_secret 等，必须逐个列出，否则创建渠道时的请求体会把明文密钥写进访问日志。
 var sensitiveJSONFieldNames = []string{
-	"new_password", "old_password", "password", "passwd", "ticket", "token",
+	"new_password", "old_password", "password", "passwd", "ticket", "token", "otp",
 	"access_token", "refresh_token", "next_token", "device_token",
 	"cookie", "set_cookie",
 	"pending_token", "pairing_link", "id_token", "authorization",
@@ -551,6 +551,11 @@ func skipsBodyLogging(path string) bool {
 		// enumeration oracle for log readers — same rationale as the reset
 		// endpoints. The response is deliberately indistinguishable.
 		path == "/api/v1/auth/resend-verification" ||
+		// Registration bodies and responses carry the applicant's address
+		// alongside credentials, and the code request carries the address on
+		// its own. Keep them out of access-log previews.
+		path == "/api/v1/auth/registration-code" || path == "/api/v1/auth/register" ||
+		path == "/api/v1/auth/register-by-invite" ||
 		// CAS exchange bodies carry a bearer ticket; the field is also in
 		// the redaction set, but skipping the body keeps the ticket out of
 		// logs even if the payload shape ever changes.
@@ -560,13 +565,12 @@ func skipsBodyLogging(path string) bool {
 		// at all. "handoff" is also in the redaction set as a backstop for
 		// bodies logged on other paths.
 		path == "/api/v1/auth/oidc/exchange" ||
-		// Sign-in and registration bodies carry the account address next to
-		// the credential guess. The address is an enumeration oracle for log
-		// readers (the same reason the recovery routes are skipped), and the
-		// credential itself is redacted by key name, so the whole body is
-		// skipped instead.
-		path == "/api/v1/auth/login" || path == "/api/v1/auth/register" ||
-		path == "/api/v1/auth/register-by-invite" ||
+		// Sign-in bodies carry the account address next to the credential
+		// guess. The address is an enumeration oracle for log readers (the
+		// same reason the recovery routes are skipped), and the credential
+		// itself is redacted by key name, so the whole body is skipped
+		// instead.
+		path == "/api/v1/auth/login" ||
 		// The admin mail test names its recipient under "to", not "email",
 		// so the structured key rule cannot catch it; the response error is
 		// scrubbed by the mail service, the request body would not be.

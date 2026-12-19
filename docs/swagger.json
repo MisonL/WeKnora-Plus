@@ -2311,7 +2311,7 @@
         },
         "/auth/register": {
             "post": {
-                "description": "注册新用户账号\n当系统设置 auth.allowed_email_domains 非空时，只有该白名单内的邮箱域（精确匹配）可以注册。",
+                "description": "注册新用户账号\n当系统设置 auth.allowed_email_domains 非空时，只有该白名单内的邮箱域（精确匹配）可以注册。\n启用 auth.registration_otp 时需提供有效邮箱验证码。服务端确认有效的首管理员 bootstrap 凭据可跳过验证码。",
                 "consumes": [
                     "application/json"
                 ],
@@ -2357,7 +2357,7 @@
         },
         "/auth/register-by-invite": {
             "post": {
-                "description": "通过共享邀请链接 token 完成注册，仅 self_serve / invite_register 模式允许。\n注册者自填邮箱（与 token 不绑定）；注册成功后自动加入对应空间。\n可选的 bootstrap_token 携带 WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN，使 invite_register 部署也能提升首个系统管理员。",
+                "description": "通过共享邀请链接 token 完成注册，仅 self_serve / invite_register 模式允许。\n注册者自填邮箱（与 token 不绑定）；注册成功后自动加入对应空间。\n可选的 bootstrap_token 携带 WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN，使 invite_register 部署也能提升首个系统管理员。\n启用 auth.registration_otp 时先校验邮箱验证码，再查询邀请链接状态。服务端确认有效的首管理员 bootstrap 凭据可跳过验证码。",
                 "consumes": [
                     "application/json"
                 ],
@@ -2406,6 +2406,47 @@
                     },
                     "410": {
                         "description": "链接无效或已撤销",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/auth/registration-code": {
+            "post": {
+                "description": "允许匿名调用，使用公共认证 IP 限流桶。对符合注册条件的邮箱异步发送一次性验证码，所有格式有效的邮箱都返回相同响应，避免泄露账号状态。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "认证"
+                ],
+                "summary": "请求注册邮箱验证码",
+                "parameters": [
+                    {
+                        "description": "注册邮箱",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.registrationCodeRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "已受理",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "400": {
+                        "description": "邮箱格式错误",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
                         }
@@ -36328,6 +36369,9 @@
                 "email": {
                     "type": "string"
                 },
+                "otp": {
+                    "type": "string"
+                },
                 "password": {
                     "type": "string",
                     "minLength": 6
@@ -41627,6 +41671,9 @@
                 "registration_mode": {
                     "type": "string"
                 },
+                "registration_otp": {
+                    "type": "boolean"
+                },
                 "success": {
                     "type": "boolean",
                     "example": true
@@ -45809,6 +45856,9 @@
                 "email": {
                     "type": "string"
                 },
+                "otp": {
+                    "type": "string"
+                },
                 "password": {
                     "type": "string",
                     "minLength": 6
@@ -45817,6 +45867,14 @@
                     "type": "string"
                 },
                 "username": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.registrationCodeRequest": {
+            "type": "object",
+            "properties": {
+                "email": {
                     "type": "string"
                 }
             }

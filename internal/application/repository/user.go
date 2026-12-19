@@ -8,6 +8,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	secutils "github.com/Tencent/WeKnora/internal/utils"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -52,6 +53,54 @@ func (r *userRepository) CreateUser(ctx context.Context, user *types.User) error
 		return r.db.WithContext(ctx).Omit("tenant_id").Create(user).Error
 	}
 	return r.db.WithContext(ctx).Create(user).Error
+}
+
+// CreateUserWithRegistrationOTP consumes the challenge and inserts the user
+// in one transaction. A request that prepared against a superseded or
+// expired row loses the conditional update and cannot create an account.
+func (r *userRepository) CreateUserWithRegistrationOTP(
+	ctx context.Context, user *types.User, challengeID, addressHash string, at time.Time,
+) (bool, error) {
+	if user == nil || secutils.HashRegistrationOTPAddress(user.Email) != addressHash {
+		return false, nil
+	}
+	consumed := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var challenge types.RegistrationEmailOTP
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND address_hash = ?", challengeID, addressHash).Take(&challenge).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		// Refresh the instant after obtaining the row lock so lock contention
+		// cannot extend a challenge's lifetime.
+		if now := time.Now(); now.After(at) {
+			at = now
+		}
+		result := tx.Model(&types.RegistrationEmailOTP{}).
+			Where("id = ? AND address_hash = ? AND consumed_at IS NULL AND expires_at > ? AND attempt_count < ?",
+				challengeID, addressHash, at, types.RegistrationEmailOTPMaxAttempts).
+			Update("consumed_at", at)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return nil
+		}
+		if user.TenantID == 0 {
+			if err := tx.Omit("tenant_id").Create(user).Error; err != nil {
+				return err
+			}
+		} else if err := tx.Create(user).Error; err != nil {
+			return err
+		}
+		consumed = true
+		return nil
+	})
+	return consumed, err
 }
 
 // GetUserByID gets a user by ID
