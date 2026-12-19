@@ -88,6 +88,11 @@ func TestSanitizeBody(t *testing.T) {
 			want: `{"password":"***","token":"***"}`,
 		},
 		{
+			name: "registration code is masked",
+			in:   `{"email":"applicant@example.com","otp":"123456"}`,
+			want: `{"email":"applicant@example.com","otp":"***"}`,
+		},
+		{
 			name: "sandbox terminal handshake ticket in JSON body",
 			in:   `{"success":true,"data":{"ticket":"eyJhbGciOiJIUzI1NiJ9.payload.signature","expires_in":120}}`,
 			want: `{"success":true,"data":{"ticket":"***","expires_in":120}}`,
@@ -466,6 +471,52 @@ func TestLoggerRedactsResourceTokenAndPresignedSignature(t *testing.T) {
 	}
 	if !strings.Contains(out, "/r/***") {
 		t.Fatalf("access log lost the resource path: %s", out)
+	}
+}
+
+func TestLoggerOmitsRegistrationBodies(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, path := range []string{
+		"/api/v1/auth/registration-code",
+		"/api/v1/auth/register",
+		"/api/v1/auth/register-by-invite",
+	} {
+		t.Run(path, func(t *testing.T) {
+			var output bytes.Buffer
+			logger.SetOutput(&output)
+			t.Cleanup(func() { logger.SetOutput(os.Stdout) })
+			r := gin.New()
+			r.Use(Logger())
+			r.POST(path, func(c *gin.Context) {
+				var body map[string]string
+				if err := c.ShouldBindJSON(&body); err != nil {
+					t.Fatalf("request body was not preserved: %v", err)
+				}
+				if body["email"] != "applicant@example.com" || body["otp"] != "654321" {
+					t.Fatal("logger changed the registration request body")
+				}
+				// Registration responses also contain an address. Exercise the
+				// response capture along with the request preview.
+				c.JSON(http.StatusCreated, body)
+			})
+			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(
+				`{"email":"applicant@example.com","otp":"654321","password":"password123"}`))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			r.ServeHTTP(response, request)
+			if response.Code != http.StatusCreated {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+			line := output.String()
+			if !strings.Contains(line, path) {
+				t.Fatalf("access metadata was not logged: %s", line)
+			}
+			for _, secret := range []string{"applicant@example.com", "654321", "password123"} {
+				if strings.Contains(line, secret) {
+					t.Fatalf("registration access log leaked %q: %s", secret, line)
+				}
+			}
+		})
 	}
 }
 

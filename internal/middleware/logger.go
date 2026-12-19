@@ -62,7 +62,7 @@ func (r *loggerResponseBodyWriter) Write(b []byte) (int, error) {
 // app_secret、钉钉 app_secret/signing_secret、Telegram bot_token、Slack
 // signing_secret 等，必须逐个列出，否则创建渠道时的请求体会把明文密钥写进访问日志。
 var sensitiveJSONFieldNames = []string{
-	"new_password", "old_password", "password", "passwd", "ticket", "token",
+	"new_password", "old_password", "password", "passwd", "ticket", "token", "otp",
 	"access_token", "refresh_token", "next_token", "device_token",
 	"cookie", "set_cookie",
 	"pending_token", "pairing_link", "id_token", "authorization",
@@ -553,6 +553,10 @@ func skipsBodyLogging(path string) bool {
 		// enumeration oracle for log readers — same rationale as the reset
 		// endpoints. The response is deliberately indistinguishable.
 		path == "/api/v1/auth/resend-verification" ||
+		// Registration bodies and responses carry the applicant's address
+		// alongside credentials. Keep them out of access-log previews.
+		path == "/api/v1/auth/registration-code" || path == "/api/v1/auth/register" ||
+		path == "/api/v1/auth/register-by-invite" ||
 		// CAS exchange bodies carry a bearer ticket; the field is also in
 		// the redaction set, but skipping the body keeps the ticket out of
 		// logs even if the payload shape ever changes.

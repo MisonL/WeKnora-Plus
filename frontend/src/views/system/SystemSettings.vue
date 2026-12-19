@@ -332,6 +332,7 @@ const HIGH_IMPACT_KEYS = new Set<string>([
   'auth.registration_mode',
   'auth.allowed_email_domains',
   'auth.require_email_verification',
+  'auth.registration_otp',
   'tenant.auto_create_api_key',
   'ssrf.whitelist',
   'sandbox.docker_enabled',
@@ -425,6 +426,7 @@ type SettingsSection = 'users' | 'access' | 'tenant' | 'runtime' | 'security' | 
 const SETTINGS_SECTION_KEYS: Record<Exclude<SettingsSection, 'other' | 'users'>, readonly string[]> = {
   access: [
     'auth.registration_mode',
+    'auth.registration_otp',
     'auth.complex_password_enabled',
     'auth.default_tenant_mode',
     'tenant.self_service_creation_enabled',

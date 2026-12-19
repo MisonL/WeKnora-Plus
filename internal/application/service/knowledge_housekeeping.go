@@ -58,7 +58,8 @@ type HousekeepingService struct {
 	// vectors retries the engine-side delete for a tombstoned document whose
 	// cleanup failed at that step. nil (Lite wiring, tests) keeps the refund
 	// retry at its previous behavior. See interfaces.TombstoneVectorCleaner.
-	vectors interfaces.TombstoneVectorCleaner
+	vectors             interfaces.TombstoneVectorCleaner
+	registrationOTPRepo interfaces.RegistrationEmailOTPRepository
 
 	mu      sync.Mutex
 	started bool
@@ -103,14 +104,16 @@ const deletingSpanMessage = "knowledge row was deleted without closing its trace
 func NewHousekeepingService(
 	db *gorm.DB, cfg *config.Config, inspector interfaces.TaskInspector, task interfaces.TaskEnqueuer,
 	vectors interfaces.TombstoneVectorCleaner,
+	registrationOTPRepo interfaces.RegistrationEmailOTPRepository,
 ) *HousekeepingService {
 	return &HousekeepingService{
-		db:        db,
-		cfg:       cfg,
-		inspector: inspector,
-		task:      task,
-		vectors:   vectors,
-		wikiKicks: make(map[string]time.Time),
+		db:                  db,
+		cfg:                 cfg,
+		inspector:           inspector,
+		task:                task,
+		vectors:             vectors,
+		registrationOTPRepo: registrationOTPRepo,
+		wikiKicks:           make(map[string]time.Time),
 		// SkipIfStillRunning: a sweep over a large backlog can outlast the
 		// 5-minute tick, and overlapping sweeps only repeat the same scans.
 		cron: cron.New(cron.WithSeconds(), cron.WithChain(
@@ -170,6 +173,11 @@ func (h *HousekeepingService) StopWithin(timeout time.Duration) {
 // runSweep is exported on the type for testability — tests can drive a
 // single sweep without waiting for the cron tick.
 func (h *HousekeepingService) runSweep(ctx context.Context) {
+	if h.registrationOTPRepo != nil {
+		if err := h.registrationOTPRepo.DeleteExpired(ctx, time.Now()); err != nil {
+			logger.Warnf(ctx, "[Housekeeping] registration email OTP cleanup failed: %v", err)
+		}
+	}
 	threshold := h.staleThreshold()
 	cutoff := time.Now().Add(-threshold)
 	// Finalize rows can outlive every document's finalizing state, so they

@@ -63,6 +63,7 @@ var noAuthAPI = map[string][]string{
 	// indistinguishably either way.
 	"/api/v1/auth/verify-email":        {"POST"},
 	"/api/v1/auth/resend-verification": {"POST"},
+	"/api/v1/auth/registration-code":   {"POST"},
 	"/api/v1/auth/config":              {"GET"},
 	"/api/v1/auth/oidc/config":         {"GET"},
 	"/api/v1/auth/oidc/url":            {"GET"},

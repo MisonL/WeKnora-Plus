@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **New local accounts can prove mailbox ownership during registration** — administrators can require a one-time email code for self-service and invitation registration. Codes use the existing outbound mail channel, expire after 10 minutes, and are limited per address; a verified registration also satisfies the separate email-confirmation requirement. Existing accounts and administrator, setup, OIDC and CAS account creation remain unaffected.
+
+### Fixed
+
+- **Registration codes are available before sign-in** — anonymous applicants can request a code through the shared registration rate limit, and access logs retain only registration request metadata. Valid first-administrator bootstrap credentials can complete setup with email codes enabled. Incorrect email codes receive the same response across invitation states.
+
 ## [WeKnora-Plus r41] - 2026-12-16
 
 ### Improved

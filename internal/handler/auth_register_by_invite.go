@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -26,6 +27,7 @@ type registerByInviteRequest struct {
 	Email    string `json:"email"    binding:"required,email"`
 	Username string `json:"username" binding:"required"`
 	Password string `json:"password" binding:"required,min=6"`
+	OTP      string `json:"otp,omitempty"`
 	// BootstrapToken carries the deployment's WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN.
 	// Invite-only deployments cannot use self-serve registration, so this is
 	// their only route to promote the first system administrator.
@@ -115,6 +117,7 @@ func (h *AuthHandler) LookupInvitationByToken(c *gin.Context) {
 // @Description  通过共享邀请链接 token 完成注册，仅 self_serve / invite_register 模式允许。
 // @Description  注册者自填邮箱（与 token 不绑定）；注册成功后自动加入对应空间。
 // @Description  可选的 bootstrap_token 携带 WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN，使 invite_register 部署也能提升首个系统管理员。
+// @Description  启用 auth.registration_otp 时先校验邮箱验证码，再查询邀请链接状态。服务端确认有效的首管理员 bootstrap 凭据可跳过验证码。
 // @Tags         认证
 // @Accept       json
 // @Produce      json
@@ -170,6 +173,25 @@ func (h *AuthHandler) RegisterByInvite(c *gin.Context) {
 		return
 	}
 
+	registerReq := &types.RegisterRequest{
+		Username:           req.Username,
+		Email:              req.Email,
+		Password:           req.Password,
+		OTP:                req.OTP,
+		BootstrapToken:     req.BootstrapToken,
+		TenantProvisioning: types.TenantProvisioningTenantless,
+	}
+	// Verify mailbox control before revealing invitation state. Preparing
+	// a challenge leaves consumption to the account-creation transaction.
+	otpPassed, otpErr := h.prepareRegistrationOTP(ctx, req.Email, req.OTP, registerReq)
+	if otpErr != nil {
+		if !reportRegistrationOTPError(c, otpErr) {
+			logger.Warn(ctx, "[registration-otp] invited registration verification failed")
+			_ = c.Error(apperrors.NewInternalServerError("Registration verification is unavailable"))
+		}
+		return
+	}
+
 	inv, err := h.invitationSvc.LookupByToken(ctx, req.Token)
 	if err != nil {
 		c.Error(&apperrors.AppError{
@@ -177,6 +199,12 @@ func (h *AuthHandler) RegisterByInvite(c *gin.Context) {
 			Message:  "invitation link is invalid or has been revoked",
 			HTTPCode: http.StatusGone,
 		})
+		return
+	}
+
+	if err := service.ValidatePasswordPolicy(req.Password, h.complexPasswordEnabled(ctx)); err != nil {
+		logger.Error(ctx, "Invalid password policy")
+		_ = c.Error(apperrors.NewValidationError(err.Error()))
 		return
 	}
 
@@ -192,15 +220,9 @@ func (h *AuthHandler) RegisterByInvite(c *gin.Context) {
 		return
 	}
 
-	if err := service.ValidatePasswordPolicy(req.Password, h.complexPasswordEnabled(ctx)); err != nil {
-		logger.Error(ctx, "Invalid password policy")
-		_ = c.Error(apperrors.NewValidationError(err.Error()))
-		return
-	}
-
 	// Same guard as POST /auth/register: never create an account the gate
 	// would lock while no verification mail can be built.
-	if h.verificationSvc != nil && h.verificationSvc.Required(ctx) &&
+	if !otpPassed && h.verificationSvc != nil && h.verificationSvc.Required(ctx) &&
 		!absoluteFrontendBaseURL(frontendBaseURLFor(h.configInfo)) {
 		logger.Error(ctx, "register-by-invite blocked: auth.require_email_verification is enabled "+
 			"but FRONTEND_BASE_URL is not absolute")
@@ -209,14 +231,18 @@ func (h *AuthHandler) RegisterByInvite(c *gin.Context) {
 		return
 	}
 
-	user, err := h.userService.Register(ctx, &types.RegisterRequest{
-		Username:           req.Username,
-		Email:              req.Email,
-		Password:           req.Password,
-		BootstrapToken:     req.BootstrapToken,
-		TenantProvisioning: types.TenantProvisioningTenantless,
-	})
+	user, err := h.userService.Register(ctx, registerReq)
 	if err != nil {
+		if reportRegistrationOTPError(c, err) {
+			return
+		}
+		if registerReq.RegistrationOTPRequired &&
+			!errors.Is(err, service.ErrUserEmailExists) &&
+			!errors.Is(err, service.ErrUserUsernameExists) {
+			logger.Warn(ctx, "[registration-otp] invited account creation failed after code verification")
+			_ = c.Error(apperrors.NewInternalServerError("Registration verification is unavailable"))
+			return
+		}
 		logger.Errorf(ctx, "register-by-invite: user create failed for %s: %v",
 			secutils.SanitizeForLog(req.Email), err)
 		c.Error(apperrors.NewBadRequestError(err.Error()))
@@ -228,7 +254,11 @@ func (h *AuthHandler) RegisterByInvite(c *gin.Context) {
 	if err := h.userService.SetUserTenantID(ctx, user.ID, inv.TenantID); err != nil {
 		logger.Errorf(ctx, "register-by-invite: failed to set home tenant for user %s: %v", user.ID, err)
 		_ = h.userService.DeleteUser(ctx, user.ID)
-		c.Error(apperrors.NewInternalServerError("failed to finalise invited account").WithDetails(err.Error()))
+		if registerReq.RegistrationOTPRequired {
+			c.Error(apperrors.NewInternalServerError("Registration verification is unavailable"))
+		} else {
+			c.Error(apperrors.NewInternalServerError("failed to finalise invited account").WithDetails(err.Error()))
+		}
 		return
 	}
 
@@ -255,7 +285,7 @@ func (h *AuthHandler) RegisterByInvite(c *gin.Context) {
 	// before any session exists: mail the link and answer without tokens.
 	// The invite path is exactly where an unproven address can appear
 	// (shareable link), so it must not bypass the gate.
-	if h.verificationSvc != nil && h.verificationSvc.Required(ctx) {
+	if h.verificationSvc != nil && h.verificationSvc.Required(ctx) && user.EmailVerifiedAt == nil {
 		if err := h.verificationSvc.SendForUser(ctx, user, frontendBaseURLFor(h.configInfo)); err != nil {
 			logger.Warnf(ctx, "register-by-invite: verification send failed for user %s: %v", user.ID, err)
 		}
@@ -278,7 +308,11 @@ func (h *AuthHandler) RegisterByInvite(c *gin.Context) {
 	accessToken, refreshToken, err := h.userService.GenerateTokens(ctx, user)
 	if err != nil {
 		logger.Errorf(ctx, "register-by-invite: token generation failed for user %s: %v", user.ID, err)
-		c.Error(apperrors.NewInternalServerError("token generation failed").WithDetails(err.Error()))
+		if registerReq.RegistrationOTPRequired {
+			c.Error(apperrors.NewInternalServerError("Registration verification is unavailable"))
+		} else {
+			c.Error(apperrors.NewInternalServerError("token generation failed").WithDetails(err.Error()))
+		}
 		return
 	}
 

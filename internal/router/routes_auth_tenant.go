@@ -243,6 +243,7 @@ func RegisterAuthRoutes(
 	publicAuthRL := middleware.PublicAuthRateLimit()
 	r.POST("/auth/register", publicAuthRL, handler.Register)
 	r.POST("/auth/register-by-invite", publicAuthRL, handler.RegisterByInvite)
+	r.POST("/auth/registration-code", publicAuthRL, handler.RegistrationCode)
 	r.POST("/auth/invitations/lookup", publicAuthRL, handler.LookupInvitationByToken)
 	// /auth/login accepts a credential guess from an unauthenticated caller
 	// and is the classic password-spraying target. It has the same 30/min

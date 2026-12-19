@@ -185,6 +185,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(repository.NewAuthTokenRepository))
 	must(container.Provide(repository.NewPasswordResetRepository))
 	must(container.Provide(repository.NewEmailVerificationRepository))
+	must(container.Provide(repository.NewRegistrationEmailOTPRepository))
 	must(container.Provide(repository.NewSystemSettingRepository))
 	must(container.Provide(repository.NewModelCatalogRepository))
 	must(container.Provide(neo4jRepo.NewNeo4jRepository))
@@ -319,6 +320,15 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		redisClient *redis.Client,
 	) interfaces.EmailVerificationService {
 		return service.NewEmailVerificationService(repo, users, mailSvc, settings, redisClient)
+	}))
+	must(container.Provide(func(
+		repo interfaces.RegistrationEmailOTPRepository,
+		users interfaces.UserService,
+		mailSvc interfaces.MailService,
+		settings interfaces.SystemSettingService,
+		cfg *config.Config,
+	) interfaces.RegistrationEmailOTPService {
+		return service.NewRegistrationEmailOTPService(repo, users, mailSvc, settings, cfg)
 	}))
 	must(container.Provide(func(
 		settings interfaces.SystemSettingService,
@@ -768,6 +778,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		settings interfaces.SystemSettingService,
 		invitations interfaces.TenantInvitationService,
 		verification interfaces.EmailVerificationService,
+		registrationOTP interfaces.RegistrationEmailOTPService,
 		redisClient *redis.Client,
 	) *handler.AuthHandler {
 		// Builder-style attachment: NewAuthHandler's signature stays stable
@@ -775,6 +786,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		// optional verification service.
 		return handler.NewAuthHandler(cfg, users, tenants, settings, invitations).
 			WithEmailVerification(verification).
+			WithRegistrationEmailOTP(registrationOTP).
 			WithCASReplay(redisClient)
 	}))
 	must(container.Provide(handler.NewPasswordResetHandler))

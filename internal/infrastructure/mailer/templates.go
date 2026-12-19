@@ -12,6 +12,7 @@ const (
 	TemplateInvitation        = "invitation"
 	TemplatePasswordReset     = "password_reset"
 	TemplateVerificationCode  = "verification_code"
+	TemplateRegistrationOTP   = "registration_email_otp"
 	TemplateEmailVerification = "email_verification"
 	TemplateNotice            = "notice"
 )
@@ -24,8 +25,8 @@ type templateContent struct {
 	body    string
 }
 
-// templates is the built-in catalog. zh covers zh-CN/zh-TW by prefix, en is
-// the fallback for every other locale.
+// templates is the built-in catalog. Templates can provide six locales or
+// the legacy zh/en translations, with English as the final fallback.
 var templates = map[string]map[string]templateContent{
 	TemplateTest: {
 		"zh": {
@@ -98,6 +99,56 @@ If you did not request this, ignore this email; your password stays unchanged.`,
 It expires in {{.ExpiresMinutes}} minutes. Never share this code. If you did not request it, ignore this email.`,
 		},
 	},
+	TemplateRegistrationOTP: {
+		"zh-CN": {
+			subject: "{{.Brand}} 注册邮箱验证码",
+			body: `你请求了邮箱注册验证码。
+
+验证码：{{.Code}}
+
+验证码将在 {{.ExpiresMinutes}} 分钟后失效。请勿转发给他人。若非你本人操作，请忽略本邮件。`,
+		},
+		"zh-TW": {
+			subject: "{{.Brand}} 註冊信箱驗證碼",
+			body: `你要求取得信箱註冊驗證碼。
+
+驗證碼：{{.Code}}
+
+驗證碼將在 {{.ExpiresMinutes}} 分鐘後失效。請勿轉發給他人。若非你本人操作，請忽略本郵件。`,
+		},
+		"en-US": {
+			subject: "{{.Brand}} registration email code",
+			body: `You requested a one-time email code for registration.
+
+Code: {{.Code}}
+
+It expires in {{.ExpiresMinutes}} minutes. Never share it. If you did not request it, ignore this email.`,
+		},
+		"ja-JP": {
+			subject: "{{.Brand}} 登録メール確認コード",
+			body: `メール登録用の確認コードがリクエストされました。
+
+コード：{{.Code}}
+
+コードは {{.ExpiresMinutes}} 分後に期限切れになります。他の人に共有しないでください。心当たりがない場合は、このメールを無視してください。`,
+		},
+		"ko-KR": {
+			subject: "{{.Brand}} 가입 이메일 인증 코드",
+			body: `이메일 가입 인증 코드가 요청되었습니다.
+
+코드: {{.Code}}
+
+코드는 {{.ExpiresMinutes}}분 후 만료됩니다. 다른 사람과 공유하지 마세요. 요청하지 않았다면 이 이메일을 무시하세요.`,
+		},
+		"ru-RU": {
+			subject: "Код подтверждения почты для регистрации в {{.Brand}}",
+			body: `Запрошен одноразовый код для регистрации по электронной почте.
+
+Код: {{.Code}}
+
+Срок действия — {{.ExpiresMinutes}} минут. Не сообщайте код другим. Если вы его не запрашивали, проигнорируйте это письмо.`,
+		},
+	},
 	TemplateEmailVerification: {
 		"zh": {
 			subject: "验证你的 {{.Brand}} 邮箱地址",
@@ -139,6 +190,7 @@ var templateRequiredVars = map[string][]string{
 	TemplateInvitation:        {"TenantName", "InviterName", "InviteURL", "ExpiresAt"},
 	TemplatePasswordReset:     {"ResetURL", "ExpiresMinutes"},
 	TemplateVerificationCode:  {"Code", "ExpiresMinutes"},
+	TemplateRegistrationOTP:   {"Code", "ExpiresMinutes"},
 	TemplateEmailVerification: {"VerifyURL", "ExpiresHours"},
 	TemplateNotice:            {"Title", "Body"},
 }
@@ -151,9 +203,14 @@ func Render(name, locale string, vars map[string]string) (subject, body string, 
 	if !ok {
 		return "", "", fmt.Errorf("unknown mail template %q", name)
 	}
-	content, ok := byLocale[normalizeLocale(locale)]
+	normalizedLocale := normalizeLocale(locale)
+	content, ok := byLocale[normalizedLocale]
 	if !ok {
-		content = byLocale["en"]
+		if strings.HasPrefix(normalizedLocale, "zh-") {
+			content = byLocale["zh"]
+		} else {
+			content = byLocale["en"]
+		}
 	}
 
 	data := make(map[string]string, len(vars)+1)
@@ -197,11 +254,22 @@ func Render(name, locale string, vars map[string]string) (subject, body string, 
 	return subject, body, nil
 }
 
-// normalizeLocale maps a request locale to the two supported catalogs.
+// normalizeLocale maps the first requested language to a supported locale.
 func normalizeLocale(locale string) string {
 	lower := strings.ToLower(strings.TrimSpace(locale))
-	if strings.HasPrefix(lower, "zh") {
-		return "zh"
+	switch {
+	case strings.HasPrefix(lower, "zh-tw"):
+		return "zh-TW"
+	case strings.HasPrefix(lower, "zh"):
+		return "zh-CN"
+	case strings.HasPrefix(lower, "ja"):
+		return "ja-JP"
+	case strings.HasPrefix(lower, "ko"):
+		return "ko-KR"
+	case strings.HasPrefix(lower, "ru"):
+		return "ru-RU"
+	case strings.HasPrefix(lower, "en"):
+		return "en-US"
 	}
-	return "en"
+	return "en-US"
 }

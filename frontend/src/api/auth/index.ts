@@ -79,6 +79,7 @@ export interface RegisterRequest {
   username: string
   email: string
   password: string
+  otp?: string
 }
 
 export interface RegisterResponse {
@@ -284,6 +285,7 @@ export interface AuthConfigResponse {
   success: boolean
   registration_mode: 'self_serve' | 'invite_register' | 'invite_only' | string
   complex_password_enabled: boolean
+  registration_otp?: boolean
   // mail_enabled reports whether the deployment can deliver email at all.
   // The forgot-password page uses it only to add a warning to the
   // already-sent panel; it must not gate the request (the endpoint stays
@@ -564,6 +566,7 @@ export interface RegisterByInviteRequest {
   email: string
   username: string
   password: string
+  otp?: string
 }
 
 /**
@@ -595,6 +598,11 @@ export async function registerByInvite(data: RegisterByInviteRequest): Promise<L
   } catch (error: any) {
     return { success: false, message: error.message || t('error.auth.registerFailed') }
   }
+}
+
+/** Request an enumeration-safe registration email code. */
+export async function requestRegistrationCode(email: string): Promise<void> {
+  await post('/api/v1/auth/registration-code', { email })
 }
 
 /**

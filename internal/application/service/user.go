@@ -101,6 +101,17 @@ var (
 	ErrOIDCMissingSubject = errors.New("OIDC provider did not return a stable subject")
 )
 
+var (
+	ErrInvalidRegistrationOTP = errors.New("registration email OTP is invalid or expired")
+	ErrRegistrationOTPStorage = errors.New("registration email OTP storage failed")
+)
+
+type registrationOTPUserRepository interface {
+	CreateUserWithRegistrationOTP(
+		ctx context.Context, user *types.User, challengeID, addressHash string, at time.Time,
+	) (bool, error)
+}
+
 // Machine-readable change-password failure reasons for HTTP details fields.
 const (
 	DetailInvalidOldPassword = "invalid_old_password"
@@ -178,12 +189,18 @@ func (s *userService) Register(ctx context.Context, req *types.RegisterRequest) 
 	}
 
 	// Check if user already exists
-	existingUser, _ := s.userRepo.GetUserByEmail(ctx, req.Email)
+	existingUser, lookupErr := s.userRepo.GetUserByEmail(ctx, req.Email)
+	if req.RegistrationOTPRequired && lookupErr != nil && !errors.Is(lookupErr, apprepo.ErrUserNotFound) {
+		return nil, ErrRegistrationOTPStorage
+	}
 	if existingUser != nil {
 		return nil, ErrUserEmailExists
 	}
 
-	existingUser, _ = s.userRepo.GetUserByUsername(ctx, req.Username)
+	existingUser, lookupErr = s.userRepo.GetUserByUsername(ctx, req.Username)
+	if req.RegistrationOTPRequired && lookupErr != nil && !errors.Is(lookupErr, apprepo.ErrUserNotFound) {
+		return nil, ErrRegistrationOTPStorage
+	}
 	if existingUser != nil {
 		return nil, ErrUserUsernameExists
 	}
@@ -238,7 +255,7 @@ func (s *userService) Register(ctx context.Context, req *types.RegisterRequest) 
 	// responsibility for the identity and hands the credentials over
 	// directly (types.RegisterRequest.EmailAlreadyVerified is
 	// server-controlled, json:"-").
-	if req.EmailAlreadyVerified {
+	if req.EmailAlreadyVerified || req.RegistrationOTPRequired {
 		verifiedAt := user.CreatedAt
 		user.EmailVerifiedAt = &verifiedAt
 	}
@@ -247,13 +264,34 @@ func (s *userService) Register(ctx context.Context, req *types.RegisterRequest) 
 		user.IsSystemAdmin = true
 	}
 
-	err = s.userRepo.CreateUser(ctx, user)
+	if req.RegistrationOTPRequired {
+		otpRepo, ok := s.userRepo.(registrationOTPUserRepository)
+		if !ok || req.RegistrationOTPChallengeID == "" {
+			err = ErrRegistrationOTPStorage
+		} else {
+			consumed, consumeErr := otpRepo.CreateUserWithRegistrationOTP(
+				ctx, user, req.RegistrationOTPChallengeID, secutils.HashRegistrationOTPAddress(req.Email), time.Now(),
+			)
+			switch {
+			case consumeErr != nil:
+				logger.Error(ctx, "Failed to atomically consume registration email OTP and create user")
+				err = ErrRegistrationOTPStorage
+			case !consumed:
+				err = ErrInvalidRegistrationOTP
+			}
+		}
+	} else {
+		err = s.userRepo.CreateUser(ctx, user)
+	}
 	if err != nil {
 		logger.Errorf(ctx, "Failed to create user: %v", err)
 		if createdTenant != nil {
 			if rollbackErr := s.tenantService.DeleteTenant(ctx, createdTenant.ID); rollbackErr != nil {
 				logger.Errorf(ctx, "Failed to roll back tenant %d after user creation failure: %v", createdTenant.ID, rollbackErr)
 			}
+		}
+		if req.RegistrationOTPRequired {
+			return nil, err
 		}
 		return nil, errors.New("failed to create user")
 	}
@@ -356,6 +394,12 @@ func shouldPromoteBootstrapSystemAdmin(
 		return false
 	}
 	return true
+}
+
+// IsBootstrapRegistration validates the deployment's first-admin credentials
+// for the public registration gate using the same check as account promotion.
+func (s *userService) IsBootstrapRegistration(ctx context.Context, email, token string) bool {
+	return shouldPromoteBootstrapSystemAdmin(ctx, s.userRepo, email, token)
 }
 
 // Login authenticates a user and returns tokens

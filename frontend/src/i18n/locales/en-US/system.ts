@@ -414,6 +414,7 @@ export default {
         auth: {
           allowed_email_domains: 'Allowed registration email domains',
           require_email_verification: 'Require email verification',
+          registration_otp: 'Require a registration email code',
           registration_mode: 'Registration mode',
           default_tenant_mode: 'Default workspace provisioning',
           complex_password_enabled: 'Require complex password'
@@ -475,7 +476,8 @@ export default {
         },
         auth: {
           allowed_email_domains: 'Email-domain allowlist for registration. Empty means unrestricted; once you list example.com, only that exact domain can self-register or register through an invitation link. Matching is exact (subdomains are not implied; list each one). Entries may carry a leading {\'@\'}. Admin-created users and OIDC sign-in are unaffected. Changes take effect immediately.',
-          require_email_verification: 'Whether new registrations must verify their email address before signing in. Only effective while the mail channel (mail.enabled) is usable; admin-created accounts and accounts that existed before the upgrade are unaffected. Changes take effect immediately.',
+          require_email_verification: 'Whether new registrations must verify their email address before signing in. Only effective while the mail channel (mail.enabled) is usable; admin-created accounts and accounts that existed before the upgrade are unaffected. Changes take effect immediately. Accounts verified with auth.registration_otp do not need to click a second verification link.',
+          registration_otp: 'Require a one-time email code for self-service and invitation registration. Codes can be sent only while the outbound mail channel (mail.enabled) is enabled and configured; registration stays blocked if mail is unavailable. Admin-created accounts, the first administrator created during setup, and OIDC/CAS sign-in are unaffected. A successful code also satisfies auth.require_email_verification. Changes take effect immediately.',
           registration_mode: 'Registration mode. Open registration allows anyone to create an account; invitation registration requires a valid invitation link; disabled registration prevents account creation while existing accounts can still accept invitations. Changes take effect immediately.',
           default_tenant_mode: 'Workspace provisioning after public registration. create_personal creates an Owner workspace; tenantless creates only the account until the user accepts an invitation or creates a workspace. Applies to new users only.',
           complex_password_enabled: 'Whether to require complex passwords. When enabled, passwords must contain uppercase and lowercase letters, numbers, and special characters. Changes take effect immediately and only apply to newly registered users or new password changes/resets. Special characters include {specialChars}'
