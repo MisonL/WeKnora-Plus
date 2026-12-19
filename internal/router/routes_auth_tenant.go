@@ -17,6 +17,7 @@ import (
 //   - PUT   /:id          Owner+ (mutate tenant config)
 //   - DELETE /:id         Owner+ (also normally a CanAccessAllTenants op)
 //   - GET/POST/PUT/DELETE /:id/api-keys   Owner+ (scoped API key management)
+//   - POST   /:id/api-keys/:key_id/reset-usage  Owner+ (clear one key's rate-limit counters)
 //   - GET    /:id/members            Viewer+ (any member can see who else is in)
 //   - POST   /:id/members            Owner+ (only Owner can add new members)
 //   - PUT    /:id/members/:user_id   Owner+ (only Owner can change roles)
@@ -106,6 +107,7 @@ func RegisterTenantRoutes(
 			tenantByID.PUT("/api-keys/:key_id", g.Owner(), handler.UpdateAPIKey)
 			tenantByID.POST("/api-keys/:key_id/rotate", g.Owner(), handler.RotateAPIKey)
 			tenantByID.DELETE("/api-keys/:key_id", g.Owner(), handler.DeleteAPIKey)
+			tenantByID.POST("/api-keys/:key_id/reset-usage", g.Owner(), handler.ResetAPIKeyUsage)
 			tenantByID.GET("/api-principal-config", g.Owner(), handler.GetAPIPrincipalConfig)
 			tenantByID.PUT("/api-principal-config", g.Owner(), handler.UpdateAPIPrincipalConfig)
 			tenantByID.POST("/api-principal-test-token", g.Owner(), handler.CreateAPIPrincipalTestToken)
@@ -276,6 +278,10 @@ func RegisterAuthRoutes(
 	// logout in the SPA -- i.e. a 429 there signs out every user behind it.
 	r.POST("/auth/refresh", middleware.RefreshRateLimit(), handler.RefreshToken)
 	r.GET("/auth/validate", handler.ValidateToken)
+	r.GET("/auth/session", handler.GetSessionStatus)
+	// Redeems the one-time id the OIDC redirect callback parks the session
+	// behind, so the SPA writes the cookies under its cross-tab lock.
+	r.POST("/auth/oidc/exchange", handler.ExchangeOIDCHandoff)
 	r.POST("/auth/logout", handler.Logout)
 	// auth/me returns only the caller's own identity/profile, so it is safe
 	// for any valid API key. Chat clients / MCP call it to discover "who am I";
@@ -365,6 +371,9 @@ func RegisterSystemAdminRoutes(
 		adminRoutes.GET("/api-keys", handler.ListPlatformAPIKeys)
 		adminRoutes.POST("/api-keys", handler.CreatePlatformAPIKey)
 		adminRoutes.DELETE("/api-keys/:key_id", handler.DeletePlatformAPIKey)
+		// Read-only cross-workspace overview of tenant API key limits and live
+		// usage. The mutating twin (reset) stays on the tenant Owner+ surface.
+		adminRoutes.GET("/api-key-usage", handler.ListTenantAPIKeyUsage)
 
 		adminRoutes.GET("/settings-summary", handler.ListSystemSettingSummaries)
 

@@ -38,6 +38,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/sessioncookie"
+
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/redis/go-redis/v9"
@@ -368,6 +370,10 @@ type casExchangeRequest struct {
 func (h *AuthHandler) ExchangeCASJWT(c *gin.Context) {
 	ctx := c.Request.Context()
 
+	if !requireBrowserOrigin(c) {
+		return
+	}
+
 	cfg, err := loadCASJWTConfig()
 	if err != nil {
 		logger.Errorf(ctx, "[cas-jwt] exchange is misconfigured: %v", err)
@@ -415,6 +421,10 @@ func (h *AuthHandler) ExchangeCASJWT(c *gin.Context) {
 		return
 	}
 
+	if sessioncookie.WantsSessionTakeover(c.Request) {
+		ctx = types.WithSessionTakeover(ctx)
+	}
+
 	resp, err := h.userService.LoginWithOIDCUserInfo(ctx, info, h.resolveDefaultTenantMode(ctx))
 	if err != nil {
 		switch {
@@ -435,5 +445,21 @@ func (h *AuthHandler) ExchangeCASJWT(c *gin.Context) {
 	if !resp.Success {
 		status = http.StatusForbidden
 	}
-	c.JSON(status, dto.NewAuthOIDCCallbackResponse(resp))
+	out := dto.NewAuthOIDCCallbackResponse(resp)
+	if sessionPairInBody(c) {
+		if resp.Success {
+			sessioncookie.Set(c, resp.Token, resp.RefreshToken)
+		}
+	} else {
+		// Browser caller — a spoofed bearer header included — gets the pair
+		// only through HttpOnly cookies: the ticket was readable from the URL
+		// fragment, so script on the page must not be able to receive a
+		// session for it in the response body.
+		if resp.Success {
+			sessioncookie.SetForced(c, resp.Token, resp.RefreshToken)
+		}
+		out.Token = ""
+		out.RefreshToken = ""
+	}
+	c.JSON(status, out)
 }

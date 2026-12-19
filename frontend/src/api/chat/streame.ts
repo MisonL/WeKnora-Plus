@@ -3,6 +3,7 @@ import { ref, onUnmounted } from 'vue';
 import { generateRandomString } from '@/utils/index';
 import i18n from '@/i18n';
 import { getApiBaseUrl } from '@/utils/api-base';
+import { getAccessToken, isDesktopShell } from '@/utils/authSession';
 import type { AssistantAccessLevel } from '@/api/assistant';
 export type { CollaborationStatus, CollaborationTaskStatus, CollaborationProgress,
   CollaborationStatusStreamEvent, ProgressStreamEvent, AgentStepRecord, ChatHistoryMessage } from './streamTypes';
@@ -84,8 +85,11 @@ export function useStream() {
     const apiUrl = getApiBaseUrl();
     
     const embedToken = params.embed_token;
-    const token = embedToken || localStorage.getItem('weknora_token');
-    if (!token) {
+    // Web sessions carry the credential in an HttpOnly cookie and send no
+    // Authorization header at all; only the desktop shell has an in-memory
+    // Bearer token, and embed visitors use their channel token.
+    const token = embedToken || getAccessToken();
+    if (!embedToken && !token && isDesktopShell()) {
       error.value = i18n.global.t('error.tokenNotFound');
       stopStream();
       return;
@@ -237,7 +241,11 @@ export function useStream() {
         method: streamMethod,
         headers: {
           "Content-Type": "application/json",
-          "Authorization": embedToken ? `Embed ${embedToken}` : `Bearer ${authToken}`,
+          ...(embedToken
+            ? { "Authorization": `Embed ${embedToken}` }
+            : authToken
+              ? { "Authorization": `Bearer ${authToken}` }
+              : {}),
           "Accept-Language": i18n.global.locale?.value || localStorage.getItem('locale') || 'zh-CN',
           "X-Request-ID": requestID,
           ...(!embedToken && tenantIdHeader ? { "X-Tenant-ID": tenantIdHeader } : {}),
@@ -316,7 +324,7 @@ export function useStream() {
         try {
           await runStreamWithAuthRetry({
             run: runStream,
-            initialToken: token,
+            initialToken: token || '',
             isEmbed: Boolean(embedToken),
             isCurrent: () => myGeneration === streamGeneration && !streamAbort.signal.aborted,
             refreshAccessToken: () => refreshAccessTokenShared({

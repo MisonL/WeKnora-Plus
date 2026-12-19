@@ -42,6 +42,10 @@ type TenantHandler struct {
 	systemSettingSvc interfaces.SystemSettingService
 	// modelService validates the models chosen as workspace defaults.
 	modelService interfaces.ModelService
+	// apiKeyUsage exposes the live request-limit counters for the API key
+	// management UI; bound in router.NewRouter with the same limiter instance
+	// the middleware enforces. Optional so partially wired tests still build.
+	apiKeyUsage APIKeyUsageStore
 }
 
 // NewTenantHandler creates a new tenant handler instance with the provided service
@@ -85,6 +89,13 @@ func NewTenantHandler(
 		systemSettingSvc: systemSettingSvc,
 		modelService:     modelService,
 	}
+}
+
+// BindAPIKeyUsage wires the request-limit counters the API key list and reset
+// endpoints report on. Called once from router.NewRouter with the shared
+// limiter instance so the displayed usage matches what is enforced.
+func (h *TenantHandler) BindAPIKeyUsage(store APIKeyUsageStore) {
+	h.apiKeyUsage = store
 }
 
 // createTenantRequest is the JSON body for POST /tenants. Only fields a
@@ -191,6 +202,7 @@ type tenantAPIKeyResponse struct {
 	AgentID            string                `json:"agent_id,omitempty"`
 	RateLimitPerMinute int                   `json:"rate_limit_per_minute"`
 	DailyQuota         int                   `json:"daily_quota"`
+	Usage              *apiKeyUsageResponse  `json:"usage,omitempty"`
 	LastUsedAt         *time.Time            `json:"last_used_at,omitempty"`
 	ExpiresAt          *time.Time            `json:"expires_at,omitempty"`
 	CreatedAt          time.Time             `json:"created_at"`
@@ -673,9 +685,70 @@ func (h *TenantHandler) ListAPIKeys(c *gin.Context) {
 	}
 	resp := make([]tenantAPIKeyResponse, 0, len(keys))
 	for _, key := range keys {
-		resp = append(resp, tenantAPIKeyForResponse(key))
+		item := tenantAPIKeyForResponse(key)
+		item.Usage = apiKeyUsageFor(ctx, h.apiKeyUsage, key)
+		resp = append(resp, item)
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": resp})
+}
+
+// ResetAPIKeyUsage godoc
+// @Summary      重置空间 API Key 用量计数
+// @Description  清零该 Key 当前分钟窗口与滚动 24 小时窗口的已用计数，让已耗尽额度的 Key 立即恢复可用（例如调高限额之后）。Key 必须属于路径里的空间；仅 Owner（JWT）
+// @Tags         空间管理
+// @Accept       json
+// @Produce      json
+// @Param        id      path      int  true  "空间ID"
+// @Param        key_id  path      int  true  "API Key ID"
+// @Success      200     {object}  handler.SuccessResponse  "重置成功"
+// @Failure      400     {object}  errors.AppError          "请求参数错误"
+// @Failure      404     {object}  errors.AppError          "API Key 不存在"
+// @Failure      500     {object}  errors.AppError          "重置失败"
+// @Security     Bearer
+// @Router       /tenants/{id}/api-keys/{key_id}/reset-usage [post]
+//
+// ResetAPIKeyUsage clears the current rate-limit windows of one workspace key
+// so a key that already spent its budget can be used again right away (for
+// example after an operator raises a limit). The key must belong to the tenant
+// in the path; key ids are globally unique, so the tenant-scoped list is the
+// ownership check.
+func (h *TenantHandler) ResetAPIKeyUsage(c *gin.Context) {
+	ctx := c.Request.Context()
+	tenantID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || tenantID == 0 {
+		_ = c.Error(errors.NewBadRequestError("Invalid workspace ID"))
+		return
+	}
+	keyID, err := strconv.ParseUint(c.Param("key_id"), 10, 64)
+	if err != nil || keyID == 0 {
+		_ = c.Error(errors.NewBadRequestError("Invalid API key ID"))
+		return
+	}
+	if h.apiKeyUsage == nil {
+		_ = c.Error(errors.NewInternalServerError("API key usage tracking is unavailable"))
+		return
+	}
+	keys, err := h.apiKeyService.ListAPIKeys(ctx, tenantID)
+	if err != nil {
+		_ = c.Error(errors.NewInternalServerError("Failed to load API keys").WithDetails(err.Error()))
+		return
+	}
+	found := false
+	for _, key := range keys {
+		if key.ID == keyID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		_ = c.Error(errors.NewNotFoundError("API key not found"))
+		return
+	}
+	if err := h.apiKeyUsage.Reset(ctx, keyID); err != nil {
+		_ = c.Error(errors.NewInternalServerError("Failed to reset API key usage").WithDetails(err.Error()))
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true})
 }
 
 func (h *TenantHandler) CreateAPIKey(c *gin.Context) {

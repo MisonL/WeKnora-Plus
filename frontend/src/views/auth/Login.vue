@@ -579,7 +579,7 @@ const persistLoginResponse = async (response: any, skipRedirect = false) => {
   // identical — `active_tenant` is the tenant whose ID is encoded in the
   // JWT, defaulting to the user's home tenant on a fresh login.
   const activeTenant = response.active_tenant || response.tenant
-  if (response.user && response.token) {
+  if (response.user) {
     // user.tenant_id must be the user's HOME tenant (the immutable row
     // on the users table); useHomeTenant() and the home-badge logic both
     // assume so. The ACTIVE tenant (which can differ from home when the
@@ -587,10 +587,15 @@ const persistLoginResponse = async (response: any, skipRedirect = false) => {
     // expressed separately via setSelectedTenant below.
     const homeTenantIdRaw = response.user.tenant_id ?? activeTenant?.id ?? ''
     authStore.setUser(userInfoFromApi(response.user, homeTenantIdRaw))
-    authStore.setToken(response.token)
+    // Web login responses carry no tokens (HttpOnly cookies were set by the
+    // server); the desktop shell receives its Bearer pair in the body.
+    if (response.token) {
+      authStore.setToken(response.token)
+    }
     if (response.refresh_token) {
       authStore.setRefreshToken(response.refresh_token)
     }
+    authStore.activateSession()
     if (activeTenant) {
       authStore.setTenant({
         id: String(activeTenant.id) || '',
@@ -622,7 +627,18 @@ const persistLoginResponse = async (response: any, skipRedirect = false) => {
   // Pull runtime capabilities (including whether ordinary users may create
   // workspaces) before entering the main UI so create actions never flash
   // briefly when the deployment is invitation-only.
-  await authStore.refreshFromAuthMe()
+  //
+  // A false result means the controlled path refused the session — the
+  // shared marker says it was ended or replaced by another tab while this
+  // sign-in was completing, or the profile request failed. Reporting the
+  // login as successful and redirecting into the app would then run the UI
+  // on a session that is not the one just established; surface the failure
+  // instead. (The login response data was already applied above, so a
+  // transient profile failure keeps the tentatively loaded user.)
+  const applied = await authStore.refreshFromAuthMe()
+  if (!applied && (authStore.loggedOut || !authStore.user)) {
+    throw new Error(t('error.pleaseRelogin'))
+  }
   await nextTick()
   if (skipRedirect) return
   router.replace(authStore.hasValidTenant ? '/platform/knowledge-bases' : '/onboarding/workspace')
@@ -849,10 +865,24 @@ onMounted(async () => {
     try {
       const response = await exchangeCASJWT(casTicket)
       if (response.success) {
-        await persistLoginResponse(response)
-        return
+        try {
+          await persistLoginResponse(response)
+          return
+        } catch (error: any) {
+          // The CAS exchange succeeded but applying the session failed
+          // (profile fetch refused or errored, marker rejected). Falling
+          // through without catching would leave an unhandled rejection
+          // and silently skip the flows below — the page would look
+          // normal but never load the auth config or the invite form.
+          console.error('CAS 会话应用失败:', error)
+          MessagePlugin.error(error?.message || t('auth.casLoginFailed'))
+        }
+      } else {
+        MessagePlugin.error(response.message || t('auth.casLoginFailed'))
       }
-      MessagePlugin.error(response.message || t('auth.casLoginFailed'))
+    } catch (error: any) {
+      console.error('CAS 登录失败:', error)
+      MessagePlugin.error(error?.message || t('auth.casLoginFailed'))
     } finally {
       loading.value = false
     }
@@ -891,6 +921,10 @@ onMounted(async () => {
     }
 
     // 2. 已登录则直接兑换 token 进入空间（三种模式通用）。
+    // 页面刷新后 cookie 会话还没进 store，先探测一次再判断。
+    if (!authStore.isLoggedIn) {
+      await authStore.hydrateSession()
+    }
     if (authStore.isLoggedIn && (await authStore.refreshFromAuthMe())) {
       await acceptAndEnter(tokenFromQuery)
       return

@@ -10,6 +10,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 
+	apprepo "github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -42,6 +43,11 @@ type stubAuthTokenRepo struct {
 	// bulk revoke already advanced the generation, so nothing is written.
 	conditionalCalls  []int64
 	generationMovedOn bool
+	// revokeAllErr, when set, fails every RevokeTokensByUserID call (the
+	// takeover bump path). onRevokeAll runs after a successful call so a test
+	// can model the persisted generation bump.
+	revokeAllErr error
+	onRevokeAll  func()
 	// onCreate runs after each successful CreateToken, letting a test inject
 	// a replay loser into the window between the two token inserts.
 	onCreate func()
@@ -69,7 +75,7 @@ func (s *stubAuthTokenRepo) GetTokenByValue(_ context.Context, tokenValue string
 	}
 	token, ok := s.tokens[tokenValue]
 	if !ok {
-		return nil, errors.New("token not found")
+		return nil, apprepo.ErrTokenNotFound
 	}
 	return token, nil
 }
@@ -80,7 +86,7 @@ func (s *stubAuthTokenRepo) GetTokenByID(_ context.Context, id string) (*types.A
 			return token, nil
 		}
 	}
-	return nil, errors.New("token not found")
+	return nil, apprepo.ErrTokenNotFound
 }
 
 func (s *stubAuthTokenRepo) GetTokensByUserID(context.Context, string) ([]*types.AuthToken, error) {
@@ -101,7 +107,13 @@ func (s *stubAuthTokenRepo) RevokeTokenIfActive(_ context.Context, tokenValue st
 func (s *stubAuthTokenRepo) DeleteToken(context.Context, string) error { return nil }
 func (s *stubAuthTokenRepo) DeleteExpiredTokens(context.Context) error { return nil }
 func (s *stubAuthTokenRepo) RevokeTokensByUserID(_ context.Context, userID string) error {
+	if s.revokeAllErr != nil {
+		return s.revokeAllErr
+	}
 	s.revokedUserIDs = append(s.revokedUserIDs, userID)
+	if s.onRevokeAll != nil {
+		s.onRevokeAll()
+	}
 	return nil
 }
 
@@ -138,6 +150,11 @@ type stubUserRepoForAuth struct {
 	// getUserByIDErr, when set, fails every GetUserByID call. Login uses it
 	// to exercise the fail-closed generation re-check.
 	getUserByIDErr error
+	// bumpGenerationOnGetUserByID models a concurrent bulk revocation (a
+	// logout) that commits while a login is minting its pair: the re-read
+	// observes a session generation that moved on. The copy keeps the stored
+	// user untouched, so the caller's snapshot still holds the old value.
+	bumpGenerationOnGetUserByID bool
 }
 
 func (s *stubUserRepoForAuth) CreateUser(context.Context, *types.User) error { return nil }
@@ -147,7 +164,12 @@ func (s *stubUserRepoForAuth) GetUserByID(_ context.Context, id string) (*types.
 	}
 	user, ok := s.users[id]
 	if !ok {
-		return nil, errors.New("user not found")
+		return nil, apprepo.ErrUserNotFound
+	}
+	if s.bumpGenerationOnGetUserByID {
+		moved := *user
+		moved.SessionsGeneration = user.SessionsGeneration + 1
+		return &moved, nil
 	}
 	return user, nil
 }
@@ -370,12 +392,267 @@ func TestLogoutRevokesAllUserTokens(t *testing.T) {
 		"type":    "access",
 		"exp":     time.Now().Add(-time.Hour).Unix(),
 	})
+	// No generation claim: a token minted before migration 000144. Logout
+	// fences on the generation persisted on its row.
+	tokenRepo.tokens[expiredAccess] = &types.AuthToken{
+		UserID:     "user-1",
+		Token:      expiredAccess,
+		TokenType:  "access_token",
+		Generation: 0,
+	}
 
-	if err := svc.Logout(ctx, expiredAccess); err != nil {
+	if _, err := svc.Logout(ctx, expiredAccess); err != nil {
 		t.Fatalf("Logout(expired access token) err = %v", err)
 	}
 	if len(tokenRepo.revokedUserIDs) != 1 || tokenRepo.revokedUserIDs[0] != "user-1" {
 		t.Fatalf("RevokeTokensByUserID calls = %v, want [user-1]", tokenRepo.revokedUserIDs)
+	}
+}
+
+// Logout is fenced on the presented token's session generation. A takeover
+// sign-in advances the generation while the old logout request is still in
+// flight; when that logout finally arrives it must not revoke the takeover
+// session that now owns the account.
+func TestLogoutIsFencedOnThePresentedTokensGeneration(t *testing.T) {
+	ctx := context.Background()
+	tokenRepo := &stubAuthTokenRepo{tokens: map[string]*types.AuthToken{}}
+	svc := newAuthTestUserService(tokenRepo)
+
+	// The logout's token was minted at generation 2; a takeover sign-in has
+	// since advanced the account to generation 3.
+	tokenRepo.generationMovedOn = true
+	stale := signTestJWT(jwt.MapClaims{
+		"user_id":    "user-1",
+		"type":       "access",
+		"exp":        time.Now().Add(-time.Hour).Unix(),
+		"generation": float64(2),
+	})
+	if revoked, err := svc.Logout(ctx, stale); err != nil || revoked {
+		t.Fatalf("Logout(stale generation) = (%v, %v), want (false, nil) fenced no-op", revoked, err)
+	}
+	if len(tokenRepo.conditionalCalls) != 1 || tokenRepo.conditionalCalls[0] != 2 {
+		t.Fatalf("conditional revoke calls = %v, want [2]", tokenRepo.conditionalCalls)
+	}
+	if len(tokenRepo.revokedUserIDs) != 0 {
+		t.Fatalf("sessions revoked by a fenced logout: %v", tokenRepo.revokedUserIDs)
+	}
+}
+
+func TestLogoutAtTheCurrentGenerationRevokes(t *testing.T) {
+	ctx := context.Background()
+	tokenRepo := &stubAuthTokenRepo{tokens: map[string]*types.AuthToken{}}
+	svc := newAuthTestUserService(tokenRepo)
+
+	current := signTestJWT(jwt.MapClaims{
+		"user_id":    "user-1",
+		"type":       "access",
+		"exp":        time.Now().Add(-time.Hour).Unix(),
+		"generation": float64(2),
+	})
+	if revoked, err := svc.Logout(ctx, current); err != nil {
+		t.Fatalf("Logout(current generation) err = %v", err)
+	} else if !revoked {
+		t.Fatal("Logout(current generation) must report an actual revocation")
+	}
+	if len(tokenRepo.conditionalCalls) != 1 || tokenRepo.conditionalCalls[0] != 2 {
+		t.Fatalf("conditional revoke calls = %v, want [2]", tokenRepo.conditionalCalls)
+	}
+	if len(tokenRepo.revokedUserIDs) != 1 || tokenRepo.revokedUserIDs[0] != "user-1" {
+		t.Fatalf("revoked users = %v, want [user-1]", tokenRepo.revokedUserIDs)
+	}
+}
+
+// A token minted before the generation claim existed carries no claim, so
+// logout cannot learn its generation from the JWT. It fences on the
+// generation persisted on the token row: fencing at 0 would silently no-op
+// for any account that has since moved on, report success, and leave the
+// session alive.
+func TestLogoutOfLegacyTokenFencesAtPersistedRowGeneration(t *testing.T) {
+	ctx := context.Background()
+	tokenRepo := &stubAuthTokenRepo{tokens: map[string]*types.AuthToken{}}
+	svc := newAuthTestUserService(tokenRepo)
+
+	legacy := signTestJWT(jwt.MapClaims{
+		"user_id": "user-1",
+		"type":    "access",
+		"exp":     time.Now().Add(-time.Hour).Unix(),
+	})
+	tokenRepo.tokens[legacy] = &types.AuthToken{
+		UserID:     "user-1",
+		Token:      legacy,
+		TokenType:  "access_token",
+		Generation: 2,
+	}
+	revoked, err := svc.Logout(ctx, legacy)
+	if err != nil {
+		t.Fatalf("Logout(legacy token) err = %v", err)
+	}
+	if !revoked {
+		t.Fatal("Logout(legacy token) must report an actual revocation")
+	}
+	if len(tokenRepo.conditionalCalls) != 1 || tokenRepo.conditionalCalls[0] != 2 {
+		t.Fatalf("conditional revoke calls = %v, want [2] (persisted row generation)", tokenRepo.conditionalCalls)
+	}
+}
+
+// A legacy-claim token with no persisted row refers to no live session of
+// ours (validation rejects it for the same reason): logout must report it
+// invalid rather than revoke at a guessed generation.
+func TestLogoutOfLegacyTokenWithoutRowIsInvalid(t *testing.T) {
+	ctx := context.Background()
+	tokenRepo := &stubAuthTokenRepo{tokens: map[string]*types.AuthToken{}}
+	svc := newAuthTestUserService(tokenRepo)
+
+	legacy := signTestJWT(jwt.MapClaims{
+		"user_id": "user-1",
+		"type":    "access",
+		"exp":     time.Now().Add(-time.Hour).Unix(),
+	})
+	revoked, err := svc.Logout(ctx, legacy)
+	if err == nil || !errors.Is(err, ErrInvalidAuthToken) {
+		t.Fatalf("Logout(legacy token without row) err = %v, want ErrInvalidAuthToken", err)
+	}
+	if revoked {
+		t.Fatal("Logout(legacy token without row) must not report a revocation")
+	}
+	if len(tokenRepo.conditionalCalls) != 0 || len(tokenRepo.revokedUserIDs) != 0 {
+		t.Fatalf("revocation attempted for a token with no row: %v / %v",
+			tokenRepo.conditionalCalls, tokenRepo.revokedUserIDs)
+	}
+}
+
+// A takeover sign-in (client took over a logout whose outcome was unknown)
+// advances the session generation before minting, so the new pair carries a
+// generation no older logout can revoke.
+func TestTakeoverLoginAdvancesTheSessionGeneration(t *testing.T) {
+	ctx := context.Background()
+	tokenRepo := &stubAuthTokenRepo{tokens: map[string]*types.AuthToken{}}
+	svc := newAuthTestUserService(tokenRepo)
+	userRepo, ok := svc.userRepo.(*stubUserRepoForAuth)
+	if !ok {
+		t.Fatalf("unexpected user repo type %T", svc.userRepo)
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte("correct-horse-battery"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	user := userRepo.users["user-1"]
+	user.Email = "ops@example.com"
+	user.PasswordHash = string(hash)
+	user.TenantID = 0
+	user.SessionsGeneration = 4
+	// The bulk revoke persists a generation bump; model it on the stored
+	// user so the re-read after the revoke observes the advanced value.
+	tokenRepo.onRevokeAll = func() { user.SessionsGeneration++ }
+
+	resp, err := svc.Login(types.WithSessionTakeover(ctx), &types.LoginRequest{
+		Email:    "ops@example.com",
+		Password: "correct-horse-battery",
+	})
+	if err != nil {
+		t.Fatalf("Login(takeover) err = %v", err)
+	}
+	if resp == nil || !resp.Success {
+		t.Fatalf("Login(takeover) resp = %+v, want success", resp)
+	}
+	if len(tokenRepo.revokedUserIDs) != 1 || tokenRepo.revokedUserIDs[0] != "user-1" {
+		t.Fatalf("takeover did not run the bulk revoke: %v", tokenRepo.revokedUserIDs)
+	}
+	// The minted pair must carry the advanced generation, not the one the
+	// pre-login read saw.
+	for tokenValue, record := range tokenRepo.tokens {
+		if record == nil || record.Token != tokenValue {
+			continue
+		}
+		if record.Generation != 5 {
+			t.Fatalf("minted token generation = %d, want 5", record.Generation)
+		}
+	}
+}
+
+// A failed takeover bump must fail the sign-in: minting over a live revoke
+// would hand out a pair the racing logout can still destroy.
+func TestTakeoverLoginFailsClosedWhenTheBumpFails(t *testing.T) {
+	ctx := context.Background()
+	tokenRepo := &stubAuthTokenRepo{
+		tokens:       map[string]*types.AuthToken{},
+		revokeAllErr: errors.New("database is down"),
+	}
+	svc := newAuthTestUserService(tokenRepo)
+	userRepo, ok := svc.userRepo.(*stubUserRepoForAuth)
+	if !ok {
+		t.Fatalf("unexpected user repo type %T", svc.userRepo)
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte("correct-horse-battery"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	user := userRepo.users["user-1"]
+	user.Email = "ops@example.com"
+	user.PasswordHash = string(hash)
+
+	resp, err := svc.Login(types.WithSessionTakeover(ctx), &types.LoginRequest{
+		Email:    "ops@example.com",
+		Password: "correct-horse-battery",
+	})
+	if err != nil {
+		t.Fatalf("Login(takeover, failed bump) err = %v", err)
+	}
+	if resp == nil || resp.Success {
+		t.Fatalf("Login(takeover, failed bump) resp = %+v, want failure", resp)
+	}
+	if tokenRepo.createCalls != 0 {
+		t.Fatalf("tokens minted over a failed takeover bump: %d", tokenRepo.createCalls)
+	}
+}
+
+// A sign-in that races a logout must not leave a usable session behind.
+//
+// Logout revokes every session for the user and bumps the user's session
+// generation in the same transaction (RevokeTokensByUserID), so a pair minted
+// before that transaction carries the older generation and validation rejects
+// it. Login re-reads the generation after minting and fails closed when it
+// moved, so the pair is revoked instead of being handed to the client.
+func TestLoginFailsClosedWhenSessionGenerationMovesDuringLogin(t *testing.T) {
+	ctx := context.Background()
+	tokenRepo := &stubAuthTokenRepo{tokens: map[string]*types.AuthToken{}}
+	svc := newAuthTestUserService(tokenRepo)
+	userRepo, ok := svc.userRepo.(*stubUserRepoForAuth)
+	if !ok {
+		t.Fatalf("unexpected user repo type %T", svc.userRepo)
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte("correct-horse-battery"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	user := userRepo.users["user-1"]
+	user.Email = "ops@example.com"
+	user.PasswordHash = string(hash)
+	user.TenantID = 0
+	user.SessionsGeneration = 3
+	// A logout commits while this login is minting its pair.
+	userRepo.bumpGenerationOnGetUserByID = true
+
+	resp, err := svc.Login(ctx, &types.LoginRequest{
+		Email:    "ops@example.com",
+		Password: "correct-horse-battery",
+	})
+	if err != nil {
+		t.Fatalf("Login err = %v", err)
+	}
+	if resp.Success {
+		t.Fatalf("Login succeeded while the session generation moved: %+v", resp)
+	}
+	if resp.Message != "Login failed" {
+		t.Fatalf("Login message = %q, want %q", resp.Message, "Login failed")
+	}
+	if len(tokenRepo.tokens) != 2 {
+		t.Fatalf("minted token rows = %d, want 2", len(tokenRepo.tokens))
+	}
+	for _, row := range tokenRepo.tokens {
+		if !row.IsRevoked {
+			t.Fatalf("minted %s was not revoked after the generation moved", row.TokenType)
+		}
 	}
 }
 

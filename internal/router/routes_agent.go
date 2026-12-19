@@ -364,7 +364,7 @@ func embedChannelIDFromPath(path string) string {
 func embedFramePolicyHandler(svc interfaces.EmbedChannelService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
-		c.Header("Content-Security-Policy", "frame-ancestors 'none'")
+		c.Header("Content-Security-Policy", embedContentSecurityPolicy("frame-ancestors 'none'"))
 		u, err := url.ParseRequestURI(c.GetHeader("X-Embed-Page-URI"))
 		if err != nil || u.IsAbs() || u.Host != "" {
 			c.AbortWithStatus(http.StatusForbidden)
@@ -380,9 +380,11 @@ func embedFramePolicyHandler(svc interfaces.EmbedChannelService) gin.HandlerFunc
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
-		policy := embedpolicy.FrameAncestors(ch.AllowedOriginsList())
-		c.Header("Content-Security-Policy", policy)
-		if policy == "frame-ancestors 'none'" {
+		// Decide on the frame-ancestors value alone; the served header also
+		// carries the SPA script restriction.
+		framePolicy := embedpolicy.FrameAncestors(ch.AllowedOriginsList())
+		c.Header("Content-Security-Policy", embedContentSecurityPolicy(framePolicy))
+		if framePolicy == "frame-ancestors 'none'" {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
@@ -402,7 +404,9 @@ func embedFrameAncestorsMiddleware(svc interfaces.EmbedChannelService) gin.Handl
 			return
 		}
 		c.Header("Cache-Control", "no-store")
-		c.Header("Content-Security-Policy", "frame-ancestors 'none'")
+		// Every embed response carries the SPA script restriction; a refused
+		// channel keeps 'none' for framing.
+		c.Header("Content-Security-Policy", embedContentSecurityPolicy("frame-ancestors 'none'"))
 		channelID := embedChannelIDFromPath(c.Request.URL.Path)
 		if channelID == "" {
 			c.AbortWithStatus(http.StatusForbidden)
@@ -413,9 +417,9 @@ func embedFrameAncestorsMiddleware(svc interfaces.EmbedChannelService) gin.Handl
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
-		policy := embedpolicy.FrameAncestors(ch.AllowedOriginsList())
-		c.Header("Content-Security-Policy", policy)
-		if policy == "frame-ancestors 'none'" {
+		framePolicy := embedpolicy.FrameAncestors(ch.AllowedOriginsList())
+		c.Header("Content-Security-Policy", embedContentSecurityPolicy(framePolicy))
+		if framePolicy == "frame-ancestors 'none'" {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}

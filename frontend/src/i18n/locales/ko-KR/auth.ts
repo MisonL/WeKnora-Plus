@@ -29,6 +29,12 @@ export default {
     nameRequired: '이름을 입력하세요',
     capabilityRequired: '권한을 하나 이상 선택하세요',
     loadFailed: '플랫폼 API 키를 불러오지 못했습니다',
+    usageOverviewTitle: '워크스페이스별 API Key 사용량 개요',
+    usageOverviewDescription: '각 워크스페이스 API Key의 제한과 현재 창 사용량을 읽기 전용으로 표시합니다. 속도 제한과 동일한 카운터를 사용합니다.',
+    usageOverviewEmpty: '워크스페이스 API Key가 없습니다',
+    usageOverviewLoadFailed: 'API Key 사용량을 불러오지 못했습니다',
+    usageWorkspace: '워크스페이스',
+    usageColumn: '사용량',
     createFailed: '플랫폼 API 키를 만들지 못했습니다',
     capabilityHints: {
       tenantsRead: '모든 워크스페이스를 조회하고 검색합니다.',

@@ -94,10 +94,23 @@
               <label>{{ $t('integrations.api.apiKeys') }}</label>
               <p>{{ $t('integrations.api.apiKeysDesc') }}</p>
             </div>
-            <t-button size="small" variant="outline" @click="openCreateAPIKeyDialog">
-              <template #icon><t-icon name="add" /></template>
-              {{ $t('integrations.api.createApiKey') }}
-            </t-button>
+            <div class="api-key-section__actions">
+              <t-button
+                size="small"
+                variant="text"
+                shape="square"
+                :loading="apiKeysLoading"
+                :title="$t('common.refresh')"
+                :aria-label="$t('common.refresh')"
+                @click="loadAPIKeys"
+              >
+                <template #icon><t-icon name="refresh" /></template>
+              </t-button>
+              <t-button size="small" variant="outline" @click="openCreateAPIKeyDialog">
+                <template #icon><t-icon name="add" /></template>
+                {{ $t('integrations.api.createApiKey') }}
+              </t-button>
+            </div>
           </div>
           <div class="api-key-section__body">
             <div class="api-key-list" :class="{ 'api-key-list--loading': apiKeysLoading }">
@@ -116,6 +129,7 @@
                       <th>{{ $t('integrations.api.apiKeyValue') }}</th>
                       <th>{{ $t('integrations.api.apiKeyAccessMode') }}</th>
                       <th>{{ $t('integrations.api.apiKeyKnowledgeScope') }}</th>
+                      <th>{{ $t('integrations.api.apiKeyUsage') }}</th>
                       <th>{{ $t('integrations.api.createdAt') }}</th>
                       <th class="api-key-table__actions-heading">{{ $t('integrations.api.actions') }}</th>
                     </tr>
@@ -156,6 +170,20 @@
                       <td>
                         <span class="api-key-knowledge-scope">
                           {{ formatKeyKnowledgeScope(key.knowledge_base_ids) }}
+                        </span>
+                      </td>
+                      <td>
+                        <div v-if="apiKeyUsageLines(key).length" class="api-key-usage-cell">
+                          <span
+                            v-for="line in apiKeyUsageLines(key)"
+                            :key="line.key"
+                            class="api-key-usage-line"
+                          >
+                            {{ line.text }}
+                          </span>
+                        </div>
+                        <span v-else class="api-key-usage-unlimited">
+                          {{ $t('integrations.api.apiKeyUsageUnlimited') }}
                         </span>
                       </td>
                       <td>
@@ -679,6 +707,37 @@
           <p v-if="agentsError" class="drawer-form-desc drawer-form-desc--error">{{ agentsError }}</p>
         </div>
 
+        <div v-if="editingAPIKey" class="api-key-dialog-row">
+          <div class="api-key-dialog-row__label">
+            <label>{{ $t('integrations.api.apiKeyUsageLabel') }}</label>
+          </div>
+          <div class="api-key-usage-panel">
+            <template v-if="editingAPIKeyUsageLines.length">
+              <span
+                v-for="line in editingAPIKeyUsageLines"
+                :key="line.key"
+                class="api-key-usage-line"
+              >
+                {{ line.text }}
+              </span>
+            </template>
+            <span v-else class="api-key-usage-unlimited">
+              {{ $t('integrations.api.apiKeyUsageUnlimited') }}
+            </span>
+            <p class="scope-hint">{{ $t('integrations.api.apiKeyUsageHint') }}</p>
+          </div>
+          <div v-if="editingAPIKeyUsageLines.length" class="api-key-usage-actions">
+            <t-button
+              size="small"
+              variant="outline"
+              :loading="apiKeyUsageResetting"
+              @click="confirmResetAPIKeyUsage"
+            >
+              {{ $t('integrations.api.apiKeyUsageReset') }}
+            </t-button>
+          </div>
+        </div>
+
         <div class="api-key-dialog-row">
           <div class="api-key-dialog-row__label">
             <label>{{ $t('integrations.api.apiKeyRateLimits') }}</label>
@@ -785,6 +844,7 @@ import {
   createAPIPrincipalTestToken,
   getAPIPrincipalConfig,
   listTenantAPIKeys,
+  resetTenantAPIKeyUsage,
   rotateTenantAPIKey,
   updateTenantAPIKey,
   updateAPIPrincipalConfig,
@@ -802,6 +862,16 @@ import {
   type ApiKeyCapabilityGroup,
 } from '@/config/apiKeyCapabilities'
 import { normalizeAPIKeyKnowledgeBaseIDs } from './apiKeyScope'
+import {
+  buildAPIKeyUsageLines,
+  createRequestSeqGuard,
+  runGuardedListLoad,
+  runUsageRefresh,
+  runUsageReset,
+  syncEditingKeyRow,
+  type APIKeyUsageLine,
+  type UsageRefreshOutcome,
+} from './apiKeyUsage'
 import { consumeApiPlaygroundSSE } from './apiPlaygroundSSE'
 import { docsUrl } from '@/utils/docsUrl'
 
@@ -824,6 +894,7 @@ const apiKeyDialogVisible = ref(false)
 const apiKeyCreating = ref(false)
 const apiKeyScopeDialogVisible = ref(false)
 const apiKeyScopeSaving = ref(false)
+const apiKeyUsageResetting = ref(false)
 const editingAPIKey = ref<TenantAPIKey | null>(null)
 const knowledgeBasesLoading = ref(false)
 const knowledgeBases = ref<Array<{ id: string; name: string }>>([])
@@ -1023,6 +1094,85 @@ function apiKeyLimitLabel(key: TenantAPIKey): string {
     parts.push(t('integrations.api.apiKeyLimitBadgeDaily', { value: key.daily_quota }))
   }
   return parts.join(' · ')
+}
+
+// One line per configured window, showing used / limit / remaining. Windows
+// without a limit are omitted because the throttle never counts them.
+function apiKeyUsageLines(key: TenantAPIKey): APIKeyUsageLine[] {
+  return buildAPIKeyUsageLines(key, (messageKey, params) => t(messageKey, params))
+}
+
+const editingAPIKeyUsageLines = computed(() => (
+  editingAPIKey.value ? apiKeyUsageLines(editingAPIKey.value) : []
+))
+
+// Every list fetch (manual refresh, post-reset refresh) takes a sequence
+// number; only the newest one may write apiKeys/editingAPIKey, so a list
+// request that started before a reset cannot overwrite the post-reset usage
+// with its stale snapshot.
+const apiKeyListGuard = createRequestSeqGuard()
+
+// Re-read the list after a reset so the drawer reflects the cleared counters
+// without closing; the drawer keeps its own form state while editingAPIKey is
+// swapped for the refreshed row. Every response carries the whole list, so the
+// sync follows whichever key is open right now — a reset of A that lands after
+// the operator switched the drawer to B must still refresh B's figures instead
+// of leaving the drawer on an older row than the list beside it.
+function refreshEditingAPIKeyUsage(): Promise<UsageRefreshOutcome> {
+  return runUsageRefresh<TenantAPIKey>({
+    guard: apiKeyListGuard,
+    request: async () => {
+      const resp = await listTenantAPIKeys(tenantId.value)
+      return { success: Boolean(resp.success && resp.data), rows: resp.data }
+    },
+    applyRows: (rows) => {
+      apiKeys.value = rows
+      editingAPIKey.value = syncEditingKeyRow(editingAPIKey.value, rows)
+    },
+    setLoading: (loading) => {
+      apiKeysLoading.value = loading
+    },
+  })
+}
+
+function confirmResetAPIKeyUsage() {
+  const key = editingAPIKey.value
+  if (!key) return
+  const dialog = DialogPlugin.confirm({
+    header: t('integrations.api.apiKeyUsageReset'),
+    body: t('integrations.api.apiKeyUsageResetConfirm', { name: key.name }),
+    confirmBtn: { content: t('integrations.api.apiKeyUsageReset'), theme: 'warning' },
+    cancelBtn: t('common.cancel'),
+    onConfirm: async () => {
+      await resetEditingAPIKeyUsage(key)
+      dialog.destroy()
+    },
+    onClose: () => dialog.destroy(),
+  })
+}
+
+async function resetEditingAPIKeyUsage(key: TenantAPIKey) {
+  apiKeyUsageResetting.value = true
+  try {
+    await runUsageReset({
+      reset: async () => {
+        const resp = await resetTenantAPIKeyUsage(tenantId.value, key.id)
+        return { success: Boolean(resp.success), message: resp.message }
+      },
+      refresh: () => refreshEditingAPIKeyUsage(),
+      fallbackError: t('integrations.api.apiKeyUsageResetFailed'),
+      reportResetError: (message) => MessagePlugin.error(message),
+      reportDone: (notice) => {
+        if (notice === 'success') {
+          MessagePlugin.success(t('integrations.api.apiKeyUsageResetSuccess'))
+        } else {
+          MessagePlugin.warning(t('integrations.api.apiKeyUsageRefreshFailed'))
+        }
+      },
+    })
+  } finally {
+    apiKeyUsageResetting.value = false
+  }
 }
 
 type PlaygroundStatus = '' | 'running' | 'success' | 'failed' | 'stopped'
@@ -1299,21 +1449,25 @@ async function load() {
 
 async function loadAPIKeys() {
   if (!tenantId.value) return
-  apiKeysLoading.value = true
-  try {
-    const resp = await listTenantAPIKeys(tenantId.value)
-    if (!resp.success) {
-      throw new Error(resp.message || t('integrations.api.loadApiKeysFailed'))
-    }
-    apiKeys.value = resp.data || []
-    if (!apiKey.value && apiKeys.value.length > 0) {
-      apiKey.value = apiKeys.value[0].api_key || ''
-    }
-  } catch (err: any) {
-    MessagePlugin.error(err?.message || t('integrations.api.loadApiKeysFailed'))
-  } finally {
-    apiKeysLoading.value = false
-  }
+  await runGuardedListLoad<TenantAPIKey>({
+    guard: apiKeyListGuard,
+    request: async () => {
+      const resp = await listTenantAPIKeys(tenantId.value)
+      return { success: Boolean(resp.success), rows: resp.data ?? [], message: resp.message }
+    },
+    applyRows: (rows) => {
+      apiKeys.value = rows
+      editingAPIKey.value = syncEditingKeyRow(editingAPIKey.value, rows)
+      if (!apiKey.value && rows.length > 0) {
+        apiKey.value = rows[0].api_key || ''
+      }
+    },
+    reportError: (message) => MessagePlugin.error(message),
+    setLoading: (loading) => {
+      apiKeysLoading.value = loading
+    },
+    fallbackError: t('integrations.api.loadApiKeysFailed'),
+  })
 }
 
 async function loadKnowledgeBaseOptions() {
@@ -1635,6 +1789,7 @@ function openEditAPIKeyScope(key: TenantAPIKey) {
     editingCapabilitySelections[capability] = currentCapabilities.has(capability)
   })
   apiKeyScopeDialogVisible.value = true
+  void refreshEditingAPIKeyUsage()
   void loadKnowledgeBaseOptions()
   if (agents.value.length === 0 && !agentsLoading.value) void loadAgents()
 }
@@ -2082,7 +2237,7 @@ onBeforeUnmount(stopPlayground)
 
 .api-key-table {
   width: 100%;
-  min-width: 960px;
+  min-width: 1024px;
   border-collapse: collapse;
   table-layout: fixed;
 
@@ -2110,37 +2265,78 @@ onBeforeUnmount(stopPlayground)
 
   th:nth-child(1),
   td:nth-child(1) {
-    width: 18%;
+    width: 15%;
   }
 
   th:nth-child(2),
   td:nth-child(2) {
-    width: 22%;
+    width: 17%;
   }
 
   th:nth-child(3),
   td:nth-child(3) {
-    width: 24%;
+    width: 19%;
   }
 
   th:nth-child(4),
   td:nth-child(4) {
-    width: 16%;
+    width: 12%;
   }
 
   th:nth-child(5),
   td:nth-child(5) {
-    width: 12%;
+    width: 17%;
   }
 
   th:nth-child(6),
   td:nth-child(6) {
+    width: 12%;
+  }
+
+  th:nth-child(7),
+  td:nth-child(7) {
     width: 112px;
   }
 
   tbody tr:last-child td {
     border-bottom: none;
   }
+}
+
+.api-key-section__actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.api-key-usage-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.api-key-usage-line {
+  display: block;
+  color: var(--td-text-color-secondary);
+  font-size: var(--app-text-sm);
+  line-height: 1.4;
+}
+
+.api-key-usage-unlimited {
+  color: var(--td-text-color-placeholder);
+  font-size: var(--app-text-sm);
+}
+
+.api-key-usage-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.api-key-usage-actions {
+  display: flex;
+  justify-content: flex-start;
 }
 
 .api-key-table__actions-heading {

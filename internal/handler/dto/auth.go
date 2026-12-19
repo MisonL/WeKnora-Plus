@@ -28,6 +28,9 @@ type AuthOIDCCallbackResponse struct {
 	Token        string             `json:"token,omitempty"`
 	RefreshToken string             `json:"refresh_token,omitempty"`
 	IsNewUser    bool               `json:"is_new_user,omitempty"`
+	// Handoff is a single-use id the SPA redeems at /auth/oidc/exchange to
+	// receive the session cookies under its cross-tab lock.
+	Handoff string `json:"handoff,omitempty"`
 }
 
 // NewAuthLoginResponse converts a service-layer login response for HTTP output.

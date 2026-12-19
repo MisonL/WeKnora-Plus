@@ -106,6 +106,9 @@ export default {
     vectorStoreEngineDescription: '當前使用的向量存儲引擎',
     graphDatabaseEngineLabel: '圖資料庫引擎',
     graphDatabaseEngineDescription: '當前使用的圖資料庫引擎',
+    licensesLabel: '第三方授權',
+    licensesDescription: '隨本部署分發的開源元件授權文字與 NOTICE 聲明',
+    licensesLink: '查看授權與 NOTICE',
     unknown: '未知',
     globalSettings: {
       title: '系統設定',

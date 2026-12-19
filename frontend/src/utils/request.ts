@@ -11,6 +11,7 @@ import {
   isEmbedPage,
   refreshAccessTokenShared,
 } from './authRefresh';
+import { getAccessToken, isDesktopShell } from './authSession';
 
 export { forceReloginRedirect, refreshAccessTokenShared };
 
@@ -78,10 +79,21 @@ instance.interceptors.request.use(
 
     // 嵌入渠道使用 Embed token；勿用本地 JWT 覆盖（否则调试页会 401）
     if (!isEmbedAuth) {
-      const token = localStorage.getItem('weknora_token');
+      // Web sessions carry their credential in the HttpOnly cookie; only the
+      // desktop shell keeps an in-memory Bearer token to attach here.
+      const token = getAccessToken();
       if (token) {
         config.headers["Authorization"] = `Bearer ${token}`;
       }
+    }
+
+    // Declare the session transport to token-issuing endpoints. The web SPA
+    // asks for HttpOnly-cookie delivery and must never receive raw tokens;
+    // the desktop shell declares bearer so the server neither plants cookies
+    // in its WebView jar (a real HTTP origin on Windows) nor strips the
+    // rotated pair from the refresh response body.
+    if (!isEmbedAuth && !isEmbedPath) {
+      config.headers["X-WeKnora-Session-Transport"] = isDesktopShell() ? "bearer" : "cookie";
     }
     
     // 添加用户语言偏好
@@ -200,7 +212,11 @@ instance.interceptors.response.use(
             tokenRefreshFailed: t('error.tokenRefreshFailed'),
           },
         });
-        originalRequest.headers['Authorization'] = 'Bearer ' + token;
+        // Cookie sessions rotate the cookies server-side and replay without
+        // an Authorization header; the desktop shell gets its new Bearer.
+        if (token) {
+          originalRequest.headers['Authorization'] = 'Bearer ' + token;
+        }
         return instance(originalRequest);
       } catch (refreshError) {
         // refreshAccessTokenShared already cleared credentials and redirected.

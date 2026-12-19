@@ -106,6 +106,9 @@ export default {
     vectorStoreEngineDescription: '現在使用中のベクトルストアエンジン',
     graphDatabaseEngineLabel: 'グラフデータベースエンジン',
     graphDatabaseEngineDescription: '現在使用中のグラフデータベースエンジン',
+    licensesLabel: 'サードパーティライセンス',
+    licensesDescription: '本デプロイに同梱されるオープンソースコンポーネントのライセンス文書と NOTICE',
+    licensesLink: 'ライセンスと NOTICE を表示',
     unknown: '不明',
     messages: {
       fetchFailed: 'システム情報の取得に失敗しました',

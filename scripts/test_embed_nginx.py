@@ -44,7 +44,7 @@ def check():
             location = /api/v1/embed-frame-policy {
                 set $policy "frame-ancestors 'none'";
                 if ($http_x_embed_page_uri ~ "^/embed/active(?:[?]|$)") {
-                    set $policy "frame-ancestors 'self' https://a.example";
+                    set $policy "script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'self' https://a.example; object-src 'none'; base-uri 'self'";
                 }
                 add_header Content-Security-Policy $policy always;
                 if ($http_x_embed_page_uri = "/embed/unavailable") { return 500; }
@@ -98,7 +98,7 @@ def check():
                 for path in ("/embed/active", "/embed/active?token=ignored"):
                     with request(path, method) as response:
                         assert response.status == 200, (path, response.status)
-                        assert response.headers["Content-Security-Policy"] == "frame-ancestors 'self' https://a.example"
+                        assert response.headers["Content-Security-Policy"] == "script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'self' https://a.example; object-src 'none'; base-uri 'self'"
                         assert response.headers["Cache-Control"] == "no-store"
                         assert "X-Frame-Options" not in response.headers
                         assert response.read() == (b"embed entry" if method == "GET" else b"")

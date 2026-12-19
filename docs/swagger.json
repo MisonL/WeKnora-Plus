@@ -2166,6 +2166,46 @@
                 }
             }
         },
+        "/auth/oidc/exchange": {
+            "post": {
+                "description": "用重定向片段里的一次性 handoff 换取会话 cookie；每个 id 只能兑换一次。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "认证"
+                ],
+                "summary": "OIDC 回调会话兑换",
+                "parameters": [
+                    {
+                        "description": "handoff id",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.oidcExchangeRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "登录成功",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.AuthOIDCCallbackResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "handoff 无效或已过期",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
         "/auth/oidc/start": {
             "get": {
                 "description": "与 /auth/oidc/url 不同，此端点直接 302 重定向到 OIDC Provider 的授权页，\n无需前端 JS 介入。适用于外部平台（如企业门户）直接给出一个链接即可\n触发 OIDC 授权码流程，借助 IdP 的 SSO session 实现免再次输密码。",
@@ -2444,6 +2484,29 @@
                         "description": "token 无效/过期或密码策略不满足",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/auth/session": {
+            "get": {
+                "description": "探测当前请求是否持有有效的访问令牌（Bearer 头或 HttpOnly access cookie），以及是否存在可用于刷新的 refresh cookie。始终返回 200，供 SPA 启动时判断登录态而无需触发 401 刷新路径",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "认证"
+                ],
+                "summary": "会话状态探测",
+                "responses": {
+                    "200": {
+                        "description": "会话状态",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.SessionStatusResponse"
                         }
                     }
                 }
@@ -21925,6 +21988,46 @@
                 ]
             }
         },
+        "/system/admin/api-key-usage": {
+            "get": {
+                "description": "Read-only overview of workspace API key request limits and current sliding-window usage. Platform-scope keys are not subject to per-key limits and are not listed. The service returns one bounded page of keys across all workspaces, newest first by id (limit default 100, capped at 500); pass the previous page's next_cursor as `after` to continue. Usage counters are read only for the rows returned. A cursor that is missing, not a number, negative, or above the signed BIGINT id range is treated as invalid and restarts from the newest key. Human SystemAdmin only.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "System Admin"
+                ],
+                "summary": "List tenant API key usage across workspaces",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Rows per page (default 100, capped at 500)",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "minimum": 0,
+                        "type": "integer",
+                        "description": "Keyset cursor: return keys with id below this value (the previous page's next_cursor; 0 starts from the newest key)",
+                        "name": "after",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.systemAPIKeyUsageOverviewResponse"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
         "/system/admin/api-keys": {
             "get": {
                 "description": "Lists non-workspace API keys. Full tokens are always masked. Human SystemAdmin only.",
@@ -24397,6 +24500,68 @@
                     },
                     "400": {
                         "description": "请求参数错误",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
+        "/tenants/{id}/api-keys/{key_id}/reset-usage": {
+            "post": {
+                "description": "清零该 Key 当前分钟窗口与滚动 24 小时窗口的已用计数，让已耗尽额度的 Key 立即恢复可用（例如调高限额之后）。Key 必须属于路径里的空间；仅 Owner（JWT）",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "空间管理"
+                ],
+                "summary": "重置空间 API Key 用量计数",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "空间ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "API Key ID",
+                        "name": "key_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "重置成功",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.SuccessResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "请求参数错误",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "404": {
+                        "description": "API Key 不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "500": {
+                        "description": "重置失败",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
                         }
@@ -27408,6 +27573,10 @@
         "github_com_Tencent_WeKnora_internal_handler_dto.AuthOIDCCallbackResponse": {
             "type": "object",
             "properties": {
+                "handoff": {
+                    "description": "Handoff is a single-use id the SPA redeems at /auth/oidc/exchange to\nreceive the session cookies under its cross-tab lock.",
+                    "type": "string"
+                },
                 "is_new_user": {
                     "type": "boolean"
                 },
@@ -44144,6 +44313,21 @@
                 }
             }
         },
+        "internal_handler.SessionStatusResponse": {
+            "type": "object",
+            "properties": {
+                "authenticated": {
+                    "type": "boolean"
+                },
+                "refreshable": {
+                    "description": "Refreshable is true when no valid access token was presented but a\nrefresh cookie is present, telling the SPA to attempt one refresh.",
+                    "type": "boolean"
+                },
+                "success": {
+                    "type": "boolean"
+                }
+            }
+        },
         "internal_handler.SetChannelLabelRequest": {
             "type": "object",
             "required": [
@@ -45133,6 +45317,17 @@
                 }
             }
         },
+        "internal_handler.apiKeyUsageResponse": {
+            "type": "object",
+            "properties": {
+                "daily_used": {
+                    "type": "integer"
+                },
+                "minute_used": {
+                    "type": "integer"
+                }
+            }
+        },
         "internal_handler.apiPrincipalConfigRequest": {
             "type": "object",
             "properties": {
@@ -45570,6 +45765,17 @@
                 }
             }
         },
+        "internal_handler.oidcExchangeRequest": {
+            "type": "object",
+            "required": [
+                "handoff"
+            ],
+            "properties": {
+                "handoff": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_handler.platformAPIKeyCreateRequest": {
             "type": "object",
             "properties": {
@@ -45859,6 +46065,64 @@
                 }
             }
         },
+        "internal_handler.systemAPIKeyUsageOverviewResponse": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal_handler.systemAPIKeyUsageResponse"
+                    }
+                },
+                "has_more": {
+                    "type": "boolean"
+                },
+                "limit": {
+                    "type": "integer"
+                },
+                "next_cursor": {
+                    "type": "integer"
+                },
+                "success": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "internal_handler.systemAPIKeyUsageResponse": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "daily_quota": {
+                    "type": "integer"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "last_used_at": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "rate_limit_per_minute": {
+                    "type": "integer"
+                },
+                "tenant_id": {
+                    "type": "integer"
+                },
+                "tenant_name": {
+                    "type": "string"
+                },
+                "usage": {
+                    "$ref": "#/definitions/internal_handler.apiKeyUsageResponse"
+                }
+            }
+        },
         "internal_handler.tenantAPIKeyCreateResponse": {
             "type": "object",
             "properties": {
@@ -45909,6 +46173,9 @@
                 },
                 "token": {
                     "type": "string"
+                },
+                "usage": {
+                    "$ref": "#/definitions/internal_handler.apiKeyUsageResponse"
                 }
             }
         },
@@ -45959,6 +46226,9 @@
                 },
                 "scope_type": {
                     "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.APIKeyScopeType"
+                },
+                "usage": {
+                    "$ref": "#/definitions/internal_handler.apiKeyUsageResponse"
                 }
             }
         },

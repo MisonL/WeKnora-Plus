@@ -56,7 +56,7 @@ make dev-stop     # 停止
 make dev-restart  # 重启
 ```
 
-前端 dev server 监听 `5173`（`frontend/vite.config.ts` 中 `server.port: 5173`），把 `/api`、`/files` 与 `/mcp/` 代理到后端。代理目标依次取进程环境变量 `VITE_DEV_PROXY_TARGET`、`FRONTEND_BACKEND_URL`，两者都未设置或为空时使用 `http://localhost:8080`。`DEV_PROXY_TARGET` 是配置文件中的内部常量，不是环境变量。
+前端 dev server 监听 `5173`（`frontend/vite.config.ts` 中 `server.port: 5173`），把 `/api`、`/files` 与 `/mcp/` 代理到后端。代理目标依次取进程环境变量 `VITE_DEV_PROXY_TARGET`、`FRONTEND_BACKEND_URL`，两者都未设置或为空时使用 `http://localhost:8080`。`DEV_PROXY_TARGET` 是配置文件中的内部常量，不是环境变量。开发与预览代理都保留浏览器发来的 Host 头（`changeOrigin: false`），与生产反向代理默认行为一致：后端对携带会话 cookie 的非安全请求按「请求 Host 对浏览器 Origin」做同源校验，如果把 Host 改写成后端地址，登录等写请求会被 403 拒绝。
 
 连接远程后端时，可在仓库根目录的 `.env.local` 中设置（将示例地址替换为实际后端地址）：
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/mail"
 	"net/url"
 	"strings"
 )
@@ -36,6 +37,11 @@ var sensitiveRequestQueryFields = map[string]struct{}{
 // percent-encoded and differently-cased parameters. Invalid queries are
 // omitted entirely instead of risk leaking a fragment.
 //
+// A parameter whose value is an account address is redacted as well,
+// whatever the parameter is called: the admin and member lists search users
+// by mailbox, so "q" carries an address that is personal data and an
+// enumeration oracle. Ordinary search terms stay readable.
+//
 // Shared by the access logger and the Langfuse trace middleware so both
 // surfaces redact the same set.
 func SanitizeQuery(raw string) string {
@@ -43,12 +49,53 @@ func SanitizeQuery(raw string) string {
 	if err != nil {
 		return "[invalid query omitted]"
 	}
-	for key := range values {
+	for key, vals := range values {
 		if _, sensitive := sensitiveRequestQueryFields[strings.ToLower(key)]; sensitive {
 			values[key] = []string{redactedPlaceholder}
+			continue
 		}
+		for i, val := range vals {
+			if queryValueLooksLikeAddress(val) {
+				vals[i] = redactedPlaceholder
+			}
+		}
+		values[key] = vals
 	}
 	return values.Encode()
+}
+
+// queryValueLooksLikeAddress reports whether a query parameter value is an
+// account address. A list of addresses is recognised as well, since the
+// comma separated form is a common way to pass recipients.
+//
+// The value is parsed as a whole first: an RFC 5322 display name may contain
+// a comma inside a quoted-string ("Doe, Alice" <alice@example.com>), which a
+// split-then-parse rule would break apart and miss.
+func queryValueLooksLikeAddress(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	// Every address form carries "@"; without it the value is a search term,
+	// a path or a timestamp, and masking it would only lose log detail.
+	if trimmed == "" || !strings.Contains(trimmed, "@") {
+		return false
+	}
+	if _, err := mail.ParseAddress(trimmed); err == nil {
+		return true
+	}
+	if addrs, err := mail.ParseAddressList(trimmed); err == nil && len(addrs) > 0 {
+		return true
+	}
+	// Fallback for forms both parsers reject, such as an unquoted display
+	// name that contains a comma ("Doe, Alice <alice@example.com>").
+	for _, part := range strings.Split(trimmed, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if _, err := mail.ParseAddress(part); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // sensitiveOutboundQueryFields are query parameters that carry credentials to

@@ -1,7 +1,42 @@
 import { post, get, put } from '@/utils/request'
+import { withSessionMutation, type SessionMutationFacts } from '@/utils/authSessionCoordination'
+import { isDesktopShell } from '@/utils/authSession'
 import i18n from '@/i18n'
 
 const t = (key: string) => i18n.global.t(key)
+
+// A sign-in that takes over a stale `ending:` marker asks the server to
+// advance the session generation before minting, so the earlier logout (whose
+// outcome was never observed) is fenced out if it lands late.
+const takeoverRequestConfig = (facts: SessionMutationFacts) =>
+  facts.takeover ? { headers: { 'X-WeKnora-Session-Takeover': 'takeover' } } : undefined
+
+// Only the native shell can prove its bearer transport with the per-launch
+// capability token that the Wails bridge exposes. The server never trusts a
+// plain "bearer" header on these endpoints: the OIDC hand-off and CAS ticket
+// are readable from the URL fragment by any page script.
+async function nativeCapabilityHeader(): Promise<Record<string, string> | undefined> {
+  if (!isDesktopShell()) return undefined
+  const nativeApp = (window as any).go?.main?.App
+  if (!nativeApp?.GetAutoSetupToken) return undefined
+  try {
+    const token = await nativeApp.GetAutoSetupToken()
+    return token ? { 'X-WeKnora-Desktop-Token': token } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// Request config for endpoints that exchange a URL-visible credential (OIDC
+// hand-off, CAS ticket, invite token): takeover fencing plus, on the desktop
+// shell, the capability proof that lets the server deliver the pair in the
+// body instead of the cookies.
+async function sessionExchangeConfig(facts: SessionMutationFacts) {
+  const takeover = takeoverRequestConfig(facts)
+  const capability = await nativeCapabilityHeader()
+  if (!takeover && !capability) return undefined
+  return { headers: { ...(takeover?.headers ?? {}), ...(capability ?? {}) } }
+}
 
 // 用户登录接口
 export interface LoginRequest {
@@ -225,7 +260,12 @@ export interface ModelInfo {
  */
 export async function login(data: LoginRequest): Promise<LoginResponse> {
   try {
-    const response = await post('/api/v1/auth/login', data)
+    // A login sets fresh session cookies; it must wait for any refresh that is
+    // still applying its rotated cookies in this tab or another one.
+    const response = await withSessionMutation(
+      'replace',
+      (facts) => post('/api/v1/auth/login', data, takeoverRequestConfig(facts)),
+    )
     return response as unknown as LoginResponse
   } catch (error: any) {
     return {
@@ -416,29 +456,35 @@ export async function getCurrentTenant(): Promise<{ success: boolean; data?: Ten
 
 export type TokenRefreshResult = {
   success: boolean
+  /** Empty strings mean the server rotated the HttpOnly cookies instead. */
   data?: { token: string; refreshToken: string }
   message?: string
   /** True for 429 and other transient failures — the session is still valid. */
   retryable?: boolean
   /** Server-provided Retry-After, in seconds, for a retryable failure. */
   retryAfterSeconds?: number
+  /** HTTP status when the server answered; undefined on network failure. */
+  status?: number
 }
 
 /**
  * 刷新Token
+ *
+ * Web sessions hold the refresh token in an HttpOnly cookie: call without an
+ * argument and the server rotates the cookies, answering without token fields.
+ * Desktop/CLI callers pass the token they hold and keep receiving it in the body.
  */
-export async function refreshToken(refreshToken: string): Promise<TokenRefreshResult> {
+export async function refreshToken(refreshToken?: string): Promise<TokenRefreshResult> {
   try {
-    const response: any = await post('/api/v1/auth/refresh', { refreshToken })
+    const body = refreshToken ? { refreshToken } : {}
+    const response: any = await post('/api/v1/auth/refresh', body)
     if (response && response.success) {
-      if (response.access_token || response.refresh_token) {
-        return {
-          success: true,
-          data: {
-            token: response.access_token,
-            refreshToken: response.refresh_token,
-          }
-        }
+      return {
+        success: true,
+        data: {
+          token: response.access_token || '',
+          refreshToken: response.refresh_token || '',
+        },
       }
     }
 
@@ -447,6 +493,7 @@ export async function refreshToken(refreshToken: string): Promise<TokenRefreshRe
       success: false,
       message: response?.message || t('error.auth.refreshTokenFailed'),
       retryable: response?.$httpStatus === 429,
+      status: response?.$httpStatus,
     }
   } catch (error: any) {
     const status = error?.$httpStatus ?? error?.response?.status
@@ -455,8 +502,29 @@ export async function refreshToken(refreshToken: string): Promise<TokenRefreshRe
       success: false,
       message: error.message || t('error.auth.refreshTokenFailed'),
       retryable: status === 429,
+      status,
       ...(typeof retryAfter === 'number' && retryAfter > 0 ? { retryAfterSeconds: retryAfter } : {}),
     }
+  }
+}
+
+export interface SessionStatusResponse {
+  success: boolean
+  authenticated: boolean
+  refreshable: boolean
+}
+
+/**
+ * Anonymous session probe: always answers 200 so boot-time hydration can tell
+ * "logged out" from "access cookie expired, refresh cookie present" without
+ * triggering the 401-refresh path or spending the refresh rate-limit bucket.
+ */
+export async function getSessionStatus(): Promise<SessionStatusResponse> {
+  try {
+    const response = await get('/api/v1/auth/session')
+    return response as unknown as SessionStatusResponse
+  } catch {
+    return { success: false, authenticated: false, refreshable: false }
   }
 }
 
@@ -465,7 +533,10 @@ export async function refreshToken(refreshToken: string): Promise<TokenRefreshRe
  */
 export async function logout(): Promise<{ success: boolean; message?: string }> {
   try {
-    await post('/api/v1/auth/logout', {})
+    // Mark the session ended before the request leaves, so an in-flight
+    // refresh in any tab cannot resurrect it, and hold the session lock until
+    // the expiring Set-Cookie has been applied.
+    await withSessionMutation('logout', () => post('/api/v1/auth/logout', {}))
     return {
       success: true
     }
@@ -590,10 +661,30 @@ export async function getInvitationByToken(token: string): Promise<InviteLookupR
  */
 export async function registerByInvite(data: RegisterByInviteRequest): Promise<LoginResponse> {
   try {
-    const response = await post('/api/v1/auth/register-by-invite', data)
+    const response = await withSessionMutation(
+      'replace',
+      async (facts) => post('/api/v1/auth/register-by-invite', data, await sessionExchangeConfig(facts)),
+    )
     return response as unknown as LoginResponse
   } catch (error: any) {
     return { success: false, message: error.message || t('error.auth.registerFailed') }
+  }
+}
+
+/**
+ * Redeem the one-time hand-off id the OIDC redirect callback put in the URL
+ * fragment. The server writes the session cookies in this response, so the
+ * call runs inside the cross-tab session lock.
+ */
+export async function exchangeOIDCHandoff(handoff: string): Promise<LoginResponse> {
+  try {
+    const response = await withSessionMutation(
+      'replace',
+      async (facts) => post('/api/v1/auth/oidc/exchange', { handoff }, await sessionExchangeConfig(facts)),
+    )
+    return response as unknown as LoginResponse
+  } catch (error: any) {
+    return { success: false, message: error.message || t('error.auth.loginFailed') }
   }
 }
 
@@ -669,7 +760,10 @@ export async function resendVerificationEmail(email: string): Promise<void> {
  */
 export async function exchangeCASJWT(jwt: string): Promise<LoginResponse> {
   try {
-    const response = await post('/api/v1/auth/cas/exchange', { jwt })
+    const response = await withSessionMutation(
+      'replace',
+      async (facts) => post('/api/v1/auth/cas/exchange', { jwt }, await sessionExchangeConfig(facts)),
+    )
     return response as unknown as LoginResponse
   } catch (error: any) {
     return {

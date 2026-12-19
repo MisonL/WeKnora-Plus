@@ -29,6 +29,12 @@ export default {
     nameRequired: '請輸入名稱',
     capabilityRequired: '請至少選擇一項能力',
     loadFailed: '載入平台 API Key 失敗',
+    usageOverviewTitle: '跨空間 API Key 用量總覽',
+    usageOverviewDescription: '唯讀檢視各空間 API Key 的限額與目前視窗用量，計數口徑與限流一致。',
+    usageOverviewEmpty: '暫無空間 API Key',
+    usageOverviewLoadFailed: '載入 API Key 用量失敗',
+    usageWorkspace: '空間',
+    usageColumn: '用量',
     createFailed: '建立平台 API Key 失敗',
     capabilityHints: {
       tenantsRead: '列出、搜尋和查看所有空間。',

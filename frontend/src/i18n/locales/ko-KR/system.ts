@@ -106,6 +106,9 @@ export default {
     vectorStoreEngineDescription: '현재 사용 중인 벡터 저장소 엔진',
     graphDatabaseEngineLabel: '그래프 데이터베이스 엔진',
     graphDatabaseEngineDescription: '현재 사용 중인 그래프 데이터베이스 엔진',
+    licensesLabel: '서드파티 라이선스',
+    licensesDescription: '이 배포에 포함된 오픈소스 구성 요소의 라이선스 문서와 NOTICE',
+    licensesLink: '라이선스 및 NOTICE 보기',
     unknown: '알 수 없음',
     globalSettings: {
       title: '시스템 설정',

@@ -30,6 +30,16 @@ test('settings nav writes section, and keeps a system-settings panel only there'
     buildSettingsRouteQuery('system-global', { section: 'system-global', panel: 'users', tab: 'im' }),
     { section: 'system-global', panel: 'users' },
   )
+  // The mail and contact tabs exist on the system settings page, so a deep
+  // link to them must survive the route sync instead of being dropped.
+  assert.deepEqual(
+    buildSettingsRouteQuery('system-global', { section: 'system-global', panel: 'mail' }),
+    { section: 'system-global', panel: 'mail' },
+  )
+  assert.deepEqual(
+    buildSettingsRouteQuery('system-global', { section: 'system-global', panel: 'contact' }),
+    { section: 'system-global', panel: 'contact' },
+  )
   assert.deepEqual(
     buildSettingsRouteQuery('models', { section: 'system-global', panel: 'users' }),
     { section: 'models' },

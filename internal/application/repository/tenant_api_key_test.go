@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -182,4 +183,78 @@ func TestTenantAPIKeyRepositoryGetByIDIsTenantScoped(t *testing.T) {
 	require.ErrorIs(t, err, ErrTenantAPIKeyNotFound)
 	_, err = repo.GetAPIKeyByID(ctx, tenant42, revoked.ID)
 	require.ErrorIs(t, err, ErrTenantAPIKeyNotFound)
+}
+
+// TestTenantAPIKeyRepositoryListAPIKeysPageIsAStableCursor pins the query
+// behind the SystemAdmin usage overview: live workspace-scoped keys only,
+// newest first by id, and a keyset cursor that walks past the last row shown.
+// The walk must survive changes between page requests: a key inserted after
+// page one is newer than the cursor and is not repeated, and revoking a key
+// that was already shown does not shift a still-live key out of the next page
+// (both are counterexamples that offset paging cannot pass on a mutable table).
+func TestTenantAPIKeyRepositoryListAPIKeysPageIsAStableCursor(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&types.TenantAPIKey{}))
+	repo := NewTenantAPIKeyRepository(db)
+	ctx := context.Background()
+
+	tenant1 := uint64(1)
+	seed := []*types.TenantAPIKey{
+		{TenantID: &tenant1, ScopeType: types.APIKeyScopeTenant, Name: "oldest", KeyHash: "cursor-h1"},
+		{TenantID: &tenant1, ScopeType: types.APIKeyScopeTenant, Name: "middle", KeyHash: "cursor-h2"},
+		{TenantID: &tenant1, ScopeType: types.APIKeyScopeTenant, Name: "newest", KeyHash: "cursor-h3"},
+		{TenantID: &tenant1, ScopeType: types.APIKeyScopeTenant, Name: "revoked", KeyHash: "cursor-h4"},
+		{ScopeType: types.APIKeyScopePlatform, Name: "platform", KeyHash: "cursor-h5"},
+	}
+	for _, key := range seed {
+		require.NoError(t, repo.CreateAPIKey(ctx, key))
+	}
+	require.NoError(t, repo.RevokeAPIKey(ctx, tenant1, seed[3].ID))
+
+	all, err := repo.ListAPIKeysPage(ctx, 0, 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{"newest", "middle", "oldest"}, pageNames(all),
+		"revoked and platform keys must not be listed")
+
+	page1, err := repo.ListAPIKeysPage(ctx, 0, 2)
+	require.NoError(t, err)
+	require.Equal(t, []string{"newest", "middle"}, pageNames(page1))
+	cursor := page1[len(page1)-1].ID
+
+	// Between pages: a newer key appears (it sits above the cursor) and a key
+	// that page one already returned is revoked.
+	require.NoError(t, repo.CreateAPIKey(ctx, &types.TenantAPIKey{
+		TenantID: &tenant1, ScopeType: types.APIKeyScopeTenant, Name: "inserted-later", KeyHash: "cursor-h6",
+	}))
+	require.NoError(t, repo.RevokeAPIKey(ctx, tenant1, seed[2].ID))
+
+	page2, err := repo.ListAPIKeysPage(ctx, cursor, 2)
+	require.NoError(t, err)
+	require.Equal(t, []string{"oldest"}, pageNames(page2),
+		"cursor paging must neither repeat a shown key nor skip a live one")
+
+	done, err := repo.ListAPIKeysPage(ctx, page2[0].ID, 2)
+	require.NoError(t, err)
+	require.Empty(t, done)
+
+	// The cursor arrives from an HTTP query parameter, so it must also survive the
+	// driver: ids are signed BIGINT, and database/sql refuses a uint64 with the
+	// high bit set rather than returning rows.
+	fromTop, err := repo.ListAPIKeysPage(ctx, uint64(math.MaxInt64), 2)
+	require.NoError(t, err)
+	require.Equal(t, []string{"inserted-later", "middle"}, pageNames(fromTop))
+
+	beyond, err := repo.ListAPIKeysPage(ctx, uint64(math.MaxInt64)+1, 2)
+	require.NoError(t, err)
+	require.Equal(t, []string{"inserted-later", "middle"}, pageNames(beyond),
+		"a cursor above the signed id domain must fall back to the newest page instead of a driver error")
+}
+
+func pageNames(keys []*types.TenantAPIKey) []string {
+	names := make([]string, 0, len(keys))
+	for _, key := range keys {
+		names = append(names, key.Name)
+	}
+	return names
 }

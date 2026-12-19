@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"time"
 
@@ -61,6 +62,32 @@ func (r *tenantAPIKeyRepository) ListAPIKeys(ctx context.Context, tenantID uint6
 		Where("tenant_id = ? AND revoked_at IS NULL", tenantID).
 		Order("created_at DESC").
 		Find(&keys).Error
+	return keys, err
+}
+
+// ListAPIKeysPage returns up to limit live workspace-scoped keys with an id
+// below afterID (0 starts from the newest), ordered by id descending. The
+// primary key is immutable and unique, so walking with the last returned id as
+// the next cursor is a keyset page: a key inserted or revoked between two page
+// requests can neither repeat a row the operator already saw nor shift a
+// still-live row out of the next page, which offset paging cannot guarantee on
+// a mutable table.
+func (r *tenantAPIKeyRepository) ListAPIKeysPage(
+	ctx context.Context, afterID uint64, limit int,
+) ([]*types.TenantAPIKey, error) {
+	// Ids are signed BIGINT columns: a cursor above that domain cannot name a
+	// row, and database/sql refuses to bind a uint64 with the high bit set, so
+	// treat it as "start from the newest" rather than let the query fail.
+	if afterID > math.MaxInt64 {
+		afterID = 0
+	}
+	query := r.db.WithContext(ctx).
+		Where("scope_type = ? AND revoked_at IS NULL", types.APIKeyScopeTenant)
+	if afterID > 0 {
+		query = query.Where("id < ?", afterID)
+	}
+	var keys []*types.TenantAPIKey
+	err := query.Order("id DESC").Limit(limit).Find(&keys).Error
 	return keys, err
 }
 

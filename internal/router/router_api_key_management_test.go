@@ -34,6 +34,7 @@ func TestAPIKeyGateDeniesTenantKeyManagementPaths(t *testing.T) {
 		tenantByID.PUT("/api-keys/:key_id", reachedOK)
 		tenantByID.POST("/api-keys/:key_id/rotate", reachedOK)
 		tenantByID.DELETE("/api-keys/:key_id", reachedOK)
+		tenantByID.POST("/api-keys/:key_id/reset-usage", reachedOK)
 		tenantByID.GET("/api-principal-config", reachedOK)
 		tenantByID.PUT("/api-principal-config", reachedOK)
 		tenantByID.POST("/api-principal-test-token", reachedOK)
@@ -52,6 +53,7 @@ func TestAPIKeyGateDeniesTenantKeyManagementPaths(t *testing.T) {
 		{http.MethodPut, "/api/v1/tenants/42/api-keys/7"},
 		{http.MethodPost, "/api/v1/tenants/42/api-keys/7/rotate"},
 		{http.MethodDelete, "/api/v1/tenants/42/api-keys/7"},
+		{http.MethodPost, "/api/v1/tenants/42/api-keys/7/reset-usage"},
 		{http.MethodGet, "/api/v1/tenants/42/api-principal-config"},
 		{http.MethodPut, "/api/v1/tenants/42/api-principal-config"},
 		{http.MethodPost, "/api/v1/tenants/42/api-principal-test-token"},

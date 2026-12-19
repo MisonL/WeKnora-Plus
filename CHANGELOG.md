@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### New
+
+- **API key usage is visible and can be reset** — the API keys page now shows, for each key that has a limit, how many requests it has made in the current minute and in the rolling 24 hours together with the remaining budget, and an administrator can clear those counters for one key without changing its limits. The system administration page gains a read-only overview of every workspace's limited keys and their current usage. Opening the page never spends quota, a key without a limit shows "No limit", and on a deployment without a shared counter store the figures simply start at zero.
+
+### Improved
+
+- **The settings that control sign-up are where administrators look for them** — the allowed company email domains and the requirement that new accounts confirm their mailbox now sit on the registration and access tab instead of the catch-all page, and a copied link that opens the outbound-mail or company-directory tab keeps that tab instead of falling back to the first one.
+- **Third-party licenses are reachable from the app** — the version information page now offers a link to the license and notice bundle shipped with the web portal, so anyone can read the component notices without knowing the address; deployments that do not carry the bundle do not show the link.
+- **Sign-in credentials are out of reach of page scripts** — after signing in to the web portal, the session is now carried in a protected cookie that page code cannot read, so a malicious script injected into a page no longer finds a reusable sign-in token in the browser's storage. Refreshing the page, switching workspaces and signing out keep working as before, and an existing signed-in session is carried over once on the next visit without asking the person to sign in again. The desktop app, the embedded chat widget and command-line integrations keep their current behaviour.
+- **The web portal refuses injected scripts** — the portal now runs only its own script files and rejects inline or generated scripts in the browser, closing a common way for injected code to run. PDF previews, document uploads, streamed answers and the MCP pages continue to work.
+
 ## [WeKnora-Plus r41] - 2026-12-16
 
 ### Improved
@@ -351,7 +364,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- **Fork renamed to WeKnora-Plus** — the public fork, repository links, UI/desktop titles, CLI help, Helm metadata, cloud-image default source and package metadata now use WeKnora-Plus. Nora remains the internal deployment name (`/opt/nora`, `nora.qdama.cn`, compose project `nora`, `NORA_IMAGE_TAG`); the Go module, `weknora` command, chart name, image repository names and database/container names are unchanged.
+- **Fork renamed to WeKnora-Plus** — the public fork, repository links, UI/desktop titles, CLI help, Helm metadata, cloud-image default source and package metadata now use WeKnora-Plus. Nora remains the internal deployment name (compose project `nora`, `NORA_IMAGE_TAG`); the Go module, `weknora` command, chart name, image repository names and database/container names are unchanged.
 - **Single release identity** — `VERSION` stays the upstream baseline, `UPSTREAM_COMMIT` records the baseline commit, and `RELEASE_TAG` records the fork tag. Builds inject the full `weknora-plus-v0.9.1-r34` tag, the `0.9.1-r34` release version, the upstream version/commit and the full 40-character commit SHA into `/system/info`, OCI labels and frontend version display. `scripts/validate-release.sh` checks tag grammar, rN monotonicity, `RELEASE_TAG`/`VERSION` consistency, the release ledger and migration diffs.
 - **Release automation** — Docker image and Lite/desktop workflows trigger on `weknora-plus-v*`; release tags produce the matching image tag and `latest`, while rc tags only produce candidates and real tags publish GitHub Releases. The desktop updater reads fork releases and compares upstream `X.Y.Z` plus the rN sequence, so `0.9.1` upgrades to `0.9.1-r34`; clients older than r34 need one manual download.
 - **License bundle** — added the root `NOTICE` (WeKnora-Plus contributors), included it in app/Lite/desktop bundles, copied the bundle into the UI (`/licenses/`) and docreader (`/app/licenses/`) images, and added OCI `licenses=MIT`. npm and docreader Python dependency licenses are checked against allowlists; jszip uses its MIT option.

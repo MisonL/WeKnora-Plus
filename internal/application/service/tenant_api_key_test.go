@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -548,4 +549,82 @@ func TestTenantAPIKeyServiceAuthenticateRejectsExpiredKey(t *testing.T) {
 	if _, err := svc.AuthenticateAPIKey(ctx, created.Token); err == nil {
 		t.Fatal("expired key should not authenticate")
 	}
+}
+
+// TestTenantAPIKeyServiceListAPIKeysPageWalksWithACursor covers the cross-workspace
+// overview contract: a page holds at most limit keys newer-first by id, the
+// returned cursor continues the walk, has_more is true while a further page
+// exists, and a non-positive limit never falls through to an unbounded read.
+func TestTenantAPIKeyServiceListAPIKeysPageWalksWithACursor(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeTenantAPIKeyRepo()
+	svc := NewTenantAPIKeyService(repo)
+	for _, req := range []interfaces.TenantAPIKeyCreateRequest{
+		{TenantID: 1, Name: "a1"},
+		{TenantID: 1, Name: "a2"},
+		{TenantID: 2, Name: "b1"},
+	} {
+		if _, err := svc.CreateAPIKey(ctx, req); err != nil {
+			t.Fatalf("CreateAPIKey(%q) returned error: %v", req.Name, err)
+		}
+	}
+
+	first, cursor, hasMore, err := svc.ListAPIKeysPage(ctx, 0, 2)
+	if err != nil {
+		t.Fatalf("ListAPIKeysPage(0, 2) returned error: %v", err)
+	}
+	if len(first) != 2 || !hasMore {
+		t.Fatalf("first page = %d rows, hasMore=%v; want 2 rows and hasMore", len(first), hasMore)
+	}
+	if first[0].Name != "b1" || first[1].Name != "a2" {
+		t.Fatalf("first page order = %q, %q; want b1, a2", first[0].Name, first[1].Name)
+	}
+	if cursor != first[1].ID {
+		t.Fatalf("cursor = %d, want the last returned key id %d", cursor, first[1].ID)
+	}
+
+	second, next, hasMore, err := svc.ListAPIKeysPage(ctx, cursor, 2)
+	if err != nil {
+		t.Fatalf("ListAPIKeysPage(cursor, 2) returned error: %v", err)
+	}
+	if len(second) != 1 || second[0].Name != "a1" || hasMore {
+		t.Fatalf("second page = %d rows (hasMore=%v); want only a1 without hasMore", len(second), hasMore)
+	}
+	if next != second[0].ID {
+		t.Fatalf("second cursor = %d, want %d", next, second[0].ID)
+	}
+
+	done, kept, hasMore, err := svc.ListAPIKeysPage(ctx, next, 2)
+	if err != nil || len(done) != 0 || hasMore {
+		t.Fatalf("walk past the last row = %d rows, hasMore=%v, err=%v; want an empty page", len(done), hasMore, err)
+	}
+	if kept != next {
+		t.Fatalf("empty page moved the cursor to %d, want it kept at %d", kept, next)
+	}
+
+	none, _, _, err := svc.ListAPIKeysPage(ctx, 0, 0)
+	if err != nil || len(none) != 0 {
+		t.Fatalf("ListAPIKeysPage(0, 0) = %d rows, err=%v; want an empty page", len(none), err)
+	}
+}
+
+// ListAPIKeysPage mirrors the repository's keyset query: live workspace keys
+// only, newest first by id, ids below the cursor, limit applied last.
+func (r *fakeTenantAPIKeyRepo) ListAPIKeysPage(_ context.Context, afterID uint64, limit int) ([]*types.TenantAPIKey, error) {
+	all := make([]*types.TenantAPIKey, 0, len(r.byHash))
+	for _, key := range r.byHash {
+		if key.IsPlatform() || key.RevokedAt != nil {
+			continue
+		}
+		if afterID > 0 && key.ID >= afterID {
+			continue
+		}
+		cp := *key
+		all = append(all, &cp)
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].ID > all[j].ID })
+	if limit >= 0 && limit < len(all) {
+		all = all[:limit]
+	}
+	return all, nil
 }

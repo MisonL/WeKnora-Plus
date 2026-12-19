@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/handler/dto"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/sessioncookie"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
@@ -30,6 +32,34 @@ var liteSetupToken string
 // SetLiteSetupToken is called by the native desktop host before serving requests.
 // Web deployments leave it empty and cannot issue anonymous administrator tokens.
 func SetLiteSetupToken(token string) { liteSetupToken = token }
+
+// desktopCapabilityPresent reports whether the request proves it comes from
+// the native desktop host by presenting the per-launch capability token. Web
+// deployments have liteSetupToken == "" and can never pass.
+func desktopCapabilityPresent(c *gin.Context) bool {
+	if c == nil || liteSetupToken == "" {
+		return false
+	}
+	got := c.GetHeader("X-WeKnora-Desktop-Token")
+	return subtle.ConstantTimeCompare([]byte(got), []byte(liteSetupToken)) == 1
+}
+
+// sessionPairInBody decides whether a token-issuing handler returns the raw
+// session pair in its JSON body instead of the HttpOnly cookies.
+//
+// Endpoints that accept a credential page script can read — the OIDC
+// hand-off and the CAS ticket arrive in URL fragments, the invite token in a
+// share link — must never hand the pair to a browser caller: script that
+// claims bearer transport is told apart from the desktop shell only by the
+// native capability token, and every other browser request goes through the
+// cookies (SetForced). Non-browser API clients send no Origin/Referer and
+// keep the body contract.
+func sessionPairInBody(c *gin.Context) bool {
+	if sessioncookie.WantsBearerTransport(c.Request) && desktopCapabilityPresent(c) {
+		return true
+	}
+	return !sessioncookie.HasBrowserOrigin(c.Request) && !sessioncookie.ShouldWithholdTokens(c.Request)
+}
 
 const (
 	oidcNonceCookieName   = "weknora_oidc_nonce"
@@ -58,12 +88,16 @@ type AuthHandler struct {
 	// casReplay keeps CAS tickets single-use; nil disables the check
 	// (legacy tests, or a handler built without a cache).
 	casReplay *casReplayGuard
+	// oidcHandoff parks OIDC sessions between the redirect callback and the
+	// SPA's cookie-writing exchange.
+	oidcHandoff oidcHandoffBackend
 }
 
 // WithCASReplay attaches the ticket replay guard (Redis-backed when the
 // deployment has a shared cache, process-local otherwise).
 func (h *AuthHandler) WithCASReplay(redisClient *redis.Client) *AuthHandler {
 	h.casReplay = newCASReplayGuard(redisClient)
+	h.oidcHandoff = newOIDCHandoffStoreWithRedis(redisClient)
 	return h
 }
 
@@ -108,6 +142,7 @@ func NewAuthHandler(configInfo *config.Config,
 		tenantService:    tenantService,
 		systemSettingSvc: systemSettingSvc,
 		invitationSvc:    invitationSvc,
+		oidcHandoff:      newOIDCHandoffStore(),
 	}
 }
 
@@ -301,7 +336,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		EmailVerificationRequired: verificationRequired,
 	}
 
-	logger.Infof(ctx, "User registered successfully: %s", secutils.SanitizeForLog(user.Email))
+	logger.Infof(ctx, "User registered successfully (ID: %s, email ref: %s)", user.ID, secutils.RedactEmail(user.Email))
 	c.JSON(http.StatusCreated, response)
 }
 
@@ -317,6 +352,12 @@ func (h *AuthHandler) Register(c *gin.Context) {
 // @Router       /auth/login [post]
 func (h *AuthHandler) Login(c *gin.Context) {
 	ctx := c.Request.Context()
+
+	// Anonymous and cookie-writing: a sibling-origin form/fetch must not be
+	// able to log the browser into an attacker-supplied account.
+	if !requireBrowserOrigin(c) {
+		return
+	}
 
 	logger.Info(ctx, "Start user login")
 
@@ -335,6 +376,15 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		appErr := errors.NewValidationError("Email and password are required")
 		c.Error(appErr)
 		return
+	}
+
+	// A sign-in that took over a logout whose outcome the client never
+	// observed asks the token minting to advance the session generation
+	// first (see sessioncookie.WantsSessionTakeover and
+	// types.WithSessionTakeover), fencing out the old logout if it still
+	// lands later.
+	if sessioncookie.WantsSessionTakeover(c.Request) {
+		ctx = types.WithSessionTakeover(ctx)
 	}
 
 	// Call service to authenticate user
@@ -369,8 +419,17 @@ func (h *AuthHandler) Login(c *gin.Context) {
 
 	// User is already in the correct format from service
 
-	logger.Infof(ctx, "User logged in successfully, email: %s", email)
-	c.JSON(http.StatusOK, dto.NewAuthLoginResponse(response))
+	logger.Infof(ctx, "User logged in successfully (ID: %s, email ref: %s)", response.User.ID, secutils.RedactEmail(email))
+	// Session credentials always go into HttpOnly cookies. Callers that asked
+	// for cookie transport (the web SPA) do not receive raw tokens in the
+	// body; API clients and the desktop shell keep the legacy body shape.
+	sessioncookie.Set(c, response.Token, response.RefreshToken)
+	resp := dto.NewAuthLoginResponse(response)
+	if sessioncookie.ShouldWithholdTokens(c.Request) {
+		resp.Token = ""
+		resp.RefreshToken = ""
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 // requestOrigin derives the scheme://host the caller addressed. Host is set
@@ -654,22 +713,172 @@ func (h *AuthHandler) OIDCRedirectCallback(c *gin.Context) {
 		return
 	}
 
-	payload, err := encodeOIDCCallbackPayload(resp)
+	// The callback runs in the IdP's navigation, outside the SPA's cross-tab
+	// session lock. Writing the session cookies here could race an in-flight
+	// refresh in another tab and leave the wrong pair in the jar, so the pair
+	// is parked behind a single-use id; the SPA redeems it through
+	// /auth/oidc/exchange, which runs inside its lock.
+	handoff, err := h.oidcHandoffStore().put(ctx, resp)
+	if err != nil {
+		logger.Errorf(ctx, "Failed to store OIDC session hand-off: %v", err)
+		c.Redirect(http.StatusFound, frontendRedirectURI+"#oidc_error="+urlQueryEscape("handoff_failed"))
+		return
+	}
+	out := dto.NewAuthOIDCCallbackResponse(resp)
+	out.Token = ""
+	out.RefreshToken = ""
+	out.Handoff = handoff
+	payload, err := json.Marshal(out)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to encode OIDC callback payload: %v", err)
 		c.Redirect(http.StatusFound, frontendRedirectURI+"#oidc_error="+urlQueryEscape("payload_encode_failed"))
 		return
 	}
 
-	c.Redirect(http.StatusFound, frontendRedirectURI+"#oidc_result="+urlQueryEscape(payload))
+	c.Redirect(http.StatusFound, frontendRedirectURI+"#oidc_result="+urlQueryEscape(base64.RawURLEncoding.EncodeToString(payload)))
 }
 
-func encodeOIDCCallbackPayload(resp *types.OIDCCallbackResponse) (string, error) {
-	payload, err := json.Marshal(dto.NewAuthOIDCCallbackResponse(resp))
-	if err != nil {
-		return "", err
+// oidcHandoffStore returns the hand-off store, creating it lazily so handlers
+// built as literals in tests work too.
+func (h *AuthHandler) oidcHandoffStore() oidcHandoffBackend {
+	if h.oidcHandoff == nil {
+		h.oidcHandoff = newOIDCHandoffStore()
 	}
-	return base64.RawURLEncoding.EncodeToString(payload), nil
+	return h.oidcHandoff
+}
+
+// ExchangeOIDCHandoff godoc
+// @Summary      OIDC 回调会话兑换
+// @Description  用重定向片段里的一次性 handoff 换取会话 cookie；每个 id 只能兑换一次。
+// @Tags         认证
+// @Accept       json
+// @Produce      json
+// @Param        request  body      handler.oidcExchangeRequest  true  "handoff id"
+// @Success      200      {object}  dto.AuthOIDCCallbackResponse  "登录成功"
+// @Failure      401      {object}  errors.AppError  "handoff 无效或已过期"
+// @Router       /auth/oidc/exchange [post]
+func (h *AuthHandler) ExchangeOIDCHandoff(c *gin.Context) {
+	var req oidcExchangeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.Error(errors.NewValidationError("Invalid request parameters").WithDetails(err.Error()))
+		return
+	}
+	// Browser callers (Origin or Referer present, including a spoofed bearer
+	// header) must come from our own origin. Non-browser API clients send
+	// neither header; the hand-off id alone authenticates them and they may
+	// keep the body-token contract.
+	if !requireBrowserOrigin(c) {
+		return
+	}
+	store := h.oidcHandoffStore()
+	handoffID := strings.TrimSpace(req.Handoff)
+	resp, ok, err := store.peek(c.Request.Context(), handoffID)
+	if err != nil {
+		c.Error(errors.NewServiceUnavailableError("OIDC session hand-off is temporarily unavailable"))
+		return
+	}
+	if !ok {
+		c.Error(errors.NewUnauthorizedError("OIDC session hand-off is invalid or expired"))
+		return
+	}
+	if sessioncookie.WantsSessionTakeover(c.Request) && resp.User != nil {
+		// Consume the hand-off before the bump+mint: a concurrent redemption
+		// must not be able to bump the generation a second time after this
+		// request already minted its pair.
+		if _, taken, terr := store.take(c.Request.Context(), handoffID); terr != nil {
+			c.Error(errors.NewServiceUnavailableError("OIDC session hand-off is temporarily unavailable"))
+			return
+		} else if !taken {
+			c.Error(errors.NewUnauthorizedError("OIDC session hand-off is invalid or expired"))
+			return
+		}
+		// The SPA is redeeming this hand-off while taking over a logout whose
+		// outcome it never observed. The parked pair was minted during the IdP
+		// callback — before this request existed — so it carries the old
+		// generation and a late arrival of that logout could still revoke it.
+		// Advance the generation (revoking the parked pair in the same
+		// transaction) and mint a fresh pair at the new one; the old logout's
+		// fenced teardown then no-ops.
+		takeoverCtx := types.WithSessionTakeover(c.Request.Context())
+		user, uerr := h.userService.GetUserByID(takeoverCtx, resp.User.ID)
+		if uerr != nil && !stderrors.Is(uerr, service.ErrUserNotFound) {
+			sessioncookie.Clear(c)
+			c.Error(errors.NewServiceUnavailableError("OIDC session hand-off is temporarily unavailable"))
+			return
+		}
+		if user == nil {
+			// The parked session's user was deleted between callback and
+			// redemption: a definitive rejection, not an outage.
+			sessioncookie.Clear(c)
+			c.Error(errors.NewUnauthorizedError("user not found"))
+			return
+		}
+		// Minting for a disabled account would hand out a pair stamped with
+		// the post-disable generation that becomes valid again the moment the
+		// account is re-enabled. GenerateTokens enforces the same gate.
+		if !user.IsActive {
+			sessioncookie.Clear(c)
+			c.Error(errors.NewUnauthorizedError("account is disabled"))
+			return
+		}
+		accessToken, refreshToken, gerr := h.userService.GenerateTokens(takeoverCtx, user)
+		if gerr != nil {
+			sessioncookie.Clear(c)
+			c.Error(errors.NewServiceUnavailableError("OIDC session hand-off is temporarily unavailable"))
+			return
+		}
+		resp.Token = accessToken
+		resp.RefreshToken = refreshToken
+	} else {
+		// The parked pair was minted during the IdP callback. A bulk revoke
+		// that committed between callback and redemption (logout, password
+		// reset, disable) already invalidated it; delivering it would apply a
+		// dead session that fails on the very next /auth/me. A definitive
+		// rejection consumes the hand-off and tells the SPA to sign in again;
+		// an infrastructure failure keeps the hand-off in place (it is only
+		// consumed below) and answers 503 so the redemption can be retried.
+		if _, _, verr := h.userService.ValidateToken(c.Request.Context(), resp.Token); verr != nil {
+			logger.Warnf(c.Request.Context(), "[oidc-handoff] parked session rejected: %v", verr)
+			if stderrors.Is(verr, service.ErrSessionRejected) {
+				if _, _, terr := store.take(c.Request.Context(), handoffID); terr != nil {
+					c.Error(errors.NewServiceUnavailableError("OIDC session hand-off is temporarily unavailable"))
+					return
+				}
+				c.Error(errors.NewUnauthorizedError("OIDC session hand-off is invalid or expired"))
+				return
+			}
+			c.Error(errors.NewServiceUnavailableError("OIDC session hand-off is temporarily unavailable"))
+			return
+		}
+		// Consume the hand-off; a concurrent redemption that got here first
+		// leaves nothing to take.
+		if _, taken, terr := store.take(c.Request.Context(), handoffID); terr != nil {
+			c.Error(errors.NewServiceUnavailableError("OIDC session hand-off is temporarily unavailable"))
+			return
+		} else if !taken {
+			c.Error(errors.NewUnauthorizedError("OIDC session hand-off is invalid or expired"))
+			return
+		}
+	}
+	out := dto.NewAuthOIDCCallbackResponse(resp)
+	// A browser caller (even one spoofing the bearer header) receives the
+	// session only through HttpOnly cookies: the hand-off id lived in the URL
+	// fragment, which any script on the page can read. The native desktop
+	// shell proves itself with its per-launch capability token and keeps the
+	// pair in the body so its WebView never holds a usable cookie session.
+	if sessionPairInBody(c) && sessioncookie.WantsBearerTransport(c.Request) {
+		out.Token = resp.Token
+		out.RefreshToken = resp.RefreshToken
+	} else {
+		sessioncookie.SetForced(c, resp.Token, resp.RefreshToken)
+		out.Token = ""
+		out.RefreshToken = ""
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+type oidcExchangeRequest struct {
+	Handoff string `json:"handoff" binding:"required"`
 }
 
 type oidcStatePayload struct {
@@ -733,34 +942,79 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 
 	logger.Info(ctx, "Start user logout")
 
-	// Extract token from Authorization header
-	authHeader := c.GetHeader("Authorization")
-	if authHeader == "" {
-		logger.Error(ctx, "Missing Authorization header")
-		appErr := errors.NewValidationError("Authorization header is required")
-		c.Error(appErr)
+	// The session credential may arrive as an Authorization header (desktop
+	// shell / CLI), the access cookie, or only the refresh cookie (the access
+	// cookie has already expired). userService.Logout verifies the token's
+	// signature and revokes every session for that user, so presenting any
+	// one valid signed token is enough.
+	//
+	// This route is not behind the Auth middleware (logout must work once the
+	// access cookie has expired), so the cookie path repeats the middleware's
+	// same-origin check: a sibling-origin page must not be able to revoke a
+	// user's sessions with a cross-site POST that carries the cookies.
+	bearer, hasBearer := bearerToken(c)
+	_, hasAccessCookie := sessioncookie.AccessToken(c.Request)
+	_, hasRefreshCookie := sessioncookie.RefreshToken(c.Request)
+	if (hasAccessCookie || hasRefreshCookie) && !sessioncookie.SameOriginRequest(c.Request) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Forbidden: cross-site request rejected"})
 		return
 	}
-
-	// Parse Bearer token
-	tokenParts := strings.Split(authHeader, " ")
-	if len(tokenParts) != 2 || tokenParts[0] != "Bearer" {
-		logger.Error(ctx, "Invalid Authorization header format")
-		appErr := errors.NewValidationError("Invalid Authorization header format")
-		c.Error(appErr)
-		return
+	var candidates []string
+	if hasBearer {
+		candidates = append(candidates, bearer)
+	}
+	if token, ok := sessioncookie.AccessToken(c.Request); ok {
+		candidates = append(candidates, token)
+	}
+	if token, ok := sessioncookie.RefreshToken(c.Request); ok {
+		candidates = append(candidates, token)
 	}
 
-	token := tokenParts[1]
-
-	// Revoke every outstanding session for this user so refresh tokens
-	// cannot keep working after logout.
-	err := h.userService.Logout(ctx, token)
-	if err != nil {
-		logger.Errorf(ctx, "Failed to revoke token: %v", err)
-		appErr := errors.NewInternalServerError("Logout failed").WithDetails(err.Error())
-		c.Error(appErr)
+	revoked := false
+	var revokeErr error
+	var invalidErr error
+	for _, token := range candidates {
+		tokenRevoked, err := h.userService.Logout(ctx, token)
+		if tokenRevoked {
+			revoked = true
+			break
+		}
+		if err == nil {
+			// A fenced no-op: the credential was valid but its session
+			// generation has already moved on, so there is nothing left for
+			// it to revoke. Keep trying the remaining candidates — a later
+			// one (e.g. the refresh cookie) may still hold a live session.
+			continue
+		}
+		if stderrors.Is(err, service.ErrInvalidAuthToken) {
+			// A credential that is not a token of ours (corrupt cookie, junk
+			// bearer): there is no session it could end, so it is not a
+			// revocation failure. Keep trying the remaining candidates.
+			invalidErr = err
+			continue
+		}
+		revokeErr = err
+	}
+	// Always expire the cookies: a logout whose token was already revoked
+	// must still leave the browser signed out.
+	sessioncookie.Clear(c)
+	if !revoked && revokeErr != nil {
+		logger.Warnf(ctx, "Failed to revoke token: %v", revokeErr)
+		// Credentials were presented and the revocation failed in the
+		// backend: the server-side session lives on. Answering 200 would
+		// tell the client the logout succeeded when it did not — the SPA
+		// would settle its session marker as ended while the tokens remain
+		// valid. The cookies are still expired above, so the browser is
+		// signed out either way; the 503 tells the client this attempt
+		// failed so it keeps its conservative unsettled state.
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"success": false,
+			"message": "Logout failed; the session may still be active. Please retry.",
+		})
 		return
+	}
+	if !revoked && invalidErr != nil {
+		logger.Warnf(ctx, "Logout presented no valid session token: %v", invalidErr)
 	}
 
 	logger.Info(ctx, "User logged out successfully")
@@ -783,29 +1037,75 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 func (h *AuthHandler) RefreshToken(c *gin.Context) {
 	ctx := c.Request.Context()
 
+	// Both branches below set fresh session cookies on success: a browser
+	// request must be same-origin whether it carries a cookie or a body token.
+	if !requireBrowserOrigin(c) {
+		return
+	}
+
 	logger.Info(ctx, "Start token refresh")
 
 	var req struct {
-		RefreshToken string `json:"refreshToken" binding:"required"`
+		RefreshToken string `json:"refreshToken"`
 	}
 
-	if err := c.ShouldBindJSON(&req); err != nil {
+	// The body is optional: the web SPA sends no refresh token and relies on
+	// the HttpOnly refresh cookie, while API clients and the desktop shell
+	// keep posting the token they hold.
+	if err := c.ShouldBindJSON(&req); err != nil && !stderrors.Is(err, io.EOF) {
 		logger.Error(ctx, "Failed to parse refresh token request", err)
 		appErr := errors.NewValidationError("Invalid refresh token request").WithDetails(err.Error())
 		c.Error(appErr)
 		return
 	}
 
+	refreshToken := strings.TrimSpace(req.RefreshToken)
+	fromCookie := false
+	if refreshToken == "" {
+		if cookieToken, ok := sessioncookie.RefreshToken(c.Request); ok {
+			// This route is not behind the Auth middleware (refresh must work
+			// without a valid access token), so the cookie path repeats its
+			// same-origin check: a sibling-origin page must not be able to
+			// rotate the session cookies with a cross-site POST.
+			if !sessioncookie.SameOriginRequest(c.Request) {
+				c.JSON(http.StatusForbidden, gin.H{"error": "Forbidden: cross-site request rejected"})
+				return
+			}
+			refreshToken = cookieToken
+			fromCookie = true
+		}
+	}
+	if refreshToken == "" {
+		appErr := errors.NewUnauthorizedError("Token refresh failed").WithDetails("refresh token is required")
+		c.Error(appErr)
+		return
+	}
+
 	// Call service to refresh token
-	accessToken, newRefreshToken, err := h.userService.RefreshToken(ctx, req.RefreshToken)
+	accessToken, newRefreshToken, err := h.userService.RefreshToken(ctx, refreshToken)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to refresh token: %v", err)
+		// Do not clear the cookies here: with two tabs racing on the same
+		// refresh cookie, the losing request fails while the winner has
+		// already written the rotated pair. An expiring Set-Cookie from the
+		// loser would wipe the winner's fresh session. Dead cookies are
+		// cleaned up by the client's logout flow instead.
 		appErr := errors.NewUnauthorizedError("Token refresh failed").WithDetails(err.Error())
 		c.Error(appErr)
 		return
 	}
 
+	sessioncookie.Set(c, accessToken, newRefreshToken)
 	logger.Info(ctx, "Token refreshed successfully")
+	// A refresh driven by the HttpOnly cookie must never echo the new tokens
+	// to page script; only the legacy body-token flow returns them.
+	if fromCookie || sessioncookie.ShouldWithholdTokens(c.Request) {
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"message": "Token refreshed successfully",
+		})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success":       true,
 		"message":       "Token refreshed successfully",
@@ -853,7 +1153,7 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 	if activeTenantID > 0 {
 		tenant, err = h.tenantService.GetTenantByID(ctx, activeTenantID)
 		if err != nil {
-			logger.Warnf(ctx, "Failed to get tenant info for user %s, tenant ID %d: %v", user.Email, activeTenantID, err)
+			logger.Warnf(ctx, "Failed to get tenant info for user %s, tenant ID %d: %v", user.ID, activeTenantID, err)
 			// Don't fail the request if tenant info is not available
 		}
 	}
@@ -934,7 +1234,7 @@ func (h *AuthHandler) UpdateMyPreferences(c *gin.Context) {
 	}
 	prefs, err := h.userService.UpdateUserPreferences(ctx, user.ID, patch)
 	if err != nil {
-		logger.Errorf(ctx, "Failed to update preferences for user %s: %v", user.Email, err)
+		logger.Errorf(ctx, "Failed to update preferences for user %s: %v", user.ID, err)
 		appErr := errors.NewBadRequestError("Failed to update preferences").WithDetails(err.Error())
 		c.Error(appErr)
 		return
@@ -1012,7 +1312,7 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 		}
 	}
 
-	logger.Infof(ctx, "Password changed successfully for user: %s", user.Email)
+	logger.Infof(ctx, "Password changed successfully for user: %s", user.ID)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "Password changed successfully",
@@ -1097,7 +1397,16 @@ func (h *AuthHandler) SwitchTenant(c *gin.Context) {
 		return
 	}
 
-	resp, err := h.userService.SwitchTenant(ctx, user, req.TenantID, req.RefreshToken)
+	refreshToken := strings.TrimSpace(req.RefreshToken)
+	if refreshToken == "" {
+		// Cookie-driven browser sessions do not send the refresh token in
+		// the body; use the HttpOnly cookie so the old session is revoked.
+		if cookieToken, ok := sessioncookie.RefreshToken(c.Request); ok {
+			refreshToken = cookieToken
+		}
+	}
+
+	resp, err := h.userService.SwitchTenant(ctx, user, req.TenantID, refreshToken)
 	if err != nil {
 		logger.Errorf(ctx, "SwitchTenant failed user=%s target=%d: %v", user.ID, req.TenantID, err)
 		appErr := errors.NewForbiddenError("workspace switch failed").WithDetails(err.Error())
@@ -1105,7 +1414,13 @@ func (h *AuthHandler) SwitchTenant(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, dto.NewAuthLoginResponse(resp))
+	sessioncookie.Set(c, resp.Token, resp.RefreshToken)
+	out := dto.NewAuthLoginResponse(resp)
+	if types.AuthTransportFromContext(ctx) == types.AuthTransportCookie || sessioncookie.ShouldWithholdTokens(c.Request) {
+		out.Token = ""
+		out.RefreshToken = ""
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 // @Summary      自动初始化（Lite 桌面版）
@@ -1119,14 +1434,17 @@ func (h *AuthHandler) SwitchTenant(c *gin.Context) {
 func (h *AuthHandler) AutoSetup(c *gin.Context) {
 	ctx := c.Request.Context()
 
+	if !requireBrowserOrigin(c) {
+		return
+	}
+
 	if Edition != "lite" {
 		appErr := errors.NewForbiddenError("auto-setup is only available in lite edition")
 		c.Error(appErr)
 		return
 	}
 
-	if liteSetupToken == "" ||
-		subtle.ConstantTimeCompare([]byte(c.GetHeader("X-WeKnora-Desktop-Token")), []byte(liteSetupToken)) != 1 {
+	if !desktopCapabilityPresent(c) {
 		_ = c.Error(errors.NewUnauthorizedError("desktop authentication is required"))
 		return
 	}
@@ -1182,7 +1500,8 @@ func (h *AuthHandler) AutoSetup(c *gin.Context) {
 	tenant, _ := h.tenantService.GetTenantByID(ctx, user.TenantID)
 
 	logger.Info(ctx, "Auto-setup: completed successfully")
-	c.JSON(http.StatusOK, dto.NewAuthLoginResponse(&types.LoginResponse{
+	sessioncookie.Set(c, accessToken, refreshToken)
+	out := dto.NewAuthLoginResponse(&types.LoginResponse{
 		Success:      true,
 		Message:      "Auto-setup successful",
 		User:         user,
@@ -1194,7 +1513,12 @@ func (h *AuthHandler) AutoSetup(c *gin.Context) {
 		}},
 		Token:        accessToken,
 		RefreshToken: refreshToken,
-	}))
+	})
+	if sessioncookie.ShouldWithholdTokens(c.Request) {
+		out.Token = ""
+		out.RefreshToken = ""
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 // tenantNameOrEmpty returns t.Name when t is non-nil, "" otherwise.
@@ -1222,25 +1546,18 @@ func (h *AuthHandler) ValidateToken(c *gin.Context) {
 
 	logger.Info(ctx, "Start token validation")
 
-	// Extract token from Authorization header
-	authHeader := c.GetHeader("Authorization")
-	if authHeader == "" {
-		logger.Error(ctx, "Missing Authorization header")
+	// Authorization header keeps working for API clients; browser sessions
+	// carry the token in the HttpOnly access cookie instead.
+	token, ok := bearerToken(c)
+	if !ok {
+		token, ok = sessioncookie.AccessToken(c.Request)
+	}
+	if !ok {
+		logger.Error(ctx, "Missing session credential")
 		appErr := errors.NewValidationError("Authorization header is required")
 		c.Error(appErr)
 		return
 	}
-
-	// Parse Bearer token
-	tokenParts := strings.Split(authHeader, " ")
-	if len(tokenParts) != 2 || tokenParts[0] != "Bearer" {
-		logger.Error(ctx, "Invalid Authorization header format")
-		appErr := errors.NewValidationError("Invalid Authorization header format")
-		c.Error(appErr)
-		return
-	}
-
-	token := tokenParts[1]
 
 	// Validate token
 	user, _, err := h.userService.ValidateToken(ctx, token)
@@ -1251,10 +1568,77 @@ func (h *AuthHandler) ValidateToken(c *gin.Context) {
 		return
 	}
 
-	logger.Infof(ctx, "Token validated successfully for user: %s", user.Email)
+	logger.Infof(ctx, "Token validated successfully for user: %s", user.ID)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "Token is valid",
 		"user":    user.ToUserInfo(),
 	})
+}
+
+// SessionStatusResponse is the anonymous session probe payload.
+type SessionStatusResponse struct {
+	Success       bool `json:"success"`
+	Authenticated bool `json:"authenticated"`
+	// Refreshable is true when no valid access token was presented but a
+	// refresh cookie is present, telling the SPA to attempt one refresh.
+	Refreshable bool `json:"refreshable"`
+}
+
+// GetSessionStatus godoc
+// @Summary      会话状态探测
+// @Description  探测当前请求是否持有有效的访问令牌（Bearer 头或 HttpOnly access cookie），以及是否存在可用于刷新的 refresh cookie。始终返回 200，供 SPA 启动时判断登录态而无需触发 401 刷新路径
+// @Tags         认证
+// @Accept       json
+// @Produce      json
+// @Success      200  {object}  handler.SessionStatusResponse  "会话状态"
+// @Router       /auth/session [get]
+//
+// GetSessionStatus reports whether the caller currently holds a valid access
+// token (Bearer header or access cookie) and whether a refresh cookie is
+// present. It always answers 200 so the SPA can probe the cookie session on
+// boot without triggering the 401-refresh path.
+func (h *AuthHandler) GetSessionStatus(c *gin.Context) {
+	ctx := c.Request.Context()
+	authenticated := false
+	token, ok := bearerToken(c)
+	if !ok {
+		token, ok = sessioncookie.AccessToken(c.Request)
+	}
+	if ok {
+		if user, _, err := h.userService.ValidateToken(ctx, token); err == nil && user != nil {
+			authenticated = true
+		}
+	}
+	_, refreshable := sessioncookie.RefreshToken(c.Request)
+	c.JSON(http.StatusOK, SessionStatusResponse{
+		Success:       true,
+		Authenticated: authenticated,
+		Refreshable:   !authenticated && refreshable,
+	})
+}
+
+// requireBrowserOrigin permits the request only when it is not a browser
+// cross-site request that would set session cookies. Non-browser clients
+// (CLI, SDK) send no Origin/Referer and are unaffected. A browser always
+// sends Origin on unsafe methods, so if we see one it must match us.
+func requireBrowserOrigin(c *gin.Context) bool {
+	if sessioncookie.SameOriginOrNonBrowser(c.Request) {
+		return true
+	}
+	c.JSON(http.StatusForbidden, gin.H{"error": "Forbidden: cross-site request rejected"})
+	return false
+}
+
+// bearerToken extracts the Bearer token from the Authorization header.
+func bearerToken(c *gin.Context) (string, bool) {
+	authHeader := c.GetHeader("Authorization")
+	if !strings.HasPrefix(authHeader, "Bearer ") {
+		return "", false
+	}
+	token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+	if token == "" {
+		return "", false
+	}
+	return token, true
 }

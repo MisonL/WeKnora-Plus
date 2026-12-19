@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"os"
 	"strconv"
@@ -112,6 +114,32 @@ func (l *APIKeyRateLimiters) Middleware() gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// Usage reports how much of each window's budget keyID has already spent. It
+// reads the same counters Middleware writes to and records nothing, so an
+// operator can watch a key's live usage without the management page itself
+// burning quota. A key that has never been throttled (Lite restart, or a
+// budget that was just raised) reads as zero.
+func (l *APIKeyRateLimiters) Usage(ctx context.Context, keyID uint64) (minuteUsed int64, dailyUsed int64) {
+	if l == nil || l.minute == nil || l.daily == nil {
+		return 0, 0
+	}
+	key := strconv.FormatUint(keyID, 10)
+	return l.minute.Used(ctx, key), l.daily.Used(ctx, key)
+}
+
+// Reset clears keyID's counters in both windows so its budget starts over,
+// which is how an operator unblocks a key after raising a limit that was
+// already spent. Both windows are attempted even if one fails, and any failure
+// is returned: a reset that silently missed the shared Redis window would leave
+// the key throttled while the UI showed it back at zero.
+func (l *APIKeyRateLimiters) Reset(ctx context.Context, keyID uint64) error {
+	if l == nil || l.minute == nil || l.daily == nil {
+		return nil
+	}
+	key := strconv.FormatUint(keyID, 10)
+	return errors.Join(l.minute.Reset(ctx, key), l.daily.Reset(ctx, key))
 }
 
 // APIKeyRateLimit builds a standalone limiter and returns its middleware.

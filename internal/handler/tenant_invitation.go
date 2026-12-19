@@ -297,8 +297,8 @@ func (h *TenantInvitationHandler) CreateInvitation(c *gin.Context) {
 				"user with this email is not registered; ask them to sign up first"))
 			return
 		}
-		logger.Errorf(ctx, "GetUserByEmail failed: email=%s err=%v",
-			secutils.SanitizeForLog(req.Email), err)
+		logger.Errorf(ctx, "GetUserByEmail failed: email ref=%s err=%v",
+			secutils.RedactEmail(req.Email), err)
 		c.Error(apperrors.NewInternalServerError("failed to look up user").WithDetails(err.Error()))
 		return
 	}

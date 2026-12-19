@@ -19,7 +19,6 @@ import { initTheme } from "@/composables/useTheme";
 import { initFont } from "@/composables/useFont";
 import { installTDesignIconOfflineGuard } from "@/utils/tdesign-icon-offline";
 import { installAutofillGuard } from "@/utils/disable-autofill";
-import { useAuthStore } from "@/stores/auth";
 
 // 必须在 Vue 组件挂载之前执行，避免 tdesign-icons 运行时请求 tdesign.gtimg.com
 installTDesignIconOfflineGuard();
@@ -45,16 +44,10 @@ async function bootstrap() {
     console.error("[WeKnora] Failed to load initial locale bundle:", err);
   }
 
-  // Capabilities (can_create_tenant, auto_accept_invitation) are not cached
-  // in localStorage — reconcile once before first paint when a session exists.
-  const authStore = useAuthStore();
-  if (localStorage.getItem("weknora_token")) {
-    try {
-      await authStore.refreshFromAuthMe();
-    } catch {
-      // best-effort; capabilities stay at defaults until the next refresh
-    }
-  }
+  // Session hydration happens in the router guard before the first route
+  // resolves: web sessions live in HttpOnly cookies (probed via
+  // /auth/session), desktop Lite re-authenticates via auto-setup, and any
+  // pre-cookie localStorage session is migrated there too.
 
   app.use(router);
   app.use(i18n);

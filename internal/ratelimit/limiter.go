@@ -49,6 +49,17 @@ end
 return 0
 `)
 
+// rateLimitUsageScript prunes expired ZSET members and returns how many hits
+// remain inside the window without recording a new one.
+var rateLimitUsageScript = redis.NewScript(`
+local key     = KEYS[1]
+local now     = tonumber(ARGV[1])
+local window  = tonumber(ARGV[2])
+
+redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
+return redis.call('ZCARD', key)
+`)
+
 // Limiter enforces per-key sliding-window limits. max is evaluated per Allow
 // call so callers (e.g. embed channels) can vary budgets without rebuilding
 // the limiter.
@@ -109,23 +120,30 @@ func (l *Limiter) markRedisDown() {
 // not open the shared breaker: otherwise any client disconnect could disable
 // shared counting for every other key.
 func (l *Limiter) runRedis(ctx context.Context, op func() (bool, error)) (allowed bool, ok bool) {
+	return runRedisValue(l, ctx, op)
+}
+
+// runRedisValue is the generic form of runRedis shared with the read-only
+// counter, so Allow, WouldAllow and Used agree on breaker transitions.
+func runRedisValue[T any](l *Limiter, ctx context.Context, op func() (T, error)) (value T, ok bool) {
 	usable, probing := l.redisUsable()
 	if !usable {
-		return false, false
+		return value, false
 	}
-	allowed, err := op()
+	value, err := op()
 	if err == nil {
 		if probing {
 			l.redisDownUntil.Store(0)
 		}
-		return allowed, true
+		return value, true
 	}
 	if ctx.Err() == nil {
 		l.markRedisDown()
 	} else if probing {
 		l.redisDownUntil.Store(0)
 	}
-	return false, false
+	var zero T
+	return zero, false
 }
 
 // New constructs a limiter. keyPrefix should include a trailing delimiter
@@ -211,6 +229,46 @@ func (l *Limiter) redisWouldAllow(ctx context.Context, key string, limit int) (b
 	return result == 1, nil
 }
 
+// Used reports how many hits sit inside the current window for key without
+// recording one. It reads the shared Redis counter when the breaker allows it
+// and the process-local counter otherwise, so management pages keep working on
+// Lite deployments and during Redis outages.
+func (l *Limiter) Used(ctx context.Context, key string) int64 {
+	if used, ok := runRedisValue(l, ctx, func() (int64, error) {
+		return l.redisUsed(ctx, key)
+	}); ok {
+		return used
+	}
+	return l.local.used(key, l.window)
+}
+
+func (l *Limiter) redisUsed(ctx context.Context, key string) (int64, error) {
+	redisKey := l.keyPrefix + key
+	return rateLimitUsageScript.Run(ctx, l.redis,
+		[]string{redisKey},
+		time.Now().UnixMilli(), l.window.Milliseconds(),
+	).Int64()
+}
+
+// Reset clears the current window for key in both Redis and the local
+// fallback so the next request starts from zero. A Redis failure is returned
+// instead of swallowed: the caller is resetting a budget on purpose, and
+// pretending success while the shared counter survives would make the limit
+// fire again right after the reset. The local counter clears either way.
+func (l *Limiter) Reset(ctx context.Context, key string) error {
+	var redisErr error
+	if l.redis != nil {
+		if err := l.redis.Del(ctx, l.keyPrefix+key).Err(); err != nil {
+			if ctx.Err() == nil {
+				l.markRedisDown()
+			}
+			redisErr = err
+		}
+	}
+	l.local.reset(key)
+	return redisErr
+}
+
 // StartCleanup runs periodic eviction for the local fallback map. No-op when
 // only Redis is in use, but cheap to call either way.
 func (l *Limiter) StartCleanup(stopCh <-chan struct{}) {
@@ -257,7 +315,7 @@ func (l *localLimiter) check(key string, window time.Duration, limit int, record
 		entry.mu.Lock()
 		if entry.deleted {
 			entry.mu.Unlock()
-			l.entries.Delete(key)
+			l.evictIfCurrent(key, entry)
 			continue
 		}
 
@@ -279,6 +337,54 @@ func (l *localLimiter) check(key string, window time.Duration, limit int, record
 		entry.mu.Unlock()
 		return true
 	}
+}
+
+// used counts hits inside the window without creating an entry or recording
+// one. Expired timestamps are pruned on the way so the map stays bounded.
+func (l *localLimiter) used(key string, window time.Duration) int64 {
+	val, ok := l.entries.Load(key)
+	if !ok {
+		return 0
+	}
+	entry := val.(*localEntry)
+	cutoff := time.Now().Add(-window)
+
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.deleted {
+		return 0
+	}
+	valid := entry.timestamps[:0]
+	for _, t := range entry.timestamps {
+		if t.After(cutoff) {
+			valid = append(valid, t)
+		}
+	}
+	entry.timestamps = valid
+	return int64(len(valid))
+}
+
+// reset drops the entry the same way cleanup does, so a concurrent check that
+// already holds the old entry observes deleted and starts a fresh one.
+func (l *localLimiter) reset(key string) {
+	val, ok := l.entries.Load(key)
+	if !ok {
+		return
+	}
+	entry := val.(*localEntry)
+	entry.mu.Lock()
+	entry.deleted = true
+	entry.timestamps = nil
+	entry.mu.Unlock()
+	l.evictIfCurrent(key, entry)
+}
+
+// evictIfCurrent removes the map slot for key only while it still points at
+// entry. A concurrent check or reset may already have replaced the entry with
+// a fresh one; an unconditional delete would drop the replacement's recorded
+// hits and let the local limiter under-count.
+func (l *localLimiter) evictIfCurrent(key string, entry *localEntry) {
+	l.entries.CompareAndDelete(key, entry)
 }
 
 func (l *localLimiter) startCleanup(window time.Duration, stopCh <-chan struct{}) {
@@ -316,7 +422,8 @@ func (l *localLimiter) cleanup(window time.Duration) {
 		}
 		if allExpired {
 			entry.deleted = true
-			l.entries.Delete(key)
+			// Every key in this map is written by the limiter itself as a string.
+			l.evictIfCurrent(key.(string), entry)
 		}
 		entry.mu.Unlock()
 		return true

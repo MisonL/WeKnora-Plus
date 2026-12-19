@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"os"
 	"reflect"
@@ -50,6 +52,10 @@ type SystemHandler struct {
 	systemSettingSvc interfaces.SystemSettingService
 	mailSvc          interfaces.MailService
 	apiKeySvc        interfaces.TenantAPIKeyService
+	// apiKeyUsage backs the cross-workspace API key usage overview; bound in
+	// router.NewRouter with the shared limiter instance. Optional so partially
+	// wired tests still build.
+	apiKeyUsage APIKeyUsageStore
 	// docReaderVersion caches the identity probed from the docreader so
 	// /system/info, /system/components and the anonymous /health/components
 	// probe do not turn every request into a gRPC call.
@@ -219,6 +225,134 @@ func (h *SystemHandler) DeletePlatformAPIKey(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true})
 }
 
+// BindAPIKeyUsage wires the request-limit counters behind the cross-workspace
+// API key usage overview; bound once in router.NewRouter with the shared limiter.
+func (h *SystemHandler) BindAPIKeyUsage(store APIKeyUsageStore) {
+	h.apiKeyUsage = store
+}
+
+// systemAPIKeyUsageResponse is one tenant API key in the SystemAdmin overview.
+// It deliberately carries no token material: the overview is about budgets and
+// live consumption, not secrets (even masked ones).
+type systemAPIKeyUsageResponse struct {
+	TenantID           uint64               `json:"tenant_id"`
+	TenantName         string               `json:"tenant_name"`
+	ID                 uint64               `json:"id"`
+	Name               string               `json:"name"`
+	RateLimitPerMinute int                  `json:"rate_limit_per_minute"`
+	DailyQuota         int                  `json:"daily_quota"`
+	Usage              *apiKeyUsageResponse `json:"usage,omitempty"`
+	LastUsedAt         *time.Time           `json:"last_used_at,omitempty"`
+	ExpiresAt          *time.Time           `json:"expires_at,omitempty"`
+	CreatedAt          time.Time            `json:"created_at"`
+}
+
+// systemAPIKeyUsageOverviewResponse is the paged envelope of the SystemAdmin
+// overview. It is a named type (not a generic map) so the generated API docs
+// describe the row shape and the paging fields.
+type systemAPIKeyUsageOverviewResponse struct {
+	Success    bool                        `json:"success"`
+	Data       []systemAPIKeyUsageResponse `json:"data"`
+	HasMore    bool                        `json:"has_more"`
+	Limit      int                         `json:"limit"`
+	NextCursor uint64                      `json:"next_cursor"`
+}
+
+// Pagination bounds for the cross-workspace API key usage overview: the
+// overview reads one page of keys across all workspaces, so the work per
+// request must stay bounded however many workspaces or keys exist.
+const (
+	apiKeyUsageOverviewDefaultLimit = 100
+	apiKeyUsageOverviewMaxLimit     = 500
+	// Key ids are signed BIGINT columns; a cursor above that domain is invalid
+	// (the driver would refuse to bind it) and falls back to the first page.
+	apiKeyUsageOverviewMaxCursor = uint64(math.MaxInt64)
+)
+
+// ListTenantAPIKeyUsage godoc
+// @Summary      List tenant API key usage across workspaces
+// @Description  Read-only overview of workspace API key request limits and current sliding-window usage. Platform-scope keys are not subject to per-key limits and are not listed. The service returns one bounded page of keys across all workspaces, newest first by id (limit default 100, capped at 500); pass the previous page's next_cursor as `after` to continue. Usage counters are read only for the rows returned. A cursor that is missing, not a number, negative, or above the signed BIGINT id range is treated as invalid and restarts from the newest key. Human SystemAdmin only.
+// @Tags         System Admin
+// @Produce      json
+// @Param        limit   query     int     false  "Rows per page (default 100, capped at 500)"
+// @Param        after   query     int     false  "Keyset cursor: return keys with id below this value (the previous page's next_cursor; 0 starts from the newest key)" minimum(0)
+// @Success      200     {object}  systemAPIKeyUsageOverviewResponse
+// @Security     Bearer
+// @Router       /system/admin/api-key-usage [get]
+func (h *SystemHandler) ListTenantAPIKeyUsage(c *gin.Context) {
+	ctx := c.Request.Context()
+	if h.tenantSvc == nil || h.apiKeySvc == nil {
+		c.Error(apperrors.NewInternalServerError("API key usage overview is unavailable"))
+		return
+	}
+	limit, err := strconv.Atoi(c.DefaultQuery("limit", strconv.Itoa(apiKeyUsageOverviewDefaultLimit)))
+	if err != nil || limit <= 0 {
+		limit = apiKeyUsageOverviewDefaultLimit
+	}
+	if limit > apiKeyUsageOverviewMaxLimit {
+		limit = apiKeyUsageOverviewMaxLimit
+	}
+	after, err := strconv.ParseUint(c.DefaultQuery("after", "0"), 10, 64)
+	if err != nil || after > apiKeyUsageOverviewMaxCursor {
+		after = 0
+	}
+	keys, nextCursor, hasMore, err := h.apiKeySvc.ListAPIKeysPage(ctx, after, limit)
+	if err != nil {
+		c.Error(apperrors.NewInternalServerError("Failed to list API keys").WithDetails(err.Error()))
+		return
+	}
+	tenantIDs := make([]uint64, 0, len(keys))
+	seenTenants := make(map[uint64]bool, len(keys))
+	for _, key := range keys {
+		if key == nil {
+			continue
+		}
+		tenantID := key.TenantIDValue()
+		if tenantID == 0 || seenTenants[tenantID] {
+			continue
+		}
+		seenTenants[tenantID] = true
+		tenantIDs = append(tenantIDs, tenantID)
+	}
+	var tenantNames map[uint64]*types.Tenant
+	if len(tenantIDs) > 0 {
+		tenantNames, err = h.tenantSvc.GetTenantsByIDs(ctx, tenantIDs)
+		if err != nil {
+			c.Error(apperrors.NewInternalServerError("Failed to list workspaces").WithDetails(err.Error()))
+			return
+		}
+	}
+	response := make([]systemAPIKeyUsageResponse, 0, len(keys))
+	for _, key := range keys {
+		if key == nil {
+			continue
+		}
+		tenantName := ""
+		if tenant, ok := tenantNames[key.TenantIDValue()]; ok && tenant != nil {
+			tenantName = tenant.Name
+		}
+		response = append(response, systemAPIKeyUsageResponse{
+			TenantID:           key.TenantIDValue(),
+			TenantName:         tenantName,
+			ID:                 key.ID,
+			Name:               key.Name,
+			RateLimitPerMinute: key.RateLimitPerMinute,
+			DailyQuota:         key.DailyQuota,
+			Usage:              apiKeyUsageFor(ctx, h.apiKeyUsage, key),
+			LastUsedAt:         key.LastUsedAt,
+			ExpiresAt:          key.ExpiresAt,
+			CreatedAt:          key.CreatedAt,
+		})
+	}
+	c.JSON(http.StatusOK, systemAPIKeyUsageOverviewResponse{
+		Success:    true,
+		Data:       response,
+		HasMore:    hasMore,
+		Limit:      limit,
+		NextCursor: nextCursor,
+	})
+}
+
 func maskManagedAPIKey(token string) string {
 	token = strings.TrimSpace(token)
 	if len(token) <= 12 {
@@ -257,6 +391,56 @@ func systemAuditActorRole(ctx context.Context) string {
 // audit hook.
 //
 // `details` may be nil; the JSON `{}` default applies.
+// auditDetailsWithoutAddresses returns the audit detail payload with every
+// account address removed. The row already identifies the target through
+// target_user_id and the details carry the username, so an address adds
+// nothing a forensic reader needs while turning the audit trail into a store
+// of personal data. The filter runs at the single write point, so a future
+// call site that passes an address cannot put it into the trail.
+func auditDetailsWithoutAddresses(details map[string]any) map[string]any {
+	if details == nil {
+		return nil
+	}
+	cleaned := make(map[string]any, len(details))
+	for key, value := range details {
+		if detailKeyNamesAddress(key) || detailValueIsAddress(value) {
+			continue
+		}
+		cleaned[key] = value
+	}
+	return cleaned
+}
+
+// detailKeyNamesAddress reports whether a detail key names an address field
+// (email, target_email, user_email, ...).
+func detailKeyNamesAddress(key string) bool {
+	return strings.Contains(strings.ToLower(key), "email")
+}
+
+// detailValueIsAddress reports whether a detail value is an account address:
+// a string that parses as mailbox syntax, or a container holding one.
+func detailValueIsAddress(value any) bool {
+	switch typed := value.(type) {
+	case string:
+		if _, err := mail.ParseAddress(typed); err == nil {
+			return true
+		}
+	case map[string]any:
+		for _, child := range typed {
+			if detailValueIsAddress(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range typed {
+			if detailValueIsAddress(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (h *SystemHandler) emitAdminAudit(
 	ctx context.Context,
 	action types.AuditAction,
@@ -269,7 +453,7 @@ func (h *SystemHandler) emitAdminAudit(
 	actorID, _ := types.UserIDFromContext(ctx)
 	var detailsJSON types.JSON
 	if details != nil {
-		if b, err := json.Marshal(details); err == nil {
+		if b, err := json.Marshal(auditDetailsWithoutAddresses(details)); err == nil {
 			detailsJSON = types.JSON(b)
 		}
 	}
@@ -1727,7 +1911,7 @@ func (h *SystemHandler) PromoteUserToSystemAdmin(c *gin.Context) {
 		user, err = h.userSvc.GetUserByEmail(ctx, email)
 	}
 	if err != nil {
-		logger.Errorf(ctx, "Error fetching user (id=%q email=%q): %v", userID, email, err)
+		logger.Errorf(ctx, "Error fetching user (id=%q email ref=%q): %v", userID, secutils.RedactEmail(email), err)
 		c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
 		return
 	}
@@ -1741,7 +1925,6 @@ func (h *SystemHandler) PromoteUserToSystemAdmin(c *gin.Context) {
 		// success. We still emit an audit row so probing the endpoint
 		// leaves a forensic trail (idempotent=true marks it as noop).
 		h.emitAdminAudit(ctx, types.AuditActionSystemAdminPromoted, user, map[string]any{
-			"target_email":    user.Email,
 			"target_username": user.Username,
 			"idempotent":      true,
 		})
@@ -1757,7 +1940,6 @@ func (h *SystemHandler) PromoteUserToSystemAdmin(c *gin.Context) {
 
 	logger.Infof(ctx, "User %s (ID: %s) promoted to system admin", user.Username, user.ID)
 	h.emitAdminAudit(ctx, types.AuditActionSystemAdminPromoted, user, map[string]any{
-		"target_email":    user.Email,
 		"target_username": user.Username,
 		"idempotent":      false,
 	})
@@ -1801,7 +1983,6 @@ func (h *SystemHandler) RevokeSystemAdmin(c *gin.Context) {
 		// Real revoke — privileges were actually removed.
 		logger.Infof(ctx, "System admin privileges revoked from user %s (ID: %s)", user.Username, user.ID)
 		h.emitAdminAudit(ctx, types.AuditActionSystemAdminRevoked, user, map[string]any{
-			"target_email":    user.Email,
 			"target_username": user.Username,
 			"changed":         true,
 		})
@@ -1820,7 +2001,6 @@ func (h *SystemHandler) RevokeSystemAdmin(c *gin.Context) {
 		}
 		logger.Infof(ctx, "Revoke noop (user %s was not a system admin)", user.ID)
 		h.emitAdminAudit(ctx, types.AuditActionSystemAdminRevoked, user, map[string]any{
-			"target_email":    user.Email,
 			"target_username": user.Username,
 			"changed":         false,
 		})
@@ -2088,7 +2268,6 @@ func (h *SystemHandler) ResetUserPassword(c *gin.Context) {
 
 	logger.Infof(ctx, "Password reset by system administrator for user ID: %s", user.ID)
 	h.emitAdminAudit(ctx, types.AuditActionSystemUserPasswordReset, user, map[string]any{
-		"target_email":     user.Email,
 		"target_username":  user.Username,
 		"sessions_revoked": true,
 	})
@@ -2157,7 +2336,6 @@ func (h *SystemHandler) CreateSystemUser(c *gin.Context) {
 			}
 			logger.Infof(ctx, "Create user noop (identity already exists, ID: %s)", user.ID)
 			h.emitAdminAudit(ctx, types.AuditActionSystemUserCreated, user, map[string]any{
-				"target_email":       user.Email,
 				"target_username":    user.Username,
 				"password_generated": false,
 				"idempotent":         true,
@@ -2176,7 +2354,6 @@ func (h *SystemHandler) CreateSystemUser(c *gin.Context) {
 
 	logger.Infof(ctx, "System admin created user %s (ID: %s)", user.Username, user.ID)
 	h.emitAdminAudit(ctx, types.AuditActionSystemUserCreated, user, map[string]any{
-		"target_email":       user.Email,
 		"target_username":    user.Username,
 		"password_generated": generatedPassword != "",
 		"idempotent":         false,

@@ -96,8 +96,10 @@ type UserService interface {
 	// RevokeToken revokes a token
 	RevokeToken(ctx context.Context, token string) error
 	// Logout revokes every outstanding access/refresh token for the user
-	// identified by the presented JWT.
-	Logout(ctx context.Context, token string) error
+	// identified by the presented JWT. The bool reports whether a
+	// revocation actually happened (a fenced logout no-ops with
+	// revoked=false and a nil error).
+	Logout(ctx context.Context, token string) (revoked bool, err error)
 	// GetCurrentUser gets current user from context
 	GetCurrentUser(ctx context.Context) (*types.User, error)
 	// SearchUsers searches users by username or email

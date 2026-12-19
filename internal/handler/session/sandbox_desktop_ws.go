@@ -74,9 +74,10 @@ const (
 // desktopUpgrader mirrors terminalUpgrader's CheckOrigin decision and the
 // reasoning behind it: authentication travels in an explicit one-shot ticket
 // validated before the upgrade, and the endpoint uses no ambient credentials
-// (no cookies), so a cross-origin tab cannot piggyback a victim session. A
-// strict same-origin check would also break the vite dev proxy, which
-// rewrites Host while Origin stays on the dev server.
+// (no cookies), so a cross-origin tab cannot piggyback a victim session. The
+// dev and preview proxies keep the browser Host (changeOrigin: false), so a
+// same-origin check would work in development too; the ticket is simply the
+// only credential this endpoint relies on.
 //
 // Buffers are 8x the terminal's because RFB framebuffer updates would
 // otherwise be chopped into a great many small writes.

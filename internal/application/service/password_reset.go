@@ -21,6 +21,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	secutils "github.com/Tencent/WeKnora/internal/utils"
 )
 
 const (
@@ -273,7 +274,8 @@ func hashResetToken(plain string) string {
 }
 
 // emailHashPrefix identifies an address in logs without writing it down.
+// The normalization and hash live in secutils.RedactEmail so every log line
+// about the same mailbox produces the same reference.
 func emailHashPrefix(email string) string {
-	sum := sha256.Sum256([]byte(email))
-	return hex.EncodeToString(sum[:])[:8]
+	return secutils.RedactEmail(email)
 }

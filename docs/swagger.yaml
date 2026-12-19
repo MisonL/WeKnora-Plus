@@ -665,6 +665,11 @@ definitions:
     - ErrKnowledgeEnqueueFailed
   github_com_Tencent_WeKnora_internal_handler_dto.AuthOIDCCallbackResponse:
     properties:
+      handoff:
+        description: |-
+          Handoff is a single-use id the SPA redeems at /auth/oidc/exchange to
+          receive the session cookies under its cross-tab lock.
+        type: string
       is_new_user:
         type: boolean
       memberships:
@@ -13793,6 +13798,18 @@ definitions:
     required:
     - query
     type: object
+  internal_handler.SessionStatusResponse:
+    properties:
+      authenticated:
+        type: boolean
+      refreshable:
+        description: |-
+          Refreshable is true when no valid access token was presented but a
+          refresh cookie is present, telling the SPA to attempt one refresh.
+        type: boolean
+      success:
+        type: boolean
+    type: object
   internal_handler.SetChannelLabelRequest:
     properties:
       display_name:
@@ -14474,6 +14491,13 @@ definitions:
     required:
     - similar_questions
     type: object
+  internal_handler.apiKeyUsageResponse:
+    properties:
+      daily_used:
+        type: integer
+      minute_used:
+        type: integer
+    type: object
   internal_handler.apiPrincipalConfigRequest:
     properties:
       direct_header_name:
@@ -14782,6 +14806,13 @@ definitions:
           revoke.
         type: string
     type: object
+  internal_handler.oidcExchangeRequest:
+    properties:
+      handoff:
+        type: string
+    required:
+    - handoff
+    type: object
   internal_handler.platformAPIKeyCreateRequest:
     properties:
       capabilities:
@@ -14994,6 +15025,44 @@ definitions:
     - name
     - provider
     type: object
+  internal_handler.systemAPIKeyUsageOverviewResponse:
+    properties:
+      data:
+        items:
+          $ref: '#/definitions/internal_handler.systemAPIKeyUsageResponse'
+        type: array
+      has_more:
+        type: boolean
+      limit:
+        type: integer
+      next_cursor:
+        type: integer
+      success:
+        type: boolean
+    type: object
+  internal_handler.systemAPIKeyUsageResponse:
+    properties:
+      created_at:
+        type: string
+      daily_quota:
+        type: integer
+      expires_at:
+        type: string
+      id:
+        type: integer
+      last_used_at:
+        type: string
+      name:
+        type: string
+      rate_limit_per_minute:
+        type: integer
+      tenant_id:
+        type: integer
+      tenant_name:
+        type: string
+      usage:
+        $ref: '#/definitions/internal_handler.apiKeyUsageResponse'
+    type: object
   internal_handler.tenantAPIKeyCreateResponse:
     properties:
       agent_id:
@@ -15028,6 +15097,8 @@ definitions:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.APIKeyScopeType'
       token:
         type: string
+      usage:
+        $ref: '#/definitions/internal_handler.apiKeyUsageResponse'
     type: object
   internal_handler.tenantAPIKeyResponse:
     properties:
@@ -15061,6 +15132,8 @@ definitions:
         type: integer
       scope_type:
         $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.APIKeyScopeType'
+      usage:
+        $ref: '#/definitions/internal_handler.apiKeyUsageResponse'
     type: object
   internal_handler.updateLastFAQImportResultDisplayStatusRequest:
     properties:
@@ -16868,6 +16941,32 @@ paths:
       summary: 获取OIDC登录配置
       tags:
       - 认证
+  /auth/oidc/exchange:
+    post:
+      consumes:
+      - application/json
+      description: 用重定向片段里的一次性 handoff 换取会话 cookie；每个 id 只能兑换一次。
+      parameters:
+      - description: handoff id
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.oidcExchangeRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 登录成功
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.AuthOIDCCallbackResponse'
+        "401":
+          description: handoff 无效或已过期
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      summary: OIDC 回调会话兑换
+      tags:
+      - 认证
   /auth/oidc/start:
     get:
       description: |-
@@ -17063,6 +17162,22 @@ paths:
           schema:
             $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
       summary: 使用重置链接设置新密码
+      tags:
+      - 认证
+  /auth/session:
+    get:
+      consumes:
+      - application/json
+      description: 探测当前请求是否持有有效的访问令牌（Bearer 头或 HttpOnly access cookie），以及是否存在可用于刷新的
+        refresh cookie。始终返回 200，供 SPA 启动时判断登录态而无需触发 401 刷新路径
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 会话状态
+          schema:
+            $ref: '#/definitions/internal_handler.SessionStatusResponse'
+      summary: 会话状态探测
       tags:
       - 认证
   /auth/switch-tenant:
@@ -29605,6 +29720,39 @@ paths:
       summary: List allowed storage provider types
       tags:
       - StorageBackend
+  /system/admin/api-key-usage:
+    get:
+      description: Read-only overview of workspace API key request limits and current
+        sliding-window usage. Platform-scope keys are not subject to per-key limits
+        and are not listed. The service returns one bounded page of keys across all
+        workspaces, newest first by id (limit default 100, capped at 500); pass the
+        previous page's next_cursor as `after` to continue. Usage counters are read
+        only for the rows returned. A cursor that is missing, not a number, negative,
+        or above the signed BIGINT id range is treated as invalid and restarts from
+        the newest key. Human SystemAdmin only.
+      parameters:
+      - description: Rows per page (default 100, capped at 500)
+        in: query
+        name: limit
+        type: integer
+      - description: 'Keyset cursor: return keys with id below this value (the previous
+          page''s next_cursor; 0 starts from the newest key)'
+        in: query
+        minimum: 0
+        name: after
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.systemAPIKeyUsageOverviewResponse'
+      security:
+      - Bearer: []
+      summary: List tenant API key usage across workspaces
+      tags:
+      - System Admin
   /system/admin/api-keys:
     get:
       description: Lists non-workspace API keys. Full tokens are always masked. Human
@@ -31003,6 +31151,47 @@ paths:
       security:
       - Bearer: []
       summary: 更新空间
+      tags:
+      - 空间管理
+  /tenants/{id}/api-keys/{key_id}/reset-usage:
+    post:
+      consumes:
+      - application/json
+      description: 清零该 Key 当前分钟窗口与滚动 24 小时窗口的已用计数，让已耗尽额度的 Key 立即恢复可用（例如调高限额之后）。Key
+        必须属于路径里的空间；仅 Owner（JWT）
+      parameters:
+      - description: 空间ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: API Key ID
+        in: path
+        name: key_id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 重置成功
+          schema:
+            $ref: '#/definitions/internal_handler.SuccessResponse'
+        "400":
+          description: 请求参数错误
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "404":
+          description: API Key 不存在
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "500":
+          description: 重置失败
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      summary: 重置空间 API Key 用量计数
       tags:
       - 空间管理
   /tenants/{id}/api-principal-config:

@@ -822,6 +822,12 @@ export default {
     nameRequired: '名前を入力してください',
     capabilityRequired: '権限を1つ以上選択してください',
     loadFailed: 'プラットフォームAPIキーの読み込みに失敗しました',
+    usageOverviewTitle: 'ワークスペース横断の API キー使用量',
+    usageOverviewDescription: '各ワークスペースの API キーの上限と現在ウィンドウの使用量を読み取り専用で表示します。カウンターはレート制限と同じです。',
+    usageOverviewEmpty: 'ワークスペースの API キーはありません',
+    usageOverviewLoadFailed: 'API キーの使用量の読み込みに失敗しました',
+    usageWorkspace: 'ワークスペース',
+    usageColumn: '使用量',
     createFailed: 'プラットフォームAPIキーの作成に失敗しました'
   }
 }

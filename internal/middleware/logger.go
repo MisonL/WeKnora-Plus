@@ -87,6 +87,14 @@ var sensitiveJSONFieldNames = []string{
 	// for the whole session lifetime of the ticket. "casjwt" covers the
 	// fragment/JS spelling cas_jwt in any body that forwards it.
 	"jwt", "casjwt",
+	// The OIDC hand-off id is a one-time bearer credential: redeeming it
+	// hands over a live session pair, so it must not survive in a log.
+	"handoff",
+	// Account addresses are personal data. Every auth and admin surface
+	// carries them (sign-in, registration, profile reads, member lists,
+	// system-admin user management), so the key is masked everywhere
+	// instead of per route.
+	"email",
 }
 
 // sensitiveJSONWholeValueKeys replace the entire subtree, not just a scalar:
@@ -172,21 +180,11 @@ var envVarValueSensitiveKeys = map[string]struct{}{"value": {}}
 // mirrors sensitiveFieldRegex's quote-aware value shapes.
 var envVarValueFieldRegex = buildExtraFieldRegex(envVarValueSensitiveKeys)
 
-// authResetSensitiveKeys covers the public credential-recovery routes:
-// their request bodies carry the target address, and an address in the
-// application log is an enumeration oracle for whoever reads it. The
-// token/new_password keys are already in the shared set.
-var authResetSensitiveKeys = map[string]struct{}{"email": {}}
-
 // extraSensitiveKeysForPath returns path-specific sensitive keys on top of
 // the shared set.
 func extraSensitiveKeysForPath(path string) map[string]struct{} {
 	if path == "/api/v1/me/env-vars" || strings.HasPrefix(path, "/api/v1/me/env-vars/") {
 		return envVarValueSensitiveKeys
-	}
-	switch path {
-	case "/api/v1/auth/forgot-password", "/api/v1/auth/reset-password":
-		return authResetSensitiveKeys
 	}
 	return nil
 }
@@ -556,7 +554,23 @@ func skipsBodyLogging(path string) bool {
 		// CAS exchange bodies carry a bearer ticket; the field is also in
 		// the redaction set, but skipping the body keeps the ticket out of
 		// logs even if the payload shape ever changes.
-		path == "/api/v1/auth/cas/exchange"
+		path == "/api/v1/auth/cas/exchange" ||
+		// The OIDC hand-off body carries a one-time bearer id that is
+		// exchangeable for a live session pair, so it must not reach the log
+		// at all. "handoff" is also in the redaction set as a backstop for
+		// bodies logged on other paths.
+		path == "/api/v1/auth/oidc/exchange" ||
+		// Sign-in and registration bodies carry the account address next to
+		// the credential guess. The address is an enumeration oracle for log
+		// readers (the same reason the recovery routes are skipped), and the
+		// credential itself is redacted by key name, so the whole body is
+		// skipped instead.
+		path == "/api/v1/auth/login" || path == "/api/v1/auth/register" ||
+		path == "/api/v1/auth/register-by-invite" ||
+		// The admin mail test names its recipient under "to", not "email",
+		// so the structured key rule cannot catch it; the response error is
+		// scrubbed by the mail service, the request body would not be.
+		path == "/api/v1/system/admin/mail/test"
 }
 
 // Logger middleware logs request details with request ID, input and output

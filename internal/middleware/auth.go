@@ -13,6 +13,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/sessioncookie"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/gin-gonic/gin"
@@ -73,6 +74,17 @@ var noAuthAPI = map[string][]string{
 	// is authenticated by the opaque, single-use `state` parameter instead.
 	"/api/v1/mcp-oauth/callback": {"GET"},
 	"/api/v1/auth/refresh":       {"POST"},
+	// Session probe: answers authenticated=false (200) instead of 401 so the
+	// SPA can tell "logged out" from "expired access cookie" without burning
+	// the refresh rate-limit bucket on every visit to the login page.
+	"/api/v1/auth/session": {"GET"},
+	// The OIDC hand-off carries its own single-use, short-lived id; the
+	// exchange writes the cookies the redirect callback did not.
+	"/api/v1/auth/oidc/exchange": {"POST"},
+	// Logout must still clear cookies when the access cookie has already
+	// expired; the handler verifies the signature of whichever session token
+	// it finds before revoking anything.
+	"/api/v1/auth/logout": {"POST"},
 	// IM platforms (Feishu, Slack, etc.) commonly issue a HEAD request
 	// before GET to validate Content-Type / Content-Length when rendering
 	// image previews — both verbs must be allowed for image links to work.
@@ -141,15 +153,17 @@ func attachTenantlessUserContext(c *gin.Context, user *types.User) {
 	})
 }
 
-// Auth 认证中间件。按顺序尝试三条通道：
+// Auth 认证中间件。按顺序尝试：
 //
 //  1. 白名单（isNoAuthAPI）/ OPTIONS 预检 —— 直接放行；
 //  2. Bearer JWT —— 成功则走 authenticateJWTUser 完成空间/角色解析；
-//     校验失败不立即拒绝，继续尝试 X-API-Key（保持既有兼容行为：
-//     携带过期 JWT 但同时带有效 API key 的客户端仍可通过）；
-//  3. X-API-Key —— authenticateAPIKeyRequest。
+//     校验失败不立即拒绝，继续尝试后续通道（保持既有兼容行为：
+//     携带过期 JWT 但同时带有效凭据的客户端仍可通过）；
+//  3. HttpOnly 会话 cookie（access token）—— 浏览器主站会话；非安全方法
+//     额外校验 Origin/Referer 与请求同源（SameSite=Lax 之外的第二道 CSRF 防线）；
+//  4. X-API-Key —— authenticateAPIKeyRequest。
 //
-// 三条通道都未命中时返回 401；若调用方提交过 Bearer token，错误消息
+// 所有通道都未命中时返回 401；若调用方提交过 Bearer/cookie 凭据，错误消息
 // 明确指出 token 无效而不是笼统的 "missing authentication"，方便客户端
 // 区分「没登录」和「登录态过期」。
 func Auth(
@@ -182,18 +196,43 @@ func Auth(
 			return
 		}
 
-		// 尝试JWT Token认证
-		bearerPresented := false
+		// 尝试 JWT：Authorization Bearer 优先，其次 HttpOnly 会话 cookie。
+		// Bearer 校验失败不立即拒绝，继续尝试 cookie 与 X-API-Key（保持既有
+		// 兼容行为：携带过期 JWT 但同时带有效凭据的客户端仍可通过）。
+		credentialPresented := false
 		if token, ok := bearerToken(c); ok {
-			bearerPresented = true
+			credentialPresented = true
 			user, jwtTenantID, err := userService.ValidateToken(c.Request.Context(), token)
 			if err == nil && user != nil {
+				c.Set(types.AuthTransportContextKey.String(), types.AuthTransportBearer)
 				if authenticateJWTUser(c, tenantService, memberService, cfg, user, jwtTenantID) {
 					c.Next()
 				}
 				return
 			}
 			logger.Warnf(c.Request.Context(), "[auth] bearer token rejected: %v", err)
+		}
+
+		if token, ok := sessioncookie.AccessToken(c.Request); ok {
+			credentialPresented = true
+			user, jwtTenantID, err := userService.ValidateToken(c.Request.Context(), token)
+			if err == nil && user != nil {
+				// Cookie-authenticated unsafe requests must come from our own
+				// origin. SameSite=Lax already stops cross-site cookie-bearing
+				// unsafe requests in modern browsers; this rejects same-site
+				// and legacy cases too.
+				if !sessioncookie.SameOriginRequest(c.Request) {
+					c.JSON(http.StatusForbidden, gin.H{"error": "Forbidden: cross-site request rejected"})
+					c.Abort()
+					return
+				}
+				c.Set(types.AuthTransportContextKey.String(), types.AuthTransportCookie)
+				if authenticateJWTUser(c, tenantService, memberService, cfg, user, jwtTenantID) {
+					c.Next()
+				}
+				return
+			}
+			logger.Warnf(c.Request.Context(), "[auth] session cookie rejected: %v", err)
 		}
 
 		// 尝试X-API-Key认证（兼容模式）
@@ -210,7 +249,7 @@ func Auth(
 		}
 
 		// 没有任何通道认证成功
-		if bearerPresented {
+		if credentialPresented {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized: invalid or expired token"})
 		} else {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized: missing authentication"})

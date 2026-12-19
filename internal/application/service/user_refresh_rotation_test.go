@@ -311,13 +311,20 @@ func TestLogoutRejectsMissingExpiration(t *testing.T) {
 	svc := newAuthTestUserService(tokenRepo)
 
 	noExp := signTestJWT(jwt.MapClaims{"user_id": "user-1", "type": "access"})
-	require.Error(t, svc.Logout(ctx, noExp))
+	noExpRevoked, noExpErr := svc.Logout(ctx, noExp)
+	require.Error(t, noExpErr)
+	require.False(t, noExpRevoked)
 	require.Empty(t, tokenRepo.revokedUserIDs)
 
 	expired := signTestJWT(jwt.MapClaims{
 		"user_id": "user-1", "type": "access", "exp": time.Now().Add(-time.Hour).Unix(),
 	})
-	require.NoError(t, svc.Logout(ctx, expired))
+	// A legacy-claim token is fenced on its persisted row's generation, so
+	// the expired-but-real session needs its row to be revocable.
+	tokenRepo.tokens[expired] = &types.AuthToken{UserID: "user-1", Token: expired, TokenType: "access_token"}
+	expiredRevoked, expiredErr := svc.Logout(ctx, expired)
+	require.NoError(t, expiredErr)
+	require.True(t, expiredRevoked)
 }
 
 func TestParseSandboxTerminalTicketRejectsMissingExpiration(t *testing.T) {

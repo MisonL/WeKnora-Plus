@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, onScopeDispose } from 'vue'
 import type { UserInfo, TenantInfo, KnowledgeBaseInfo } from '@/api/auth'
 import { userInfoFromApi } from '@/api/auth'
 import type { TenantInfo as TenantInfoFromAPI } from '@/api/tenant'
@@ -14,6 +14,17 @@ import { useEditorResourcesStore } from '@/stores/editorResources'
 import { useOrganizationStore } from '@/stores/organization'
 import { createSequencedRefresh } from '@/stores/sequencedRefresh'
 import { invalidateAuthRefresh } from '@/utils/authRefresh'
+import {
+  adoptActiveSessionGen,
+  foreignNewerSessionActive,
+  genSuperseded,
+  onSessionEnded,
+  onSessionReplaced,
+  sessionEndedBestEffort,
+  settleLocalLogout,
+  snapshotSessionGen,
+} from '@/utils/authSessionCoordination'
+import { clearSessionTokens, setSessionTokens } from '@/utils/authSession'
 import { clearProtectedFileCache } from '@/utils/security'
 
 /** 登出时丢弃 Pinia 内的空间级资源缓存，避免 SPA 重登复用上一账号数据。 */
@@ -39,6 +50,15 @@ export const useAuthStore = defineStore('auth', () => {
   const tenant = ref<TenantInfo | null>(null)
   const token = ref<string>('')
   const refreshToken = ref<string>('')
+  // sessionActive records that a server-verified session exists. Web sessions
+  // carry their tokens in HttpOnly cookies (the JS refs stay empty), so
+  // logged-in state can no longer be derived from a token string alone.
+  const sessionActive = ref(false)
+  // loggedOut records that this tab ended the session on purpose. The route
+  // guard must not try to re-hydrate a cookie session right after a logout:
+  // if the server-side revoke failed, the cookies are still present and
+  // /auth/session would sign the user straight back in.
+  const loggedOut = ref(false)
   const knowledgeBases = ref<KnowledgeBaseInfo[]>([])
   const currentKnowledgeBase = ref<KnowledgeBaseInfo | null>(null)
   const selectedTenantId = ref<number | null>(null)
@@ -68,7 +88,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   // 计算属性
   const isLoggedIn = computed(() => {
-    return !!token.value && !!user.value
+    return !!user.value && (sessionActive.value || !!token.value)
   })
 
   const hasValidTenant = computed(() => {
@@ -213,12 +233,74 @@ export const useAuthStore = defineStore('auth', () => {
 
   const setToken = (tokenValue: string) => {
     token.value = tokenValue
-    localStorage.setItem('weknora_token', tokenValue)
+    // Desktop shell keeps the Bearer pair in memory only; the web SPA never
+    // receives (or stores) raw tokens.
+    setSessionTokens({ accessToken: tokenValue })
   }
 
   const setRefreshToken = (refreshTokenValue: string) => {
     refreshToken.value = refreshTokenValue
-    localStorage.setItem('weknora_refresh_token', refreshTokenValue)
+    setSessionTokens({ refreshToken: refreshTokenValue })
+  }
+
+  // Mark the session as established after a login response or a successful
+  // /auth/me, and drop any pre-cookie localStorage token keys that may have
+  // survived a failed migration.
+  const activateSession = () => {
+    sessionActive.value = true
+    loggedOut.value = false
+    // The shared marker is written only by withSessionMutation('replace')
+    // around real login/registration endpoints. Writing it here would make
+    // every /auth/me rewrite the marker, breaking other tabs' in-flight
+    // refreshes and resurrecting an ended marker after a late /auth/me.
+    // What this activation DOES record is which session generation this tab
+    // now holds (adopting the marker written by the sign-in that established
+    // it), so later logout events can tell this session from older ones.
+    adoptActiveSessionGen()
+    try {
+      localStorage.removeItem('weknora_token')
+      localStorage.removeItem('weknora_refresh_token')
+    } catch {
+      // storage may be unavailable; nothing else depends on it
+    }
+  }
+
+  // Hydrate a session on page load. Web sessions live in HttpOnly cookies, so
+  // the only way to know whether one exists is to ask the server:
+  //   - /auth/session says authenticated -> /auth/me fills the store;
+  //   - access cookie expired but a refresh cookie exists -> one cookie
+  //     refresh, then /auth/me;
+  //   - otherwise false (desktop Lite then falls through to auto-setup).
+  // A legacy localStorage session is upgraded to cookies first.
+  const hydrateSession = async (): Promise<boolean> => {
+    // An ended marker survives reloads and covers other tabs. Trusting a
+    // cookie probe right after a logout (or a failed server-side revoke)
+    // would sign the user straight back in. An unreadable marker is not read
+    // as ended: the mutation paths already fail closed without shared
+    // storage, and boot must not turn that into a blank page.
+    if (loggedOut.value || sessionEndedBestEffort()) return false
+    if (isLoggedIn.value) return true
+    const {
+      migrateLegacySession,
+      refreshAccessTokenShared,
+    } = await import('@/utils/authRefresh')
+    await migrateLegacySession()
+    try {
+      const { getSessionStatus } = await import('@/api/auth')
+      const status = await getSessionStatus()
+      if (!status.authenticated) {
+        if (!status.refreshable) return false
+        await refreshAccessTokenShared({
+          messages: {
+            pleaseRelogin: i18n.global.t('error.pleaseRelogin'),
+            tokenRefreshFailed: i18n.global.t('error.tokenRefreshFailed'),
+          },
+        })
+      }
+    } catch {
+      return false
+    }
+    return refreshFromAuthMe()
   }
 
   const setKnowledgeBases = (kbList: KnowledgeBaseInfo[]) => {
@@ -359,9 +441,24 @@ export const useAuthStore = defineStore('auth', () => {
 
   const authMeRequest = createSequencedRefresh<boolean>(async (isCurrent) => {
     try {
+      // Capture the session generation BEFORE the request leaves. If another
+      // tab signs in while it is in flight, the marker moves to a strictly
+      // greater generation; this tab's /auth/me then describes the previous
+      // session (and its own myGen may still be null on first load, so the
+      // marker-only check below cannot see the replacement).
+      const requestGen = snapshotSessionGen()
       const { getCurrentUser } = await import('@/api/auth')
       const response = await getCurrentUser()
       if (!isCurrent()) return false
+      // The session this request was computed under must still be the current
+      // one: ended markers are covered by applyAuthMeResponse's ended check;
+      // a newer generation means the shared cookie jar moved to another tab's
+      // sign-in and this snapshot belongs to a session that no longer owns it.
+      if (genSuperseded(requestGen)) {
+        loggedOut.value = true
+        clearLocalAuthState()
+        return false
+      }
       return applyAuthMeResponse(response)
     } catch {
       return false
@@ -378,6 +475,21 @@ export const useAuthStore = defineStore('auth', () => {
 
   type AuthMeResponse = Awaited<ReturnType<typeof import('@/api/auth')['getCurrentUser']>>
   const applyAuthMeResponse = (response: AuthMeResponse): boolean => {
+    // 跨标签页登出后，登出之前发出的 /auth/me 仍可能在之后返回。本实例的请求
+    // 序号挡不住另一个标签页，所以这里以共享 marker 为准：会话已经结束就不再
+    // 建立登录态，并把本标签页清成登出，免得路由守卫放行到一条已被撤销的会话上。
+    if (sessionEndedBestEffort()) {
+      loggedOut.value = true
+      clearLocalAuthState()
+      return false
+    }
+    // 另一个标签页已经建立了更新的会话：cookie jar 已归新会话所有，这份 /auth/me
+    // 的快照（无论它描述的是谁）都不再是本页发起会话时的身份，不能落库。
+    if (foreignNewerSessionActive()) {
+      loggedOut.value = true
+      clearLocalAuthState()
+      return false
+    }
     const u = response.data?.user
     if (!response.success || !u) return false
 
@@ -413,6 +525,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     setAutoAcceptInvitation(response.data?.capabilities?.auto_accept_invitation === true)
 
+    activateSession()
     authMeSynced = true
     return true
   }
@@ -430,8 +543,13 @@ export const useAuthStore = defineStore('auth', () => {
       }
       const tenantId = resp.data.membership.tenant_id
       const tenantName = resp.data.tenant_name
-      // 刷新成员关系，并切到刚加入的空间。
-      await refreshFromAuthMe()
+      // 刷新成员关系，并切到刚加入的空间。刷新失败（共享 marker 显示会话已被
+      // 另一个标签页结束/替换，或 /auth/me 请求失败）时不能报告成功：此时本页
+      // 已不是那个会话的身份，切空间只会写在一个已被清掉的登录态上。
+      const refreshed = await refreshFromAuthMe()
+      if (!refreshed) {
+        return { ok: false }
+      }
       setSelectedTenant(tenantId, tenantName ?? null)
       return { ok: true, tenantId, tenantName }
     } catch {
@@ -452,13 +570,16 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  const logout = () => {
-    invalidateAuthRefresh()
+  // 本标签页视为已登出：清掉登录态、空间级缓存与本地存储痕迹。既给 logout()
+  // 用，也给「别的标签页登出」的通知用，所以不含任何共享状态写入（marker 已由
+  // 发起方写成 ended），重复调用是幂等的。
+  const clearLocalAuthState = () => {
     // 清空状态
     user.value = null
     tenant.value = null
     token.value = ''
     refreshToken.value = ''
+    sessionActive.value = false
     knowledgeBases.value = []
     currentKnowledgeBase.value = null
     selectedTenantId.value = null
@@ -493,12 +614,42 @@ export const useAuthStore = defineStore('auth', () => {
     reloadUserPreferences()
   }
 
+  // 别的标签页登出时，本标签页必须跟着退出：共享 marker 是唯一的跨标签页信号，
+  // 否则路由守卫会继续放行一个服务端已经撤销的会话（迟到的 /auth/me 还会把
+  // user/tenant 写回来，界面停在失效的登录态上）。
+  const stopSessionEndedWatch = onSessionEnded(() => {
+    if (!user.value && !sessionActive.value && loggedOut.value) return
+    loggedOut.value = true
+    clearLocalAuthState()
+  })
+  onScopeDispose(stopSessionEndedWatch)
+  // 另一个标签页建立了更新的会话（新的登录取代了本页的会话）：共享 cookie jar
+  // 已归新会话所有，本页的 user/tenant 快照描述的是一个不再存在的身份。清空
+  // 登录态并置 loggedOut，路由守卫会引导重新登录，而不是静默切换成别人的身份。
+  const stopSessionReplacedWatch = onSessionReplaced(() => {
+    if (!user.value && !sessionActive.value) return
+    loggedOut.value = true
+    clearLocalAuthState()
+  })
+  onScopeDispose(stopSessionReplacedWatch)
+
+  const logout = () => {
+    invalidateAuthRefresh()
+    clearSessionTokens()
+    loggedOut.value = true
+    // settleLocalLogout only writes the shared ended marker when no newer
+    // session exists: the API layer's logout flow already settles its own
+    // ending phase, and an older page's cleanup must never sign out a newer
+    // session another tab established. Notifies this tab's watchers either way.
+    settleLocalLogout()
+    clearLocalAuthState()
+  }
+
   const initFromStorage = () => {
-    // 从localStorage恢复状态
+    // 从localStorage恢复状态（凭据不在其中：web 会话在 HttpOnly cookie，
+    // 桌面会话在内存，页面刷新后由 hydrateSession / auto-setup 重新建立）
     const storedUser = localStorage.getItem('weknora_user')
     const storedTenant = localStorage.getItem('weknora_tenant')
-    const storedToken = localStorage.getItem('weknora_token')
-    const storedRefreshToken = localStorage.getItem('weknora_refresh_token')
     const storedKnowledgeBases = localStorage.getItem('weknora_knowledge_bases')
     const storedCurrentKb = localStorage.getItem('weknora_current_kb')
     const storedSelectedTenantId = localStorage.getItem('weknora_selected_tenant_id')
@@ -522,14 +673,6 @@ export const useAuthStore = defineStore('auth', () => {
       } catch (e) {
         console.error(i18n.global.t('authStore.errors.parseTenantFailed'), e)
       }
-    }
-
-    if (storedToken) {
-      token.value = storedToken
-    }
-
-    if (storedRefreshToken) {
-      refreshToken.value = storedRefreshToken
     }
 
     if (storedKnowledgeBases) {
@@ -586,6 +729,8 @@ export const useAuthStore = defineStore('auth', () => {
     tenant,
     token,
     refreshToken,
+    sessionActive,
+    loggedOut,
     knowledgeBases,
     currentKnowledgeBase,
     selectedTenantId,
@@ -614,6 +759,8 @@ export const useAuthStore = defineStore('auth', () => {
     setTenant,
     setToken,
     setRefreshToken,
+    activateSession,
+    hydrateSession,
     setKnowledgeBases,
     setCurrentKnowledgeBase,
     setSelectedTenant,

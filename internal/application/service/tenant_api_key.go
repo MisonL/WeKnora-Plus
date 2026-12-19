@@ -129,6 +129,33 @@ func (s *tenantAPIKeyService) ListAPIKeys(ctx context.Context, tenantID uint64) 
 	return s.repo.ListAPIKeys(ctx, tenantID)
 }
 
+// ListAPIKeysPage loads one keyset page of workspace API keys across all
+// workspaces: up to limit keys older than afterID (0 = from the newest), the
+// cursor to continue from (the last returned id), and whether another page
+// follows. One extra row is read to answer has_more without a second COUNT
+// query. A non-positive limit is rejected here because gorm treats
+// Limit(<=0) as "no limit", which would turn the overview query unbounded.
+func (s *tenantAPIKeyService) ListAPIKeysPage(
+	ctx context.Context, afterID uint64, limit int,
+) ([]*types.TenantAPIKey, uint64, bool, error) {
+	if limit <= 0 {
+		return nil, 0, false, nil
+	}
+	rows, err := s.repo.ListAPIKeysPage(ctx, afterID, limit+1)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	hasMore := len(rows) > limit
+	if hasMore {
+		rows = rows[:limit]
+	}
+	cursor := afterID
+	if len(rows) > 0 {
+		cursor = rows[len(rows)-1].ID
+	}
+	return rows, cursor, hasMore, nil
+}
+
 func (s *tenantAPIKeyService) ListPlatformAPIKeys(ctx context.Context) ([]*types.TenantAPIKey, error) {
 	return s.repo.ListPlatformAPIKeys(ctx)
 }

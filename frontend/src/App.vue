@@ -8,7 +8,8 @@ import ManualKnowledgeEditor from '@/components/manual-knowledge-editor.vue'
 import UploadConfirmHost from '@/components/UploadConfirmHost.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useSettingsStore } from '@/stores/settings'
-import { getCurrentUser, userInfoFromApi } from '@/api/auth'
+import { exchangeOIDCHandoff } from '@/api/auth'
+import { foreignNewerSessionActive, sessionEndedBestEffort } from '@/utils/authSessionCoordination'
 import { consumePendingTenantSwitchToast } from '@/utils/tenantSwitch'
 import { useRoleLabel } from '@/composables/useRoleLabel'
 import { notifyLoginSuccess } from '@/utils/loginNotify'
@@ -52,45 +53,36 @@ const clearOIDCCallbackState = (path = '/') => {
 }
 
 const syncOIDCUserContext = async () => {
-  const currentUserResponse = await getCurrentUser()
-  if (!currentUserResponse.success || !currentUserResponse.data?.user) {
-    throw new Error(currentUserResponse.message || 'Failed to get user information')
+  // Route the post-sign-in identity through the store's sequenced /auth/me
+  // path: applyAuthMeResponse re-checks the shared marker (an ended session,
+  // or a newer session another tab established) before writing user/tenant.
+  // A bare getCurrentUser()+setUser here would bypass those checks and let an
+  // in-flight response re-establish a login state a concurrent logout
+  // invalidated. The extra round trip is the cost of the controlled path;
+  // Login.vue follows the same pattern after its own sign-in.
+  const applied = await authStore.refreshFromAuthMe()
+  if (!applied) {
+    // The controlled path refuses for two very different reasons: the shared
+    // marker says the session ended or was replaced (definitive — the cookie
+    // jar no longer belongs to this sign-in), or the /auth/me request itself
+    // failed transiently (network, 5xx — the session may be perfectly alive).
+    // Only the first justifies tearing the session down. The logout endpoint
+    // revokes EVERY session for the user, so a transient profile failure must
+    // not trigger it: tell the user to retry instead.
+    if (sessionEndedBestEffort() || foreignNewerSessionActive()) {
+      throw new Error(t('error.oidcSessionEnded'))
+    }
+    throw new Error(t('error.oidcUserInfoFailed'))
   }
-
-  const { user, tenant, memberships, capabilities } = currentUserResponse.data
-  authStore.setUser(userInfoFromApi(user, tenant?.id))
-  if (tenant) {
-    authStore.setTenant({
-      id: String(tenant.id) || '',
-      name: tenant.name || '',
-      owner_id: tenant.owner_id || user.id || '',
-      description: tenant.description,
-      status: tenant.status,
-      business: tenant.business,
-      storage_quota: tenant.storage_quota,
-      storage_used: tenant.storage_used,
-      created_at: tenant.created_at || new Date().toISOString(),
-      updated_at: tenant.updated_at || new Date().toISOString()
-    })
-  } else {
-    authStore.setTenant(null)
-  }
-  // Refresh memberships so currentTenantRole reflects any role change
-  // since the last login (e.g. an Owner demoted us to Viewer in a
-  // peer tenant). Without this, memberships stay frozen at the
-  // login-time snapshot and the UI silently lies about our authority.
-  if (Array.isArray(memberships)) {
-    authStore.setMemberships(memberships)
-  }
-  if (typeof capabilities?.can_create_tenant === 'boolean') {
-    authStore.setCanCreateTenant(capabilities.can_create_tenant)
-  }
-  // Same active-vs-home reconciliation as Login.vue: if the OIDC login
-  // landed us in a non-home tenant (because the backend honoured a
-  // remembered last-active-tenant preference) make sure X-Tenant-ID
-  // override is set; otherwise drop any stale override.
+  // Same active-vs-home reconciliation as Login.vue: if the OIDC login landed
+  // us in a non-home tenant (because the backend honoured a remembered
+  // last-active-tenant preference) make sure X-Tenant-ID override is set;
+  // otherwise drop any stale override. The snapshots come from the store the
+  // controlled path just wrote.
+  const user = authStore.user
+  const tenant = authStore.tenant
   const activeIdNum = tenant?.id != null ? Number(tenant.id) : NaN
-  const homeIdNum = user.tenant_id != null ? Number(user.tenant_id) : NaN
+  const homeIdNum = user?.tenant_id != null ? Number(user.tenant_id) : NaN
   if (Number.isFinite(activeIdNum) && Number.isFinite(homeIdNum) && activeIdNum !== homeIdNum) {
     authStore.setSelectedTenant(activeIdNum, tenant?.name || null)
   } else {
@@ -98,17 +90,34 @@ const syncOIDCUserContext = async () => {
   }
 }
 
-const persistOIDCLoginResponse = async (response: any) => {
-  if (!response.token) {
+const persistOIDCLoginResponse = async (response: any, state: { established: boolean }) => {
+  if (response.success === false || !response.user) {
     throw new Error(response.message || 'OIDC login failed')
   }
 
-  authStore.setToken(response.token)
+  // The redirect callback only parks the session behind a single-use id; the
+  // SPA redeems it here so the cookie write happens under the cross-tab lock.
+  // The desktop shell receives the Bearer pair only in tests / legacy shape.
+  if (response.handoff) {
+    const exchanged = await exchangeOIDCHandoff(response.handoff)
+    if (exchanged.success === false || !exchanged.user) {
+      throw new Error(exchanged.message || 'OIDC login failed')
+    }
+    state.established = true
+    response = exchanged
+  }
+  if (response.token) {
+    authStore.setToken(response.token)
+    state.established = true
+  }
   if (response.refresh_token) {
     authStore.setRefreshToken(response.refresh_token)
   }
 
   await syncOIDCUserContext()
+  // syncOIDCUserContext went through the store's controlled /auth/me path,
+  // whose applyAuthMeResponse already activates the session (and refuses to
+  // when the shared marker says the session ended meanwhile).
 
   // OIDC 跳转前暂存的邀请 token：拿到会话后兑换并进入对应空间。
   const pendingInviteToken = sessionStorage.getItem('weknora_pending_invite_token')
@@ -145,6 +154,7 @@ const handleGlobalOIDCCallback = async () => {
     return
   }
 
+  const oidcSession: { established: boolean } = { established: false }
   try {
     if (!oidcResult) {
       clearOIDCCallbackState('/login')
@@ -156,7 +166,7 @@ const handleGlobalOIDCCallback = async () => {
     const response = decodeOIDCResult(oidcResult)
     if (response.success) {
       clearOIDCCallbackState('/')
-      await persistOIDCLoginResponse(response)
+      await persistOIDCLoginResponse(response, oidcSession)
       notifyLoginSuccess(response, t, tm, formatRole, roleIcon)
       return
     }
@@ -166,10 +176,27 @@ const handleGlobalOIDCCallback = async () => {
     MessagePlugin.error(response.message || 'OIDC login failed')
   } catch (error: any) {
     console.error('Global OIDC callback handling failed:', error)
-    authStore.logout()
+    // Only clean up when THIS flow established a session (handoff redeemed
+    // or a desktop token received). A failed handoff redeem (expired id,
+    // transient backend error) must not touch an existing browser session.
+    if (oidcSession.established) {
+      if (sessionEndedBestEffort() || foreignNewerSessionActive()) {
+        // Another tab already ended or replaced the shared session; the
+        // cookie jar no longer belongs to this sign-in. Local cleanup only:
+        // the logout endpoint revokes every session of whoever owns the jar
+        // now, which is exactly the wrong thing to do here.
+        authStore.logout()
+      }
+      // Otherwise the profile enrichment failed transiently while this
+      // flow's session is intact. Deliberately no server-side logout: that
+      // endpoint revokes every session for the user, and one tab's failed
+      // profile load must not sign the user out everywhere. The cookie
+      // session survives; the next load hydrates it through the normal boot
+      // path once the transient failure clears.
+    }
     clearOIDCCallbackState('/login')
     await router.replace('/login')
-    MessagePlugin.error(error.message || 'OIDC login failed')
+    MessagePlugin.error(error.message || t('error.oidcLoginFailed'))
   }
 }
 

@@ -29,6 +29,12 @@ export default {
     nameRequired: 'Введите название',
     capabilityRequired: 'Выберите хотя бы одно право',
     loadFailed: 'Не удалось загрузить ключи',
+    usageOverviewTitle: 'Обзор использования API-ключей по пространствам',
+    usageOverviewDescription: 'Просмотр лимитов и текущего использования API-ключей всех пространств в режиме только чтения; счётчики те же, что у ограничителя.',
+    usageOverviewEmpty: 'Нет API-ключей пространств',
+    usageOverviewLoadFailed: 'Не удалось загрузить использование API-ключей',
+    usageWorkspace: 'Пространство',
+    usageColumn: 'Использование',
     createFailed: 'Не удалось создать ключ',
     capabilityHints: {
       tenantsRead: 'Список, поиск и просмотр всех пространств.',

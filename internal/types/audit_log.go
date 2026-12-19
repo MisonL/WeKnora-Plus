@@ -116,7 +116,8 @@ const (
 	// system-administrator privileges to another user via
 	// POST /api/v1/system/admin/promote. ActorUserID is the promoter,
 	// TargetUserID is the user being promoted. Details payload carries
-	// {target_email, target_username, idempotent} — `idempotent=true`
+	// {target_username, idempotent} — the row's target_user_id names the
+	// account; the payload never carries the address. `idempotent=true`
 	// means the user was already a system admin and no row was written
 	// (we still emit the row so probing the endpoint leaves a trail).
 	// TenantID=0 because the change is system-scope.
@@ -124,7 +125,7 @@ const (
 	// AuditActionSystemAdminRevoked fires when a SystemAdmin removes
 	// system-administrator privileges from another user via
 	// POST /api/v1/system/admin/revoke. Details payload carries
-	// {target_email, target_username, changed} — `changed=false` covers
+	// {target_username, changed} — `changed=false` covers
 	// the idempotent path (target was already not an admin) so an audit
 	// reader can distinguish a real revoke from a noop attempt.
 	// TenantID=0 because the change is system-scope.
@@ -137,7 +138,7 @@ const (
 
 	// AuditActionSystemUserCreated fires when a SystemAdmin provisions a
 	// new local user via POST /api/v1/system/admin/users/create. Details
-	// carry {target_email, target_username, password_generated, idempotent}
+	// carry {target_username, password_generated, idempotent}
 	// password_generated=true only on the create path, idempotent=true
 	// marks a no-op hit on an already-existing identity.
 	// TenantID=0 (system-scope).

@@ -285,6 +285,54 @@ func PrincipalAuthSourceFromContext(ctx context.Context) string {
 	return ""
 }
 
+// Session credential transports recorded on the request context.
+const (
+	AuthTransportBearer = "bearer"
+	AuthTransportCookie = "cookie"
+)
+
+// WithAuthTransport records how the session credential arrived (bearer
+// header or HttpOnly cookie).
+func WithAuthTransport(ctx context.Context, transport string) context.Context {
+	transport = strings.TrimSpace(transport)
+	if transport == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, AuthTransportContextKey, transport)
+}
+
+// AuthTransportFromContext returns the transport recorded by the auth
+// middleware, or "" when the request was not authenticated through a session
+// credential (API keys, embed, internal dispatch, unauthenticated).
+func AuthTransportFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(AuthTransportContextKey).(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+// WithSessionTakeover marks a sign-in request as taking over an earlier
+// logout whose outcome the client could not observe. Token minting advances
+// the session generation for such a login, so the old logout — fenced on the
+// generation it was issued under — cannot revoke the new session when it
+// lands late.
+func WithSessionTakeover(ctx context.Context) context.Context {
+	return context.WithValue(ctx, SessionTakeoverContextKey, true)
+}
+
+// SessionTakeoverFromContext reports whether the request carries the
+// takeover mark set by WithSessionTakeover.
+func SessionTakeoverFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, ok := ctx.Value(SessionTakeoverContextKey).(bool)
+	return ok && v
+}
+
 // StampSessionOwnerSource overwrites the owner's authentication source from
 // the verified request context. The caller's credentials only vouch for a row
 // whose owner is the caller's own owner scope; anything else (internal

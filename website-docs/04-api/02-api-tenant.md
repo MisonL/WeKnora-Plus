@@ -160,7 +160,9 @@ PUT 成功返回 `{"success":true,"data":{...保存后的六项配置...},"messa
 
 用途：列出空间 API key（掩码显示）。权限：Owner，仅 JWT（API key 默认拒绝）。Handler: `internal/handler/tenant.go`
 
-响应：200 `{"success":true,"data":[{id,scope_type,name,api_key(掩码),full_access,knowledge_base_ids,capabilities,last_used_at,expires_at,created_at}]}`
+响应：200 `{"success":true,"data":[{id,scope_type,name,api_key(掩码),full_access,knowledge_base_ids,capabilities,rate_limit_per_minute,daily_quota,usage,last_used_at,expires_at,created_at}]}`
+
+每条 key 的 `usage` 为 `{minute_used, daily_used}`：当前分钟窗口与滚动 24 小时窗口已用的请求次数（口径同 [API Key 限流](01-api-overview.md#限流说明)：只有设置了限额的 key 才计数，每次通过网关的 `/api/v1` 或 `/files` 带 key 请求在每个有限额的窗口计 1 次；读取用量本身不计次）。未设置某窗口限额时该值为 0；无 Redis（Lite）时使用本实例的进程内计数，请求照常累计（重启后清零）；计数键尚未建立时返回 0。
 
 ```bash
 curl $BASE/api/v1/tenants/1/api-keys -H "Authorization: Bearer $TOKEN"
@@ -206,6 +208,16 @@ curl -X PUT "$BASE/api/v1/tenants/1/api-keys/5" \
 
 ```bash
 curl -X DELETE $BASE/api/v1/tenants/1/api-keys/5 -H "Authorization: Bearer $TOKEN"
+```
+
+### POST /api/v1/tenants/:id/api-keys/:key_id/reset-usage
+
+用途：清空该 API key 在分钟与滚动 24 小时窗口内的用量计数（只清计数，不改限额配置）。权限：Owner，仅 JWT。`key_id` 不属于路径里的空间时返回 404；限流存储不可用时返回 500。
+
+响应：200 `{"success":true}`
+
+```bash
+curl -X POST $BASE/api/v1/tenants/1/api-keys/5/reset-usage -H "Authorization: Bearer $TOKEN"
 ```
 
 ### GET /api/v1/tenants/:id/api-principal-config

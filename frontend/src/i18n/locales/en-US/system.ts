@@ -106,6 +106,9 @@ export default {
     vectorStoreEngineDescription: 'Currently used vector store engine',
     graphDatabaseEngineLabel: 'Graph Database Engine',
     graphDatabaseEngineDescription: 'Currently used graph database engine',
+    licensesLabel: 'Third-Party Licenses',
+    licensesDescription: 'Open-source component license texts and notices bundled with this deployment',
+    licensesLink: 'View licenses and NOTICE',
     unknown: 'Unknown',
     messages: {
       fetchFailed: 'Failed to fetch system information',

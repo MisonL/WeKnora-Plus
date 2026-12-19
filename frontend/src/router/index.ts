@@ -279,13 +279,18 @@ const router = createRouter({
 // 持久化 auto-setup / login 返回的认证信息到 store
 function persistLoginResponse(authStore: ReturnType<typeof useAuthStore>, response: any) {
   const activeTenant = response.active_tenant || response.tenant
-  if (response.user && response.token) {
+  if (response.user) {
     const homeTenantId = response.user.tenant_id ?? activeTenant?.id ?? ''
     authStore.setUser(userInfoFromApi(response.user, homeTenantId))
-    authStore.setToken(response.token)
+    // Web login responses carry no tokens (the server wrote HttpOnly cookies);
+    // the desktop shell receives its Bearer pair in the body.
+    if (response.token) {
+      authStore.setToken(response.token)
+    }
     if (response.refresh_token) {
       authStore.setRefreshToken(response.refresh_token)
     }
+    authStore.activateSession()
     if (activeTenant) {
       authStore.setTenant({
         id: String(activeTenant.id) || '',
@@ -304,21 +309,10 @@ function persistLoginResponse(authStore: ReturnType<typeof useAuthStore>, respon
 }
 
 async function hydrateSessionFromToken(authStore: ReturnType<typeof useAuthStore>) {
-  const token = localStorage.getItem('weknora_token')
-  if (!token) return false
-
-  if (!authStore.token) {
-    authStore.setToken(token)
-  }
-
-  const storedRefreshToken = localStorage.getItem('weknora_refresh_token')
-  if (storedRefreshToken && !authStore.refreshToken) {
-    authStore.setRefreshToken(storedRefreshToken)
-  }
-
-  // /auth/me 的落库逻辑只在 auth store 里维护一份（user / tenant / memberships /
-  // capabilities），这里只负责先把 token 放进 store。请求本身与启动、侧栏共用去重。
-  return authStore.refreshFromAuthMe()
+  // Web sessions live in HttpOnly cookies; the store probes /auth/session
+  // (and upgrades any legacy localStorage session first) before loading
+  // /auth/me. Desktop Lite falls through to the auto-setup path below.
+  return authStore.hydrateSession()
 }
 
 let autoSetupAttempted = false
@@ -383,6 +377,15 @@ router.beforeEach(async (to, from, next) => {
 
   // 如果访问的是登录页面或初始化页面，直接放行
   if (to.meta.requiresAuth === false || to.meta.requiresInit === false) {
+    // 已持有 cookie 会话的用户打开登录页（刷新/书签）时直接送回平台；
+    // 带邀请 token 的落地页留给 Login.vue 自行兑换，不在这里跳走。
+    if (to.path === '/login' && !authStore.isLoggedIn && !to.query.token) {
+      const restored = await hydrateSessionFromToken(authStore)
+      if (restored) {
+        next(authStore.hasValidTenant ? '/platform/knowledge-bases' : '/onboarding/workspace')
+        return
+      }
+    }
     // 如果已登录用户访问登录页面，重定向到知识库列表页面
     if (to.path === '/login' && authStore.isLoggedIn) {
       next(authStore.hasValidTenant ? '/platform/knowledge-bases' : '/onboarding/workspace')

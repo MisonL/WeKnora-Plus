@@ -29,6 +29,18 @@ const (
 	// PrincipalAuthSourceContextKey records how the auth middleware verified
 	// the principal (web session, API key mode, embed, IM, MCP endpoint).
 	PrincipalAuthSourceContextKey ContextKey = "PrincipalAuthSource"
+	// AuthTransportContextKey records how a browser/API session credential
+	// arrived on this request: Authorization header ("bearer") or the
+	// HttpOnly session cookie ("cookie"). Handlers use it to avoid echoing
+	// tokens back in response bodies to cookie-authenticated callers.
+	AuthTransportContextKey ContextKey = "AuthTransport"
+	// SessionTakeoverContextKey marks a sign-in request that is taking over
+	// an earlier logout whose outcome is unknown (the client waited out its
+	// settle window on a stale `ending:` marker). Token minting treats it as
+	// "advance the session generation first", so the old logout — fenced on
+	// the generation it was issued under — cannot revoke the new session
+	// when it arrives late.
+	SessionTakeoverContextKey ContextKey = "SessionTakeover"
 	// TenantAPIKeyScopeContextKey carries per-API-key operation and KB scopes.
 	TenantAPIKeyScopeContextKey ContextKey = "TenantAPIKeyScope"
 	// AuditAPIKeyContextKey carries the API key id/name for activity

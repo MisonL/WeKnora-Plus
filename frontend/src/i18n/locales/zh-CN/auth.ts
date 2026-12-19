@@ -29,6 +29,12 @@ export default {
     nameRequired: '请输入名称',
     capabilityRequired: '请至少选择一项能力',
     loadFailed: '加载平台 API Key 失败',
+    usageOverviewTitle: '跨空间 API Key 用量总览',
+    usageOverviewDescription: '只读查看各空间 API Key 的限额与当前窗口用量，计数口径与限流一致。',
+    usageOverviewEmpty: '暂无空间 API Key',
+    usageOverviewLoadFailed: '加载 API Key 用量失败',
+    usageWorkspace: '空间',
+    usageColumn: '用量',
     createFailed: '创建平台 API Key 失败',
     capabilityHints: {
       tenantsRead: '列出、搜索和查看所有空间。',

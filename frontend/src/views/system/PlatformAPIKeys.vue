@@ -133,6 +133,85 @@
       </div>
     </section>
 
+    <section class="usage-section">
+      <header class="section-header usage-section__header">
+        <div class="section-header__top">
+          <div class="section-header__titlewrap">
+            <h2>{{ t('platformApiKeys.usageOverviewTitle') }}</h2>
+          </div>
+          <t-button size="small" variant="outline" class="header-action" :loading="usageLoading" @click="usageOverview.refresh()">
+            <template #icon><t-icon name="refresh" /></template>
+            {{ t('common.refresh') }}
+          </t-button>
+        </div>
+        <p class="section-description">{{ t('platformApiKeys.usageOverviewDescription') }}</p>
+      </header>
+
+      <div v-if="usageError && usageItems.length === 0" class="keys-state keys-state--error" role="alert">
+        <span>{{ usageError }}</span>
+        <t-button size="small" variant="outline" @click="usageOverview.retry()">{{ t('common.retry') }}</t-button>
+      </div>
+      <div v-else-if="usageLoading && usageItems.length === 0" class="keys-state">
+        <t-loading size="small" />
+        <span>{{ t('platformApiKeys.loading') }}</span>
+      </div>
+      <div v-else-if="usageItems.length === 0" class="keys-state keys-state--empty">
+        <span>{{ t('platformApiKeys.usageOverviewEmpty') }}</span>
+      </div>
+      <div v-else class="api-key-table-wrap">
+        <div v-if="usageError" class="usage-error" role="alert">
+          <span>{{ usageError }}</span>
+          <t-button size="small" variant="text" @click="usageOverview.retry()">{{ t('common.retry') }}</t-button>
+        </div>
+        <table class="api-key-table usage-table">
+          <thead>
+            <tr>
+              <th>{{ t('platformApiKeys.usageWorkspace') }}</th>
+              <th>{{ t('platformApiKeys.name') }}</th>
+              <th>{{ t('platformApiKeys.usageColumn') }}</th>
+              <th>{{ t('platformApiKeys.lastUsed') }}</th>
+              <th>{{ t('platformApiKeys.createdAt') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in usageItems" :key="`${item.tenant_id}-${item.id}`">
+              <td>
+                <span class="api-key-name">{{ item.tenant_name || `#${item.tenant_id}` }}</span>
+              </td>
+              <td>
+                <span class="api-key-name">{{ item.name }}</span>
+              </td>
+              <td>
+                <div v-if="usageLines(item).length" class="api-key-usage-cell">
+                  <span
+                    v-for="line in usageLines(item)"
+                    :key="line.key"
+                    class="api-key-usage-line"
+                  >
+                    {{ line.text }}
+                  </span>
+                </div>
+                <span v-else class="api-key-usage-unlimited">
+                  {{ t('integrations.api.apiKeyUsageUnlimited') }}
+                </span>
+              </td>
+              <td>
+                <span class="api-key-meta">{{ formatDate(item.last_used_at) }}</span>
+              </td>
+              <td>
+                <time class="api-key-date" :datetime="item.created_at">{{ formatDate(item.created_at) }}</time>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-if="usageHasMore" class="usage-more">
+          <t-button size="small" variant="outline" :loading="usageLoading" @click="usageOverview.loadMore()">
+            {{ t('common.loadMore') }}
+          </t-button>
+        </div>
+      </div>
+    </section>
+
     <SettingDrawer
       :visible="drawerVisible"
       class="api-key-create-drawer"
@@ -219,17 +298,34 @@ import { useI18n } from 'vue-i18n'
 import { copyWithToast } from '@/utils/clipboard'
 import SettingDrawer from '@/components/settings/SettingDrawer.vue'
 import type { TenantAPIKey, TenantAPIKeyCapability } from '@/api/tenant'
-import { createPlatformAPIKey, deletePlatformAPIKey, listPlatformAPIKeys } from '@/api/system'
+import {
+  createPlatformAPIKey,
+  deletePlatformAPIKey,
+  listPlatformAPIKeys,
+  listTenantAPIKeyUsage,
+  type TenantAPIKeyUsageOverviewItem,
+} from '@/api/system'
 import {
   PLATFORM_API_KEY_CAPABILITY_GROUPS,
   SYSTEM_API_KEY_CAPABILITIES,
   TENANT_API_KEY_CAPABILITIES,
 } from '@/config/apiKeyCapabilities'
+import {
+  buildAPIKeyUsageLines,
+  createRequestSeqGuard,
+  createUsageOverviewController,
+  type APIKeyUsageLine,
+} from '@/views/integrations/apiKeyUsage'
 
 const { t } = useI18n()
 const allCapabilities = [...SYSTEM_API_KEY_CAPABILITIES, ...TENANT_API_KEY_CAPABILITIES]
 const keys = ref<TenantAPIKey[]>([])
 const loading = ref(false)
+const usageItems = ref<TenantAPIKeyUsageOverviewItem[]>([])
+const usageLoading = ref(false)
+const usageError = ref('')
+const usageHasMore = ref(false)
+const usageCursor = ref(0)
 const creating = ref(false)
 const drawerVisible = ref(false)
 const tokenVisible = ref(false)
@@ -243,6 +339,8 @@ const selected = reactive<Record<TenantAPIKeyCapability, boolean>>(
 )
 
 const VISIBLE_CAPABILITY_CHIP_COUNT = 4
+// One overview page holds at most this many rows; more are fetched on demand.
+const USAGE_OVERVIEW_PAGE_SIZE = 200
 
 type CapabilityChipView = {
   id: TenantAPIKeyCapability
@@ -359,7 +457,53 @@ async function copyToken() {
   if (ok) tokenVisible.value = false
 }
 
-onMounted(reload)
+function usageLines(item: TenantAPIKeyUsageOverviewItem): APIKeyUsageLine[] {
+  return buildAPIKeyUsageLines(item, (messageKey, params) => t(messageKey, params))
+}
+
+// The overview is paged server-side by keyset cursor (newest id first, each
+// continuation resumes below the previous page's next_cursor) because it walks
+// every workspace. The controller owns the three table actions so a retry
+// re-runs the load that failed: a failed continuation asks for the same cursor
+// again instead of collapsing the table back to its first page. The sequence
+// guard makes overlapping refreshes safe (only the newest response may write),
+// and a failure always leaves a visible error state with a retry instead of an
+// empty table that looks like "no keys".
+const usageOverview = createUsageOverviewController<TenantAPIKeyUsageOverviewItem>({
+  guard: createRequestSeqGuard(),
+  pageSize: USAGE_OVERVIEW_PAGE_SIZE,
+  currentRows: () => usageItems.value,
+  currentCursor: () => usageCursor.value,
+  request: async ({ limit, after }) => {
+    const response = await listTenantAPIKeyUsage({ limit, after })
+    if (response?.success === false) {
+      return { success: false, message: response.message }
+    }
+    return {
+      success: true,
+      rows: response.data ?? [],
+      hasMore: Boolean(response.has_more),
+      cursor: response.next_cursor ?? 0,
+    }
+  },
+  apply: ({ rows, hasMore, cursor }) => {
+    usageItems.value = rows
+    usageHasMore.value = hasMore
+    usageCursor.value = cursor
+  },
+  setError: (message) => {
+    usageError.value = message
+  },
+  setLoading: (loading) => {
+    usageLoading.value = loading
+  },
+  fallbackError: t('platformApiKeys.usageOverviewLoadFailed'),
+})
+
+onMounted(() => {
+  reload()
+  void usageOverview.refresh()
+})
 </script>
 
 <style lang="less" scoped>
@@ -413,6 +557,17 @@ onMounted(reload)
   margin: 4px 0 32px;
 }
 
+.usage-section {
+  .settings-data-table();
+  min-height: 0;
+  overflow: auto;
+  margin: 4px 0 32px;
+}
+
+.usage-section__header {
+  margin-bottom: 12px;
+}
+
 .keys-state {
   display: flex;
   align-items: center;
@@ -426,6 +581,28 @@ onMounted(reload)
 .keys-state--empty {
   flex-direction: column;
   gap: 12px;
+}
+
+.keys-state--error {
+  flex-direction: column;
+  gap: 12px;
+  color: var(--td-error-color);
+}
+
+.usage-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  color: var(--td-error-color);
+  font-size: var(--app-text-sm);
+}
+
+.usage-more {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0;
 }
 
 .api-key-table-wrap {
@@ -489,6 +666,49 @@ onMounted(reload)
 .api-key-table th:nth-child(6),
 .api-key-table td:nth-child(6) {
   width: 52px;
+}
+
+.usage-table th:nth-child(1),
+.usage-table td:nth-child(1) {
+  width: 16%;
+}
+
+.usage-table th:nth-child(2),
+.usage-table td:nth-child(2) {
+  width: 18%;
+}
+
+.usage-table th:nth-child(3),
+.usage-table td:nth-child(3) {
+  width: auto;
+}
+
+.usage-table th:nth-child(4),
+.usage-table td:nth-child(4) {
+  width: 100px;
+}
+
+.usage-table th:nth-child(5),
+.usage-table td:nth-child(5) {
+  width: 140px;
+}
+
+.api-key-usage-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.api-key-usage-line {
+  display: block;
+  color: var(--td-text-color-secondary);
+  font-size: var(--app-text-sm);
+  line-height: 1.4;
+}
+
+.api-key-usage-unlimited {
+  color: var(--td-text-color-placeholder);
+  font-size: var(--app-text-sm);
 }
 
 .api-key-table__capability-cell {

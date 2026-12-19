@@ -106,6 +106,9 @@ export default {
     vectorStoreEngineDescription: 'Используемый в настоящее время движок векторного хранилища',
     graphDatabaseEngineLabel: 'Движок графовой базы данных',
     graphDatabaseEngineDescription: 'Используемый в настоящее время движок графовой базы данных',
+    licensesLabel: 'Сторонние лицензии',
+    licensesDescription: 'Лицензии компонентов с открытым исходным кодом и уведомления NOTICE, поставляемые с этой сборкой',
+    licensesLink: 'Открыть лицензии и NOTICE',
     unknown: 'Неизвестно',
     globalSettings: {
       title: 'Системные настройки',

@@ -425,6 +425,12 @@ type SettingsSection = 'users' | 'access' | 'tenant' | 'runtime' | 'security' | 
 const SETTINGS_SECTION_KEYS: Record<Exclude<SettingsSection, 'other' | 'users'>, readonly string[]> = {
   access: [
     'auth.registration_mode',
+    // Registration gates: who may register (email-domain allowlist) and
+    // whether a new account must verify its email first. Both are high-impact
+    // (see HIGH_IMPACT_KEYS) and belong with the registration mode, not in
+    // the catch-all Other tab.
+    'auth.allowed_email_domains',
+    'auth.require_email_verification',
     'auth.complex_password_enabled',
     'auth.default_tenant_mode',
     'tenant.self_service_creation_enabled',

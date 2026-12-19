@@ -822,6 +822,12 @@ export default {
     nameRequired: 'Enter a name',
     capabilityRequired: 'Select at least one capability',
     loadFailed: 'Failed to load platform API keys',
+    usageOverviewTitle: 'Workspace API key usage overview',
+    usageOverviewDescription: 'Read-only view of each workspace API key\'s limits and current window usage, using the same counters as the rate limiter.',
+    usageOverviewEmpty: 'No workspace API keys',
+    usageOverviewLoadFailed: 'Failed to load API key usage',
+    usageWorkspace: 'Workspace',
+    usageColumn: 'Usage',
     createFailed: 'Failed to create platform API key'
   }
 }

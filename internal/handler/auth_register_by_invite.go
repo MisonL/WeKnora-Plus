@@ -11,6 +11,7 @@ import (
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/handler/dto"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/sessioncookie"
 	"github.com/Tencent/WeKnora/internal/types"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 )
@@ -130,6 +131,10 @@ func (h *AuthHandler) LookupInvitationByToken(c *gin.Context) {
 func (h *AuthHandler) RegisterByInvite(c *gin.Context) {
 	ctx := c.Request.Context()
 
+	if !requireBrowserOrigin(c) {
+		return
+	}
+
 	mode := h.resolveRegistrationMode(ctx)
 	if mode != config.AuthRegistrationModeSelfServe && mode != config.AuthRegistrationModeInviteRegister {
 		_ = c.Error(apperrors.NewForbiddenError("Registration is disabled"))
@@ -217,8 +222,8 @@ func (h *AuthHandler) RegisterByInvite(c *gin.Context) {
 		TenantProvisioning: types.TenantProvisioningTenantless,
 	})
 	if err != nil {
-		logger.Errorf(ctx, "register-by-invite: user create failed for %s: %v",
-			secutils.SanitizeForLog(req.Email), err)
+		logger.Errorf(ctx, "register-by-invite: user create failed (email ref: %s): %v",
+			secutils.RedactEmail(req.Email), err)
 		c.Error(apperrors.NewBadRequestError(err.Error()))
 		return
 	}
@@ -275,6 +280,10 @@ func (h *AuthHandler) RegisterByInvite(c *gin.Context) {
 		return
 	}
 
+	if sessioncookie.WantsSessionTakeover(c.Request) {
+		ctx = types.WithSessionTakeover(ctx)
+	}
+
 	accessToken, refreshToken, err := h.userService.GenerateTokens(ctx, user)
 	if err != nil {
 		logger.Errorf(ctx, "register-by-invite: token generation failed for user %s: %v", user.ID, err)
@@ -283,7 +292,7 @@ func (h *AuthHandler) RegisterByInvite(c *gin.Context) {
 	}
 
 	tenant, _ := h.tenantService.GetTenantByID(ctx, inv.TenantID)
-	c.JSON(http.StatusCreated, dto.NewAuthLoginResponse(&types.LoginResponse{
+	out := dto.NewAuthLoginResponse(&types.LoginResponse{
 		Success:      true,
 		Message:      "Registration successful",
 		User:         user,
@@ -295,5 +304,17 @@ func (h *AuthHandler) RegisterByInvite(c *gin.Context) {
 		}},
 		Token:        accessToken,
 		RefreshToken: refreshToken,
-	}))
+	})
+	if sessionPairInBody(c) {
+		sessioncookie.Set(c, accessToken, refreshToken)
+	} else {
+		// Browser caller — a spoofed bearer header included — gets the pair
+		// only through HttpOnly cookies: the invite token was readable from
+		// the share-link URL, so script on the page must not be able to
+		// receive a session for it in the response body.
+		sessioncookie.SetForced(c, accessToken, refreshToken)
+		out.Token = ""
+		out.RefreshToken = ""
+	}
+	c.JSON(http.StatusCreated, out)
 }

@@ -24,6 +24,42 @@ export async function deletePlatformAPIKey(keyId: number): Promise<{ success: bo
   return await del(`/api/v1/system/admin/api-keys/${keyId}`) as unknown as { success: boolean }
 }
 
+export interface TenantAPIKeyUsageOverviewItem {
+  tenant_id: number
+  tenant_name: string
+  id: number
+  name: string
+  rate_limit_per_minute: number
+  daily_quota: number
+  usage?: {
+    minute_used: number
+    daily_used: number
+  }
+  last_used_at?: string
+  expires_at?: string
+  created_at: string
+}
+
+export interface TenantAPIKeyUsageOverviewResponse {
+  success: boolean
+  data?: TenantAPIKeyUsageOverviewItem[]
+  has_more?: boolean
+  limit?: number
+  next_cursor?: number
+  message?: string
+}
+
+/** 跨空间只读查看各空间 API Key 的限额与当前窗口用量（SystemAdmin），按 id 游标分页（limit/after，继续翻页传上一页的 next_cursor）。 */
+export async function listTenantAPIKeyUsage(
+  params: { limit?: number; after?: number } = {},
+): Promise<TenantAPIKeyUsageOverviewResponse> {
+  const query = new URLSearchParams()
+  if (params.limit != null) query.set('limit', String(params.limit))
+  if (params.after != null) query.set('after', String(params.after))
+  const suffix = query.toString() ? `?${query.toString()}` : ''
+  return await get(`/api/v1/system/admin/api-key-usage${suffix}`) as unknown as TenantAPIKeyUsageOverviewResponse
+}
+
 export interface SystemInfo {
   version: string
   release_tag?: string
