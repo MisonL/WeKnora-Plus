@@ -8830,7 +8830,8 @@ definitions:
       auth_type:
         description: |-
           OSS RAM role authentication (aliyun only). AuthType is empty or
-          "access_key" for static credentials; "ram_role_arn" enables STS.
+          "access_key" for static credentials; "ram_role_arn" uses a caller key
+          for STS; "ecs_ram_role" uses ECS instance metadata credentials.
         type: string
       bucket_name:
         type: string

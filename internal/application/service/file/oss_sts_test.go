@@ -22,16 +22,16 @@ type fakeSTSSource struct {
 	n     int32
 }
 
-func (f *fakeSTSSource) GetCredentials() (*credproviders.Credentials, error) {
+func (f *fakeSTSSource) GetCredentials() (stsCredentialResult, error) {
 	f.calls.Add(1)
 	if f.err != nil {
-		return nil, f.err
+		return stsCredentialResult{}, f.err
 	}
-	return &credproviders.Credentials{
+	return stsCredentialResult{credentials: &credproviders.Credentials{
 		AccessKeyId:     "STS.test",
 		AccessKeySecret: "secret",
 		SecurityToken:   "token",
-	}, nil
+	}}, nil
 }
 
 func TestOssStsProviderCachesUntilExpiry(t *testing.T) {
@@ -66,6 +66,7 @@ func TestOssStsProviderServesStaleCredentialsOnRefreshFailure(t *testing.T) {
 	creds, err := p.GetCredentials(context.Background())
 	require.NoError(t, err, "still-valid credentials must be served")
 	assert.Equal(t, "STS.test", creds.AccessKeyID)
+	waitForSTSRefresh(t, p)
 }
 
 func TestOssStsProviderFailsAfterExpiry(t *testing.T) {
@@ -95,7 +96,7 @@ func TestOssStsProviderConcurrentRefreshIsSingleFlight(t *testing.T) {
 
 type panicSTSSource struct{}
 
-func (panicSTSSource) GetCredentials() (*credproviders.Credentials, error) {
+func (panicSTSSource) GetCredentials() (stsCredentialResult, error) {
 	panic("boom")
 }
 
@@ -119,11 +120,11 @@ type blockingSTSSource struct {
 	calls   atomic.Int32
 }
 
-func (b *blockingSTSSource) GetCredentials() (*credproviders.Credentials, error) {
+func (b *blockingSTSSource) GetCredentials() (stsCredentialResult, error) {
 	b.calls.Add(1)
 	close(b.entered)
 	<-b.release
-	return &credproviders.Credentials{AccessKeyId: "STS.new", AccessKeySecret: "secret", SecurityToken: "token"}, nil
+	return stsCredentialResult{credentials: &credproviders.Credentials{AccessKeyId: "STS.new", AccessKeySecret: "secret", SecurityToken: "token"}}, nil
 }
 
 func TestOssStsProviderDoesNotBlockWaitersWithValidCredentials(t *testing.T) {
@@ -131,26 +132,33 @@ func TestOssStsProviderDoesNotBlockWaitersWithValidCredentials(t *testing.T) {
 	p := &ossStsProvider{src: src, ttl: time.Hour}
 	p.cached = credentials.Credentials{AccessKeyID: "STS.old", AccessKeySecret: "secret", SecurityToken: "old"}
 	p.expiresAt = time.Now().Add(30 * time.Second) // inside the refresh margin, still valid
+	t.Cleanup(func() {
+		close(src.release)
+		p.mu.Lock()
+		done := p.done
+		p.mu.Unlock()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("background refresh did not finish")
+		}
+	})
 
-	// Start the refresh in the background; it blocks inside GetCredentials.
-	go func() { _, _ = p.GetCredentials(context.Background()) }()
-	<-src.entered
-
-	// A concurrent request must return the still-valid credential immediately
-	// instead of waiting for the slow STS call.
-	done := make(chan struct{})
-	var creds credentials.Credentials
-	go func() {
-		creds, _ = p.GetCredentials(context.Background())
-		close(done)
-	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	creds, err := p.GetCredentials(ctx)
+	require.NoError(t, err, "the initiating request must return before the frozen source is released")
+	assert.Equal(t, "STS.old", creds.AccessKeyID)
 	select {
-	case <-done:
-		assert.Equal(t, "STS.old", creds.AccessKeyID)
+	case <-src.entered:
 	case <-time.After(2 * time.Second):
-		t.Fatal("waiter blocked although valid credentials existed")
+		t.Fatal("background refresh did not start")
 	}
-	close(src.release)
+
+	creds, err = p.GetCredentials(ctx)
+	require.NoError(t, err, "concurrent requests must also return while the source remains frozen")
+	assert.Equal(t, "STS.old", creds.AccessKeyID)
+	assert.EqualValues(t, 1, src.calls.Load(), "both requests share one background refresh")
 }
 
 func TestOssStsProviderBacksOffAfterFailure(t *testing.T) {
@@ -185,12 +193,35 @@ func TestOssStsProviderBackoffStillServesValidCredentials(t *testing.T) {
 	creds, err := p.GetCredentials(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, "STS.test", creds.AccessKeyID)
+	waitForSTSRefresh(t, p)
 
 	// The failed refresh armed the backoff. A later call must still return the
 	// valid cached credential rather than failing fast.
 	creds, err = p.GetCredentials(context.Background())
 	require.NoError(t, err, "backoff must not hide still-valid credentials")
 	assert.Equal(t, "STS.test", creds.AccessKeyID)
+}
+
+func waitForSTSRefresh(t *testing.T, provider *ossStsProvider) {
+	t.Helper()
+
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	for {
+		provider.mu.Lock()
+		if !provider.refreshing {
+			provider.mu.Unlock()
+			return
+		}
+		done := provider.done
+		provider.mu.Unlock()
+
+		select {
+		case <-done:
+		case <-timer.C:
+			t.Fatal("background STS refresh did not finish")
+		}
+	}
 }
 
 func TestOssStsProviderTreatsNilCredentialsAsFailure(t *testing.T) {
@@ -204,7 +235,7 @@ func TestOssStsProviderTreatsNilCredentialsAsFailure(t *testing.T) {
 
 type nilSTSSource struct{}
 
-func (nilSTSSource) GetCredentials() (*credproviders.Credentials, error) { return nil, nil }
+func (nilSTSSource) GetCredentials() (stsCredentialResult, error) { return stsCredentialResult{}, nil }
 
 func TestOssStsProviderCancelledCallerDoesNotLeakRefreshSlot(t *testing.T) {
 	src := &blockingSTSSource{entered: make(chan struct{}), release: make(chan struct{})}
@@ -283,25 +314,25 @@ func TestSummarizeSTSErrorRedactsJSONBody(t *testing.T) {
 // passed: it answers from its cache instead of calling STS.
 type stableSTSSource struct{ calls atomic.Int32 }
 
-func (s *stableSTSSource) GetCredentials() (*credproviders.Credentials, error) {
+func (s *stableSTSSource) GetCredentials() (stsCredentialResult, error) {
 	s.calls.Add(1)
-	return &credproviders.Credentials{
+	return stsCredentialResult{credentials: &credproviders.Credentials{
 		AccessKeyId:     "STS.stable",
 		AccessKeySecret: "secret",
 		SecurityToken:   "token",
-	}, nil
+	}}, nil
 }
 
 // rotatingSTSSource mints a new AccessKeyId per call, like a real AssumeRole.
 type rotatingSTSSource struct{ calls atomic.Int32 }
 
-func (s *rotatingSTSSource) GetCredentials() (*credproviders.Credentials, error) {
+func (s *rotatingSTSSource) GetCredentials() (stsCredentialResult, error) {
 	n := s.calls.Add(1)
-	return &credproviders.Credentials{
+	return stsCredentialResult{credentials: &credproviders.Credentials{
 		AccessKeyId:     "STS." + string(rune('0'+n)),
 		AccessKeySecret: "secret",
 		SecurityToken:   "token",
-	}, nil
+	}}, nil
 }
 
 // credentials-go only renews inside its own 180-second window, which is wider
@@ -325,6 +356,9 @@ func TestOssStsProviderDoesNotExtendUnchangedToken(t *testing.T) {
 	creds, err := p.GetCredentials(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, "STS.stable", creds.AccessKeyID)
+	waitForSTSRefresh(t, p)
+	creds, err = p.GetCredentials(ctx)
+	require.NoError(t, err)
 	assert.EqualValues(t, 2, src.calls.Load(), "the provider still asks; it just must not trust the answer")
 	require.NotNil(t, creds.Expires)
 	assert.WithinDuration(t, forced, *creds.Expires, time.Second,
@@ -356,6 +390,9 @@ func TestOssStsProviderExtendsDeadlineForRenewedToken(t *testing.T) {
 
 	before := time.Now()
 	creds, err := p.GetCredentials(ctx)
+	require.NoError(t, err)
+	waitForSTSRefresh(t, p)
+	creds, err = p.GetCredentials(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, "STS.2", creds.AccessKeyID)
 	assert.True(t, p.expiresAt.After(before.Add(50*time.Minute)),

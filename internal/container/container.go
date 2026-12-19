@@ -1387,7 +1387,7 @@ func migrateLegacyStorageBackends(db *gorm.DB) {
 					// workspace legacy config win here would silently downgrade the
 					// row to static credentials and drop the STS identity.
 					var desired *types.StorageBackend
-					if types.NormalizeOSSAuthType(existing.Config.AuthType) == types.OSSAuthTypeRAMRoleARN {
+					if authType := types.NormalizeOSSAuthType(existing.Config.AuthType); authType == types.OSSAuthTypeRAMRoleARN || authType == types.OSSAuthTypeECSRAMRole {
 						desired = types.StorageBackendFromEnvironment(tenant.ID)
 					} else {
 						desired = types.StorageBackendFromLegacy(tenant.ID, provider, legacy)
@@ -1653,6 +1653,9 @@ func initRawFileService(_ *config.Config) (interfaces.FileService, error) {
 		}
 		if authType == types.OSSAuthTypeAccessKey && (os.Getenv("OSS_ACCESS_KEY") == "" || os.Getenv("OSS_SECRET_KEY") == "") {
 			return nil, fmt.Errorf("missing OSS configuration")
+		}
+		if authType == types.OSSAuthTypeECSRAMRole && (os.Getenv("OSS_ACCESS_KEY") != "" || os.Getenv("OSS_SECRET_KEY") != "") {
+			return nil, fmt.Errorf("OSS_ACCESS_KEY and OSS_SECRET_KEY must be empty when OSS_AUTH_TYPE=ecs_ram_role")
 		}
 		pathPrefix := os.Getenv("OSS_PATH_PREFIX")
 		if pathPrefix == "" {

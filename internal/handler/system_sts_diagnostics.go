@@ -26,6 +26,7 @@ func (h *SystemHandler) GetSTSDiagnostics(c *gin.Context) {
 		"now_unix":                now,
 		"process_started_unix":    file.ProcessStartedAt().Unix(),
 		"auth_type":               status.AuthType,
+		"credential_mode":         status.CredentialMode,
 		"configured":              status.Configured,
 		"last_success_unix":       status.Metrics.LastSuccessUnix,
 		"last_success_age_s":      ageSeconds(now, status.Metrics.LastSuccessUnix),

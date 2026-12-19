@@ -37813,7 +37813,7 @@
                     "type": "string"
                 },
                 "auth_type": {
-                    "description": "OSS RAM role authentication (aliyun only). AuthType is empty or\n\"access_key\" for static credentials; \"ram_role_arn\" enables STS.",
+                    "description": "OSS RAM role authentication (aliyun only). AuthType is empty or\n\"access_key\" for static credentials; \"ram_role_arn\" uses a caller key\nfor STS; \"ecs_ram_role\" uses ECS instance metadata credentials.",
                     "type": "string"
                 },
                 "bucket_name": {

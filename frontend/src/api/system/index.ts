@@ -1366,3 +1366,32 @@ export function steerConfigSkill(configId: string, skillId: string, payload: {
 }) {
   return post(`/api/v1/sandbox-configs/${configId}/skills/${skillId}/guidance`, payload)
 }
+
+/** Non-sensitive scalars reported by GET /api/v1/system/admin/diagnostics/sts. */
+export interface STSDiagnosticsData {
+  now_unix: number
+  process_started_unix: number
+  auth_type: string
+  credential_mode: string
+  configured: boolean
+  last_success_unix: number
+  last_success_age_s: number
+  last_failure_unix: number
+  last_failure_age_s: number
+  refresh_success_total: number
+  refresh_failure_total: number
+  credential_expires_in_s: number
+  last_error_code: string
+  last_latency_ms: number
+}
+
+export interface STSDiagnosticsResponse {
+  code?: number
+  data?: STSDiagnosticsData
+  message?: string
+}
+
+/** 系统管理员查看存储凭据刷新诊断（只读，仅 SystemAdmin）。 */
+export async function getSTSDiagnostics(): Promise<STSDiagnosticsResponse> {
+  return await get('/api/v1/system/admin/diagnostics/sts') as unknown as STSDiagnosticsResponse
+}
