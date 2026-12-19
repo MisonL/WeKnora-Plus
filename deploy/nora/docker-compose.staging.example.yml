@@ -10,15 +10,17 @@
 # tree and fill them in. Nothing here identifies a particular environment.
 #
 # NOT auto-loaded. Staging reads the SAME secret file as production via a
-# symlink so no secret is ever duplicated on the host. The paths below assume
-# the production root is /opt/app (see deploy/nora/nora-up.sh); adjust them:
+# symlink so no secret is ever duplicated on the host. The commands below use
+# placeholders for the deployment directories: <prod-root> is the directory
+# that holds the running deployment's .env and config/, <staging-root> is a
+# sibling directory used only for the rehearsal. Adjust them to your own tree:
 #
-#   sudo install -d /opt/app-stg
-#   sudo ln -sfn /opt/app/.env /opt/app-stg/.env
-#   sudo cp -a /opt/app/config /opt/app-stg/config
+#   sudo install -d <staging-root>
+#   sudo ln -sfn <prod-root>/.env <staging-root>/.env
+#   sudo cp -a <prod-root>/config <staging-root>/config
 #   # copy docker-compose.yml and this file from the repo, then:
 #   sudo -E env APP_PORT=127.0.0.1:8001 FRONTEND_PORT=8002 \
-#        OSS_PATH_PREFIX=weknora-stg/ OSS_ROLE_SESSION_NAME=weknora-stg \
+#        OSS_PATH_PREFIX=weknora-staging/ OSS_ROLE_SESSION_NAME=weknora-staging \
 #     docker compose -p app-stg \
 #       -f docker-compose.yml \
 #       -f deploy/nora/docker-compose.staging.yml up -d
@@ -26,7 +28,7 @@
 #   # Rehearsal is finished with:
 #   docker compose -p app-stg -f docker-compose.yml \
 #     -f deploy/nora/docker-compose.staging.yml down -v   # volumes are app-stg_*
-#   sudo rm -rf /opt/app-stg
+#   # then remove the rehearsal directory <staging-root>
 #
 # Tear it down as soon as the rehearsal ends: on a 2C4G host it competes with
 # production for memory, and two docreader stacks have already driven the host
@@ -86,12 +88,12 @@ services:
       - STORAGE_TYPE=${STORAGE_TYPE:-}
       - OSS_AUTH_TYPE=${OSS_AUTH_TYPE:-}
       - OSS_ROLE_ARN=${OSS_ROLE_ARN:-}
-      - OSS_ROLE_SESSION_NAME=${OSS_ROLE_SESSION_NAME:-weknora-stg}
+      - OSS_ROLE_SESSION_NAME=${OSS_ROLE_SESSION_NAME:-weknora-staging}
       - OSS_ROLE_SESSION_EXPIRATION=${OSS_ROLE_SESSION_EXPIRATION:-3600}
       - OSS_ENDPOINT=${OSS_ENDPOINT:-}
       - OSS_REGION=${OSS_REGION:-}
       - OSS_BUCKET_NAME=${OSS_BUCKET_NAME:-}
-      - OSS_PATH_PREFIX=${OSS_PATH_PREFIX:-weknora-stg/}
+      - OSS_PATH_PREFIX=${OSS_PATH_PREFIX:-weknora-staging/}
       - OSS_PRESIGN_TTL_SECONDS=${OSS_PRESIGN_TTL_SECONDS:-3000}
       - OSS_ACCESS_KEY=${OSS_ACCESS_KEY:-}
       - OSS_SECRET_KEY=${OSS_SECRET_KEY:-}

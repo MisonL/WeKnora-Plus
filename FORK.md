@@ -2,13 +2,13 @@
 
 > 2026-11-10 确立分叉方针：从"少量向上游提 PR"转为**独立分叉开发 + 定期同步上游**。
 > 2026-11-12 重构为单一工作区，并压缩自有历史、固化本节流程。
-> 2026-12-03 对外 fork 名改为 **WeKnora-Plus**；Nora 只是业务/部署代号（`/opt/nora`、`nora.qdama.cn`、compose 项目 `nora`、`NORA_IMAGE_TAG`），不再作为 fork 名称。
+> 2026-12-03 对外 fork 名改为 **WeKnora-Plus**；Nora 只是业务/部署代号（compose 项目 `nora`、`NORA_IMAGE_TAG` 等），不再作为 fork 名称。
 
 ## 一、仓库与分支
 
 | 位置 | 用途 |
 |---|---|
-| `/Volumes/Work/code/WeKnora` | **唯一工作树**，停在 `main` |
+| 本地仓库根目录 | **唯一工作树**，停在 `main` |
 | `origin` = `github.com/MisonL/WeKnora-Plus` | 自己的 fork（public），远端只有 `main` 和发布/留档 tag（`nora/sts` 已于 2026-11-14 删除） |
 | `upstream` = `github.com/Tencent/WeKnora` | 上游 |
 
@@ -109,7 +109,7 @@ r34 起 `build-delta.sh` 的 `PATHS` 包含 `/app/LICENSE`、`/app/NOTICE`、`/a
 
 **预发布环境用完即拆。** 预发布排练栈不许常驻：它会和生产在同一台主机上抢内存（曾因此触发内核 OOM，杀掉 docreader 进程）。排练结束执行 `docker compose -p <project> … down -v`，容器、网络、卷和只被它引用的镜像一起清掉；演示用的 overlay 从模板 `deploy/nora/docker-compose.staging.example.yml` 复制成 `docker-compose.staging.yml`（该名字被 gitignore，不进仓库），按自己环境的端口、桶、角色、白名单填好再用。
 
-**生产备份 dump 随发版轮转。** 每次生产部署前的 `pg_dump` 留在部署根 `backups/`（2026-12-12 起是指向数据盘 `/data/nora-backups` 的符号链接）。轮转规则：只保留最近 3 个 `predeploy-r*` dump，更早的在新版本确认稳定后删除——新版本上生产并核对 `/system/info`、健康检查、日志无错误之后，按文件名时间列出旧 dump，逐个确认后删；不要用通配符一把删，也不动同目录里的 env 备份、一次性 sql 等小文件。云盘每日快照兜底整盘，但逻辑备份仍然只以这几个 dump 为准。
+**生产备份 dump 随发版轮转。** 每次生产部署前的 `pg_dump` 留在部署根 `backups/`（指向单独数据盘的备份目录）。轮转规则：只保留最近 3 个 `predeploy-r*` dump，更早的在新版本确认稳定后删除——新版本上生产并核对 `/system/info`、健康检查、日志无错误之后，按文件名时间列出旧 dump，逐个确认后删；不要用通配符一把删，也不动同目录里的 env 备份、一次性 sql 等小文件。云盘每日快照兜底整盘，但逻辑备份仍然只以这几个 dump 为准。
 
 ## 五、验证清单
 

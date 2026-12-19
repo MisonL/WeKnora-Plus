@@ -269,7 +269,7 @@ func TestTenantAPIKeyServiceRotateKeepsConfiguration(t *testing.T) {
 	expiresAt := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Second)
 
 	created, err := svc.CreateAPIKey(ctx, interfaces.TenantAPIKeyCreateRequest{
-		TenantID: 42, Name: "exam-core", Capabilities: []string{"retrieve", "chat"},
+		TenantID: 42, Name: "partner-portal", Capabilities: []string{"retrieve", "chat"},
 		KnowledgeBaseIDs: []string{"kb-1"}, AgentID: "agent-a",
 		RateLimitPerMinute: 120, DailyQuota: 5000, ExpiresAt: &expiresAt,
 	})
@@ -287,7 +287,7 @@ func TestTenantAPIKeyServiceRotateKeepsConfiguration(t *testing.T) {
 	if rotated.APIKey.ID == created.APIKey.ID {
 		t.Fatal("rotation must create a new key row")
 	}
-	if rotated.APIKey.Name != "exam-core" || !apiKeyEqualStrings(
+	if rotated.APIKey.Name != "partner-portal" || !apiKeyEqualStrings(
 		[]string(rotated.APIKey.Capabilities), []string{"retrieve", "chat"}) {
 		t.Fatalf("rotated scope = name:%q caps:%v, want the original configuration",
 			rotated.APIKey.Name, rotated.APIKey.Capabilities)
@@ -342,7 +342,7 @@ func TestTenantAPIKeyServiceRotateLeavesNoReplacementWhenRevokeFails(t *testing.
 	repo := newFakeTenantAPIKeyRepo()
 	svc := NewTenantAPIKeyService(repo)
 	created, err := svc.CreateAPIKey(ctx, interfaces.TenantAPIKeyCreateRequest{
-		TenantID: 42, Name: "exam-core", Capabilities: []string{"retrieve"},
+		TenantID: 42, Name: "partner-portal", Capabilities: []string{"retrieve"},
 	})
 	if err != nil {
 		t.Fatalf("CreateAPIKey returned error: %v", err)

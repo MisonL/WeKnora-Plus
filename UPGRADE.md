@@ -15,7 +15,7 @@ image-only rollback: revert the image tags and restart the app/UI containers.
    - Object storage prefix used by the deployment (documents, images, exports).
    - Vector store / retrieval index, if it is not rebuilt from the database.
    - Redis / Asynq queues and any in-flight task records.
-   - `/opt/nora/.env`, compose files, `config/`, prompt templates, and model
+   - `<deploy-root>/.env`, compose files, `config/`, prompt templates, and model
      configuration.
    - All encryption keys: `SYSTEM_AES_KEY`, tenant keys, JWT signing keys, and
      IM credential keys. Losing these makes encrypted rows unreadable even with
@@ -60,7 +60,7 @@ member access to restricted libraries) and 000150 (the `im_contact_labels`
 table for operator remarks on channel senders). SQLite mirrors are 062–065.
 No existing column is rewritten and no stored value changes meaning.
 
-- Before deploy: back up `/opt/nora/.env`, the PostgreSQL database, and record
+- Before deploy: back up `<deploy-root>/.env`, the PostgreSQL database, and record
   the current r39 image tags/digests and DB version 146/061.
 - Upgrade: change `NORA_IMAGE_TAG`/`NORA_UI_IMAGE_TAG`, then
   `bin/nora-up.sh up -d --no-deps app frontend`. Migrations run at boot.
@@ -84,7 +84,7 @@ r34 changes branding, release identity, CI, Helm overlays, license packaging,
 and deployment defaults. It does not add migrations or change database write
 semantics.
 
-- Before deploy: back up `/opt/nora/.env` and record the current r33 image
+- Before deploy: back up `<deploy-root>/.env` and record the current r33 image
   tags/digests.
 - Upgrade: change `NORA_IMAGE_TAG` and `NORA_UI_IMAGE_TAG`, then
   `bin/nora-up.sh up -d --no-deps app frontend`. `DOCREADER_IMAGE` stays
@@ -103,7 +103,7 @@ probe propagation, desktop updater verification, installer and release-pipeline
 hardening). It does not add migrations or change database write semantics; the
 schema stays at 142.
 
-- Before deploy: back up `/opt/nora/.env` and record the current r34 image
+- Before deploy: back up `<deploy-root>/.env` and record the current r34 image
   tags/digests.
 - Upgrade: change `NORA_IMAGE_TAG` and `NORA_UI_IMAGE_TAG`, then
   `bin/nora-up.sh up -d --no-deps app frontend`. `DOCREADER_IMAGE` stays
@@ -122,7 +122,7 @@ attachment failure text, desktop data/path/updater hardening, release-pipeline
 fixes). It does not add migrations or change database write semantics; the
 schema stays at 142.
 
-- Before deploy: back up `/opt/nora/.env` and record the current r35 image
+- Before deploy: back up `<deploy-root>/.env` and record the current r35 image
   tags/digests.
 - Upgrade: change `NORA_IMAGE_TAG` and `NORA_UI_IMAGE_TAG`, then
   `bin/nora-up.sh up -d --no-deps app frontend`. `DOCREADER_IMAGE` stays
@@ -140,7 +140,7 @@ r37 adds migrations 000143 (`password_reset_tokens`) and 000144
 default. The r36 image never references either, so it runs unchanged on the
 migrated schema.
 
-- Before deploy: back up `/opt/nora/.env`, record the current r36 image
+- Before deploy: back up `<deploy-root>/.env`, record the current r36 image
   tags/digests, and take a database dump (the app applies migrations on start;
   the dump is the cheap insurance for the first r37 boot).
 - Upgrade: change `NORA_IMAGE_TAG` and `NORA_UI_IMAGE_TAG`, then
@@ -171,7 +171,7 @@ know (`no migration found for version 146` / SQLite 61) and aborts startup;
 and r39 encrypts the legacy web-search API key / proxy URL, which r38 reads
 as plaintext. A rollback therefore needs the steps below.
 
-- **Before deploy:** back up `/opt/nora/.env`, record the current r38 image
+- **Before deploy:** back up `<deploy-root>/.env`, record the current r38 image
   tags/digests, and take a database dump (the app applies migrations on start).
 - **Upgrade:** change `NORA_IMAGE_TAG` and `NORA_UI_IMAGE_TAG`, then
   `bin/nora-up.sh up -d --no-deps app frontend`. Watch the app log for
