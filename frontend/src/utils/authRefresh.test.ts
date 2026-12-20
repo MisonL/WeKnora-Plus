@@ -1291,3 +1291,44 @@ test('generation-tagged end and replace events distinguish old sessions from thi
   stopEnded()
   stopReplaced()
 })
+
+// r42 final-review A P2-1: a session that arrives without a marker write —
+// the legacy localStorage session migrated in place by migrateLegacySession —
+// must still take part in the generation protocol, or a later sign-in in
+// another tab leaves it showing the old user while the cookie jar already
+// belongs to the new one.
+test('activating a marker-less session claims a generation so later sign-ins notify it', async () => {
+  const { store, dispatchStorage } = installBrowser()
+  const {
+    claimOrAdoptActiveSessionGen,
+    onSessionReplaced,
+    SESSION_MARKER_KEY,
+  } = await import('./authSessionCoordination.ts')
+  let replaced = 0
+  const stopReplaced = onSessionReplaced(() => { replaced += 1 })
+  // /auth/me confirmed the cookie session; the migration wrote no marker.
+  claimOrAdoptActiveSessionGen()
+  assert.ok(store[SESSION_MARKER_KEY].startsWith('active:1:'), 'the tab claims generation 1')
+  // Another tab signs in and the shared cookie jar moves to it.
+  store[SESSION_MARKER_KEY] = 'active:2:other-tab'
+  dispatchStorage(SESSION_MARKER_KEY, 'active:2:other-tab')
+  assert.equal(replaced, 1, 'the replaced notification reaches the migrated tab')
+  stopReplaced()
+})
+
+test('claiming a generation never rewrites an active marker or resurrects an ended one', async () => {
+  const { store } = installBrowser()
+  const {
+    claimOrAdoptActiveSessionGen,
+    SESSION_MARKER_KEY,
+  } = await import('./authSessionCoordination.ts')
+  store[SESSION_MARKER_KEY] = 'active:7:other-tab'
+  claimOrAdoptActiveSessionGen()
+  assert.equal(store[SESSION_MARKER_KEY], 'active:7:other-tab', 'another tab’s session is adopted, not rewritten')
+  store[SESSION_MARKER_KEY] = 'ended:3:past-logout'
+  claimOrAdoptActiveSessionGen()
+  assert.equal(store[SESSION_MARKER_KEY], 'ended:3:past-logout', 'an ended marker is never resurrected')
+  store[SESSION_MARKER_KEY] = 'ending:1700000000000:3:logout-op'
+  claimOrAdoptActiveSessionGen()
+  assert.equal(store[SESSION_MARKER_KEY], 'ending:1700000000000:3:logout-op', 'a pending logout marker is left untouched')
+})

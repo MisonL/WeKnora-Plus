@@ -34,7 +34,7 @@ func TestValidateOSSRoleAuth(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := ValidateOSSRoleAuth(tc.roleARN, tc.session, tc.stsHost, tc.policy, tc.expiration)
+			err := ValidateOSSRoleAuth(OSSAuthTypeRAMRoleARN, tc.roleARN, tc.session, tc.stsHost, tc.policy, tc.expiration)
 			if tc.wantErr {
 				require.Error(t, err)
 				return
@@ -42,6 +42,10 @@ func TestValidateOSSRoleAuth(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+
+	err := ValidateOSSRoleAuth(OSSAuthTypeECSRAMRole, "", "", "", "", 0)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "auth_type=ecs_ram_role")
 }
 
 func TestOSSEngineConfigValidateForTenantWrite(t *testing.T) {

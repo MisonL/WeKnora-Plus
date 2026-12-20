@@ -154,7 +154,7 @@ func NewFileServiceFromStorageConfig(
 			return nil, p, fmt.Errorf("incomplete oss config")
 		}
 		authType := types.NormalizeOSSAuthType(sec.OSS.AuthType)
-		if (authType == types.OSSAuthTypeRAMRoleARN || authType == types.OSSAuthTypeECSRAMRole) && source != types.StorageBackendSourceEnv {
+		if types.IsOSSRoleAuthType(authType) && source != types.StorageBackendSourceEnv {
 			return nil, p, fmt.Errorf("%w: oss role authentication is only allowed on the environment storage backend", ErrStorageRoleNotAllowed)
 		}
 		if authType == types.OSSAuthTypeECSRAMRole {

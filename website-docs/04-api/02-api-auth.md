@@ -4,6 +4,17 @@
 
 除特别标注外，本组接口在认证中间件之后仅要求“已登录”（无角色下限）。免认证接口见各条目。
 
+### 会话传输（r42 起）
+
+Web 主站登录后不再把令牌交给页面脚本：登录、刷新与 OIDC 兑换响应通过 `Set-Cookie` 下发
+`weknora_access_token`（Path `/`，HttpOnly，SameSite=Lax，24 小时）与
+`weknora_refresh_token`（Path `/api/v1/auth`，HttpOnly，SameSite=Lax，7 天），页面以 cookie
+访问 `/api/*`。客户端用请求头 `X-WeKnora-Session-Transport: cookie`（浏览器主站）或
+`bearer`（桌面 shell / CLI）声明传输方式；声明 `cookie` 时响应体不再包含 `token` /
+`refresh_token`，声明 `bearer` 时不种 cookie。携带 cookie 的非安全方法请求（POST / PUT /
+DELETE）必须同源：浏览器会自动携带 `Origin`，跨站请求返回 403。桌面 shell 与 CLI 继续使用
+Bearer 令牌，行为不变。
+
 ## 认证（/api/v1/auth）
 
 ### POST /api/v1/auth/register
@@ -43,6 +54,20 @@ curl -X POST $BASE/api/v1/auth/register -H 'Content-Type: application/json' \
 ```bash
 curl -X POST $BASE/api/v1/auth/register-by-invite -H 'Content-Type: application/json' \
   -d '{"token":"<invite_token>","email":"a@ex.com","username":"alice","password":"secret123"}'
+```
+
+### POST /api/v1/auth/registration-code
+
+用途：匿名申请注册邮箱一次性验证码。免认证，与注册接口共用匿名 IP 限流桶（30 次/分钟）。Handler: `internal/handler/auth_registration_otp.go`
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `email` | string | 是 | 邮箱 |
+
+响应：200 `{"success":true,"message":"If the address is eligible, a verification code has been sent"}`。格式有效的地址恒返回同一文案（已注册、被限频或开关关闭都一样，避免枚举账号状态）；格式错误返回 400。验证码为 6 位数字，10 分钟有效；同一地址 60 秒冷却、滚动 1 小时最多 5 次。开关为系统设置 `auth.registration_otp`；启用后 `register` 与 `register-by-invite` 的请求体需增加 `otp` 字段。
+
+```bash
+curl -X POST $BASE/api/v1/auth/registration-code -H 'Content-Type: application/json' -d '{"email":"a@ex.com"}'
 ```
 
 ### POST /api/v1/auth/invitations/lookup
@@ -148,10 +173,35 @@ curl "$BASE/api/v1/auth/oidc/url?redirect_uri=https://app.example.com/callback"
 
 查询参数：`code`、`state`、`error`、`error_description`（均由 OIDC 提供方带回）。
 
-响应：302 重定向到前端，成功携带 `#oidc_result=<base64url>`，失败携带 `#oidc_error=...`。
+响应：302 重定向到前端，成功携带 `#oidc_result=<base64url>`（内含一次性 `handoff`，SPA 通过 `POST /api/v1/auth/oidc/exchange` 兑换会话），失败携带 `#oidc_error=...`。
 
 ```bash
 curl -i "$BASE/api/v1/auth/oidc/callback?code=xxx&state=yyy"
+```
+
+### POST /api/v1/auth/oidc/exchange
+
+用途：用 OIDC 回调片段里的一次性 `handoff` 换取会话（r42 起回调不再直接交付令牌）。免认证；要求同源（浏览器 `Origin`），每个 handoff 只能兑换一次、2 分钟过期。Handler: `internal/handler/auth_oidc_handoff.go`
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `handoff` | string | 是（`binding:"required"`） | 回调片段中 `handoff` 字段的值 |
+
+响应：200，同 Login；声明 cookie 传输时通过 Set-Cookie 下发会话且响应体不含 token。无效或已兑换的 handoff 返回 401，存储不可用（如未配置共享 Redis 的多副本）返回 503。
+
+```bash
+curl -X POST $BASE/api/v1/auth/oidc/exchange -H 'Content-Type: application/json' \
+  -H 'Origin: https://app.example.com' -d '{"handoff":"<handoff>"}'
+```
+
+### GET /api/v1/auth/session
+
+用途：匿名探测会话状态。免认证，恒返回 200；供 SPA 启动时判断登录态，不触发 401 刷新路径。Handler: `internal/handler/auth.go`
+
+响应：200 `{"success":true,"authenticated":bool,"refreshable":bool}`。`authenticated` 表示当前请求持有有效访问令牌（Bearer 头或 HttpOnly access cookie）；`refreshable` 仅在未认证且携带 refresh cookie 时为 true，提示客户端可以发起一次 cookie 刷新。
+
+```bash
+curl $BASE/api/v1/auth/session
 ```
 
 ### POST /api/v1/auth/refresh
@@ -160,9 +210,9 @@ curl -i "$BASE/api/v1/auth/oidc/callback?code=xxx&state=yyy"
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `refreshToken` | string | 是（`binding:"required"`） | refresh token |
+| `refreshToken` | string | 否 | refresh token。cookie 会话（`X-WeKnora-Session-Transport: cookie`）可省略，服务端改用 `weknora_refresh_token` cookie 并要求同源；body 为空在 cookie 会话下是正常形态 |
 
-响应：200 `{"success":true,"access_token":"...","refresh_token":"..."}`
+响应：200。legacy body 令牌流程返回 `{"success":true,"access_token":"...","refresh_token":"..."}`；cookie 会话（请求带 cookie 或声明 cookie 传输）只返回 `{"success":true,"message":"Token refreshed successfully"}`，新令牌仅写入 Set-Cookie。刷新失败返回 401 且不清除 cookie（避免并发刷新中失败方清掉成功方刚写入的新会话）
 
 限流：refresh 有独立按 IP 桶（120 次/分钟），与 login 的 30 次/分钟互不占用；超限返回 429（带 `Retry-After`）。两者分开计费意味着登录尝试不会耗掉换签额度，但同一出口 IP（NAT/代理后的一群用户）仍共享这 120 次额度，用尽后该地址的所有换签都会 429——客户端应把 429 视为可重试并保留会话，等待 `Retry-After` 后重试，而不是登出。
 
@@ -182,7 +232,7 @@ curl $BASE/api/v1/auth/validate -H "Authorization: Bearer $TOKEN"
 
 ### POST /api/v1/auth/logout
 
-用途：登出（失效当前 token）。需登录。无请求体。Handler: `internal/handler/auth.go`
+用途：登出（失效当前会话）。免认证：handler 自行校验 Bearer 头、access cookie 与 refresh cookie（无效令牌或被会话代围栏挡下的凭据继续尝试下一个候选），恒清除两个会话 cookie；后端撤销失败返回 503 并保留未落定状态供客户端重试。无请求体。Handler: `internal/handler/auth.go`
 
 响应：200 `{"success":true,"message":"Logout successful"}`
 

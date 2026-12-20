@@ -1,6 +1,6 @@
 # 会话凭据迁至 HttpOnly cookie 与 SPA CSP（script-src）
 
-- 状态：implemented（待发版）
+- 状态：implemented（随 r42 发布）
 - 日期：2026-12-17
 - 关联：待办 #4；CHANGELOG [Unreleased] Known Issues（localStorage token / 无 script-src）
 
@@ -315,3 +315,7 @@ access / refresh token 存 localStorage（`weknora_token` / `weknora_refresh_tok
   无谓地吊销并发会话；围栏只针对结果未知的 `ending:`。`/auth/oidc/exchange` 的
   兑换在 bump 后重新铸造令牌对（而非复用回调暂存的令牌），确保新 cookie 的代
   一定是 bump 后的代——暂存对铸造于 bump 前，复用会让围栏对它失效。
+- Web Locks 只在安全上下文存在（HTTPS 或 localhost）：纯 HTTP 部署（例如默认
+  `APP_SCHEME=http` 的内网 compose）可以正常登录，但 access cookie 过期（24h）
+  或请求 401 后不会自动续期，浏览器会回到登录页；r41 及更早在该部署下用
+  localStorage refresh token 续期。需要跨天保持登录的部署应提供 HTTPS 入口。

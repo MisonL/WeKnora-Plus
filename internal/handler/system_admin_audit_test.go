@@ -318,3 +318,41 @@ func TestEmitAdminAudit_LogErrorIsSwallowed(t *testing.T) {
 		t.Fatalf("expected the audit attempt to be observed even on Log error, got %d entries", len(svc.entries))
 	}
 }
+
+// TestEmitAdminAudit_KeepsFieldsThatOnlyLookAddressShaped pins the r42 final
+// review narrowing: mail.ParseAddress also accepts domain-less forms such as
+// "alice@corp", so the value-shape filter must not discard ordinary
+// identifiers that merely contain an @. Keys that name an address field are
+// still dropped regardless of the value shape.
+func TestEmitAdminAudit_KeepsFieldsThatOnlyLookAddressShaped(t *testing.T) {
+	svc := &capturingAuditService{}
+	h := newSystemHandlerWithAudit(svc)
+
+	h.emitAdminAudit(
+		withActor("u-actor"),
+		types.AuditActionSystemUserCreated,
+		&types.User{ID: "u-target", Username: "alice@corp"},
+		map[string]any{
+			"target_username": "alice@corp",
+			"target_email":    "alice@corp",
+			"nested":          map[string]any{"keep": "alice@corp"},
+		},
+	)
+	if len(svc.entries) != 1 {
+		t.Fatalf("expected exactly 1 audit row, got %d", len(svc.entries))
+	}
+	var roundTrip map[string]any
+	if err := json.Unmarshal([]byte(svc.entries[0].Details), &roundTrip); err != nil {
+		t.Fatalf("details must stay valid JSON, got %q (err=%v)", svc.entries[0].Details, err)
+	}
+	if roundTrip["target_username"] != "alice@corp" {
+		t.Fatalf("a domain-less mailbox-shaped username was dropped: %v", roundTrip)
+	}
+	if _, present := roundTrip["target_email"]; present {
+		t.Fatalf("an email-named key must still be dropped: %v", roundTrip)
+	}
+	nested, _ := roundTrip["nested"].(map[string]any)
+	if nested == nil || nested["keep"] != "alice@corp" {
+		t.Fatalf("a container holding only a mailbox-shaped non-address was dropped: %v", roundTrip)
+	}
+}

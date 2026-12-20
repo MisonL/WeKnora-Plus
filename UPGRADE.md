@@ -48,13 +48,28 @@ stored value changes meaning, and the r41 image never reads the table.
   recreate `app frontend`; migration 000151 runs at boot. Verify
   `/system/info` reports DB 151, and that the web portal signs in with the
   session cookie and serves its Content-Security-Policy header.
-- Rollback to r41 is image-only: the schema is additive and the previous
-  image ignores the new table. Do not drop `registration_email_otps` during
-  an incident; leave it in place.
+- Rolling back to r41 is not an image-only swap. The database is at 151 and
+  the migration runner in the r41 image only knows up to 150, so the r41
+  process refuses to start against that schema. Either restore the
+  pre-upgrade dump (database back to 150) and then run the r41 images, or, for
+  an emergency image swap, keep the 151 schema, start the r41 images with
+  `AUTO_MIGRATE=false`, and leave `registration_email_otps` in place (r41
+  never reads it). Re-upgrading with `AUTO_MIGRATE=true` picks the schema up
+  unchanged. `scripts/validate-release.sh --rollback weknora-plus-v0.9.1-r41`
+  reports the migration difference and stops; the image-only default does not
+  apply here.
 - No new environment variable is required. `OSS_AUTH_TYPE=ecs_ram_role`
   with the `OSS_ECS_ROLE_NAME`/`OSS_ROLE_ARN`/`OSS_IMDS_*`/`OSS_STS_*`
   variables is optional; deployments without them keep their current
   storage credentials.
+- Browser sessions coordinate token refreshes through the Web Locks API,
+  which exists only in secure contexts: serve the web portal over HTTPS (or
+  from `localhost`). On a plain-HTTP deployment the portal still signs in,
+  but when the access cookie expires (24 hours) or a request returns 401 the
+  browser sends the user back to the sign-in page instead of refreshing
+  silently — r41 renewed from the stored refresh token in that setup. Give
+  such deployments an HTTPS entry point if users must stay signed in across
+  days.
 
 ## r41 (post-r40 review fixes) — image-only rollback
 

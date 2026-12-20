@@ -45,9 +45,9 @@ let endedInThisPage = false
 // sign-in's own start state are accounted for and do not reject it.
 let foreignEndSignal = ''
 // This tab's current session generation. Established when this tab records a
-// session (recordMutation) or adopts one established elsewhere
-// (adoptActiveSessionGen); `null` means this tab has not tied itself to a
-// generation yet.
+// session (recordMutation) or claims/adopts one when activating a session
+// (claimOrAdoptActiveSessionGen); `null` means this tab has not tied itself
+// to a generation yet.
 let myGen: number | null = null
 
 type MarkerPhase = 'active' | 'ending' | 'ended'
@@ -211,14 +211,36 @@ export function foreignNewerSessionActive(): boolean {
   }
 }
 
-/** Track the generation of a session this tab adopts (established elsewhere). */
-export function adoptActiveSessionGen(): void {
+/**
+ * Tie this tab to the shared session generation when it activates a session.
+ *
+ * A sign-in through withSessionMutation('replace') has already written
+ * `active:<gen>`, so this tab only adopts that generation. A session that
+ * arrived without a marker write — the legacy localStorage session upgraded in
+ * place by migrateLegacySession, or a cookie that outlived the marker — has no
+ * generation to adopt; the tab claims the next one and writes its own
+ * `active:` marker, so a later sign-in in another tab moves the generation
+ * past this tab's and the replaced notification reaches this tab too. An ended
+ * or pending marker is left untouched (a late /auth/me must not resurrect a
+ * session another tab ended), and an active marker written by another tab is
+ * adopted, never rewritten.
+ */
+export function claimOrAdoptActiveSessionGen(): void {
   if (isDesktopShell()) return
   try {
-    const info = parseMarker(readSessionMarker())
-    if (info && info.phase === 'active' && info.gen !== null) {
+    const raw = readSessionMarker()
+    const info = parseMarker(raw)
+    if (info !== null && info.phase === 'active' && info.gen !== null) {
       myGen = info.gen
+      return
     }
+    if (info !== null && info.phase !== 'active') return
+    // Empty storage, or an active marker in the untagged legacy shape (no
+    // generation yet): claim the next generation so this tab takes part in
+    // later replaced notifications.
+    myGen = (info !== null && info.gen !== null ? info.gen : (myGen ?? 0)) + 1
+    localStorage.setItem(SESSION_MARKER_KEY, `active:${myGen}:${randomId()}`)
+    endedInThisPage = false
   } catch {
     // Unreadable storage: nothing to adopt; mutation paths fail closed.
   }
@@ -304,7 +326,7 @@ function handleMarkerEvent(event: StorageEventLike): void {
     // still knows the session IT established (myGen), which is what lets its
     // own late local cleanup recognize "a newer session exists, stay away"
     // deterministically. Adoption happens only when this tab itself
-    // establishes a session (recordMutation / adoptActiveSessionGen).
+    // establishes a session (recordMutation / claimOrAdoptActiveSessionGen).
     if (info.gen !== null && myGen !== null && info.gen > myGen) {
       notify(replacedListeners)
     }

@@ -11,7 +11,12 @@ import (
 type RegistrationEmailOTPRepository interface {
 	IssueForAddress(ctx context.Context, row *types.RegistrationEmailOTP) (bool, error)
 	GetByAddressHash(ctx context.Context, addressHash string) (*types.RegistrationEmailOTP, error)
-	RecordFailedAttempt(ctx context.Context, id string, at time.Time) error
+	// VerifyAttempt compares the submitted code against the address's active
+	// challenge and records a failed attempt in the same transaction, under
+	// the challenge row lock, so concurrent requests cannot each pass the
+	// attempt-budget check on a stale counter. It returns the challenge ID
+	// only when verify accepts the code.
+	VerifyAttempt(ctx context.Context, addressHash string, at time.Time, verify func(salt, codeHash string) bool) (string, bool, error)
 	RetireIfActive(ctx context.Context, id string, at time.Time) error
 	DeleteExpired(ctx context.Context, before time.Time) error
 }

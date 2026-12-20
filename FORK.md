@@ -23,9 +23,9 @@ git branch -d nora/<topic>
 
 **`main` 的职责**：上游的镜像 + 已合入的 fork 结果。`main` 上不留半成品，工作树保持干净——否则 `git merge --ff-only upstream/main` 会被未提交改动挡住。
 
-**发布锚点是 tag，不是分支**：`weknora-plus-v<上游版本>-r<序号>`（git tag 与镜像 tag 同名），当前 `weknora-plus-v0.9.1-r40`。r34 及以前的历史格式 `v0.9.1-oss-sts-rN` 和 `nora-v0.9.0-rN` 只读保留，不再新增。tag 必须推到 `origin` 和 `gitlab`。任何时候都能用 `git diff weknora-plus-v0.9.1-r40..main` 看"当前发布包含什么、本地多出什么"。
+**发布锚点是 tag，不是分支**：`weknora-plus-v<上游版本>-r<序号>`（git tag 与镜像 tag 同名），当前 `weknora-plus-v0.9.1-r42`。r34 及以前的历史格式 `v0.9.1-oss-sts-rN` 和 `nora-v0.9.0-rN` 只读保留，不再新增。tag 必须推到 `origin` 和 `gitlab`。任何时候都能用 `git diff weknora-plus-v0.9.1-r42..main` 看"当前发布包含什么、本地多出什么"。
 
-**发布身份文件**：`VERSION` 保存上游基线（`0.9.1`），`UPSTREAM_COMMIT` 保存上游基线 commit（`2936e4404...`），`RELEASE_TAG` 保存完整发布 tag（`weknora-plus-v0.9.1-r40`）。`scripts/get_version.sh` 从这三个文件生成 `RELEASE_VERSION`（去掉 `weknora-plus-v` 前缀）、完整 40 位 `COMMIT_ID` 和 OCI/ldflags 参数；不要手工改 `VERSION` 来冒充发布版本。
+**发布身份文件**：`VERSION` 保存上游基线（`0.9.1`），`UPSTREAM_COMMIT` 保存上游基线 commit（`2936e4404...`），`RELEASE_TAG` 保存完整发布 tag（`weknora-plus-v0.9.1-r42`）。`scripts/get_version.sh` 从这三个文件生成 `RELEASE_VERSION`（去掉 `weknora-plus-v` 前缀）、完整 40 位 `COMMIT_ID` 和 OCI/ldflags 参数；不要手工改 `VERSION` 来冒充发布版本。
 
 **候选与提升**：staging 候选 tag 为 `weknora-plus-v0.9.1-r40-rc.1`，镜像嵌入最终身份 r40；验证通过后把同一 digest 重标记为 `weknora-plus-v0.9.1-r40`，不重建。候选失败改代码用 rc.2；整个 r40 未上生产则 r40 不复用，下一次从 r41 开始。已发布的 tag 和镜像 tag 永不重指。
 
@@ -95,7 +95,7 @@ git config merge.conflictstyle zdiff3  # 冲突块带公共祖先，便于分辨
 
 ## 四、发布流程
 
-镜像 `weknora-app:weknora-plus-v<上游版本>-r<N>`。compose 里统一写 `${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r40}`，发新版只需在部署根目录的 `.env` 设 `NORA_IMAGE_TAG`，不改 compose。`RELEASES.md` 是追加式发布台账，记录 tag、commit、镜像 digest、上游基线和数据库版本；`scripts/validate-release.sh` 在打 tag 前校验 tag 规则、rN 单调、RELEASE_TAG/VERSION 一致和迁移差异。
+镜像 `weknora-app:weknora-plus-v<上游版本>-r<N>`。compose 里统一写 `${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r42}`，发新版只需在部署根目录的 `.env` 设 `NORA_IMAGE_TAG`，不改 compose。`RELEASES.md` 是追加式发布台账，记录 tag、commit、镜像 digest、上游基线和数据库版本；`scripts/validate-release.sh` 在打 tag 前校验 tag 规则、rN 单调、RELEASE_TAG/VERSION 一致和迁移差异。
 
 **部署重建必须显式 tag 并核对 commit。** `scripts/build_images.sh` 与 `make docker-build-*` 的镜像 tag 都可用 `IMAGE_TAG`/`DOCKER_TAG` 覆盖（默认 `latest`）。部署 overlay 钉具体 tag 且 `pull_policy: never`，重建后若只更新了 `latest`，overlay 会静默继续运行旧镜像。流程：设 `IMAGE_TAG=weknora-plus-v<上游版本>-r<N>-<短commit>` 构建 → 改 overlay/.env 指向该 tag → `up -d app frontend` → 用 `/system/info` 核对 `commit_id` 等于构建时的完整 SHA 才算生效。未打新 rN 的 commit 级镜像只用于 staging；生产发布仍走完整 tag 流程（`RELEASE_TAG` 身份与台账一致）。
 

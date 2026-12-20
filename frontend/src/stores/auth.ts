@@ -15,7 +15,7 @@ import { useOrganizationStore } from '@/stores/organization'
 import { createSequencedRefresh } from '@/stores/sequencedRefresh'
 import { invalidateAuthRefresh } from '@/utils/authRefresh'
 import {
-  adoptActiveSessionGen,
+  claimOrAdoptActiveSessionGen,
   foreignNewerSessionActive,
   genSuperseded,
   onSessionEnded,
@@ -254,9 +254,12 @@ export const useAuthStore = defineStore('auth', () => {
     // every /auth/me rewrite the marker, breaking other tabs' in-flight
     // refreshes and resurrecting an ended marker after a late /auth/me.
     // What this activation DOES record is which session generation this tab
-    // now holds (adopting the marker written by the sign-in that established
-    // it), so later logout events can tell this session from older ones.
-    adoptActiveSessionGen()
+    // now holds: it adopts the marker written by the sign-in that established
+    // the session, and — for a session that arrived without a marker write
+    // (legacy session migrated in place, or a cookie that outlived the marker)
+    // — claims the next generation and writes its own active marker, so later
+    // sign-ins in other tabs notify this tab as replaced.
+    claimOrAdoptActiveSessionGen()
     try {
       localStorage.removeItem('weknora_token')
       localStorage.removeItem('weknora_refresh_token')

@@ -493,3 +493,39 @@ func (s failingECSCredentialSource) GetCredentials() (stsCredentialResult, error
 func (s *fakeECSCredentialSource) GetCredentials() (stsCredentialResult, error) {
 	return s.result, nil
 }
+
+// The IMDSv1 opt-in is read in newECSIMDSCredentialSourceFromEnv, not by the
+// per-source constructor the other tests exercise: pin that the environment
+// default keeps v1 disabled unless OSS_IMDS_ALLOW_V1 is exactly "true".
+func TestECSIMDSEnvFactoryRequiresExplicitV1Enablement(t *testing.T) {
+	var credentialCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == ecsIMDSTokenPath {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		credentialCalls.Add(1)
+		writeECSCredentials(t, w, time.Now().Add(time.Hour))
+	}))
+	defer server.Close()
+
+	t.Setenv("OSS_IMDS_ENDPOINT", server.URL)
+	t.Setenv("OSS_ECS_ROLE_NAME", "role-a")
+
+	for _, value := range []string{"", "false", "1", "yes"} {
+		t.Setenv("OSS_IMDS_ALLOW_V1", value)
+		source, err := newECSIMDSCredentialSourceFromEnv()
+		require.NoError(t, err)
+		_, err = source.GetCredentials()
+		require.ErrorContains(t, err, "ECS metadata v2 token request failed")
+		assert.Zero(t, credentialCalls.Load(),
+			"OSS_IMDS_ALLOW_V1=%q must not enable the v1 fallback", value)
+	}
+
+	t.Setenv("OSS_IMDS_ALLOW_V1", "true")
+	source, err := newECSIMDSCredentialSourceFromEnv()
+	require.NoError(t, err)
+	_, err = source.GetCredentials()
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, credentialCalls.Load(), "an explicit true enables the v1 fallback")
+}

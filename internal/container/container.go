@@ -1387,7 +1387,7 @@ func migrateLegacyStorageBackends(db *gorm.DB) {
 					// workspace legacy config win here would silently downgrade the
 					// row to static credentials and drop the STS identity.
 					var desired *types.StorageBackend
-					if authType := types.NormalizeOSSAuthType(existing.Config.AuthType); authType == types.OSSAuthTypeRAMRoleARN || authType == types.OSSAuthTypeECSRAMRole {
+					if types.IsOSSRoleAuthType(existing.Config.AuthType) {
 						desired = types.StorageBackendFromEnvironment(tenant.ID)
 					} else {
 						desired = types.StorageBackendFromLegacy(tenant.ID, provider, legacy)

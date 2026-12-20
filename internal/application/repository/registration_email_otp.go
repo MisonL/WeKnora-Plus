@@ -75,15 +75,51 @@ func (r *registrationEmailOTPRepository) GetByAddressHash(
 	return &row, nil
 }
 
-func (r *registrationEmailOTPRepository) RecordFailedAttempt(
-	ctx context.Context, id string, at time.Time,
-) error {
-	return r.db.WithContext(ctx).Model(&types.RegistrationEmailOTP{}).
-		Where("id = ? AND consumed_at IS NULL AND expires_at > ? AND attempt_count < ?", id, at, types.RegistrationEmailOTPMaxAttempts).
-		Updates(map[string]interface{}{
-			"attempt_count": gorm.Expr("attempt_count + 1"),
-			"consumed_at":   gorm.Expr("CASE WHEN attempt_count + 1 >= ? THEN ? ELSE consumed_at END", types.RegistrationEmailOTPMaxAttempts, at),
-		}).Error
+// VerifyAttempt compares the candidate code against the address's active
+// challenge and records a failed attempt in the same transaction, under the
+// challenge row lock (SELECT ... FOR UPDATE). The read, the budget decision
+// and the increment are therefore one atomic step: concurrent requests cannot
+// each pass the attempt-budget check on a stale counter. The challenge ID is
+// returned only when verify accepts the code.
+func (r *registrationEmailOTPRepository) VerifyAttempt(
+	ctx context.Context, addressHash string, at time.Time,
+	verify func(salt, codeHash string) bool,
+) (string, bool, error) {
+	challengeID := ""
+	verified := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row types.RegistrationEmailOTP
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("address_hash = ?", addressHash).Take(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if row.ConsumedAt != nil || !at.Before(row.ExpiresAt) ||
+			row.AttemptCount >= types.RegistrationEmailOTPMaxAttempts {
+			return nil
+		}
+		if !verify(row.CodeSalt, row.CodeHash) {
+			// The counter is incremented with the read value as an optimistic
+			// guard so a backend without real row locks (SQLite) still lets
+			// exactly one writer advance it.
+			return tx.Model(&types.RegistrationEmailOTP{}).
+				Where("id = ? AND consumed_at IS NULL AND attempt_count = ?", row.ID, row.AttemptCount).
+				Updates(map[string]interface{}{
+					"attempt_count": gorm.Expr("attempt_count + 1"),
+					"consumed_at":   gorm.Expr("CASE WHEN attempt_count + 1 >= ? THEN ? ELSE consumed_at END", types.RegistrationEmailOTPMaxAttempts, at),
+				}).Error
+		}
+		verified = true
+		challengeID = row.ID
+		return nil
+	})
+	if err != nil {
+		return "", false, err
+	}
+	return challengeID, verified, nil
 }
 
 func (r *registrationEmailOTPRepository) RetireIfActive(

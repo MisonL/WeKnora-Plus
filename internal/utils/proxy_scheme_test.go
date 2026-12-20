@@ -56,3 +56,34 @@ func TestIsTrustedProxyAddr(t *testing.T) {
 		}
 	}
 }
+
+func TestIsTrustedProxyAddrHonorsTrustedProxiesEnv(t *testing.T) {
+	t.Setenv("WEKNORA_TRUSTED_PROXIES", "100.64.0.0/10, 2001:db8::/32, 192.0.2.7")
+	for addr, want := range map[string]bool{
+		"100.64.1.2:1234":   true,
+		"[2001:db8::5]:443": true,
+		"192.0.2.7:8080":    true,
+		"10.0.0.1:80":       false, // the configured list replaces the defaults
+		"127.0.0.1:1":       false,
+		"8.8.8.8:53":        false,
+	} {
+		if got := IsTrustedProxyAddr(addr); got != want {
+			t.Fatalf("IsTrustedProxyAddr(%q) = %v, want %v", addr, got, want)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "100.64.1.2:1234"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	if !TrustedProxyHTTPS(req) {
+		t.Fatal("a listed proxy range must be trusted for X-Forwarded-Proto")
+	}
+}
+
+func TestIsTrustedProxyAddrExplicitEmptyTrustsNoProxy(t *testing.T) {
+	t.Setenv("WEKNORA_TRUSTED_PROXIES", "")
+	for _, addr := range []string{"127.0.0.1:1", "10.0.0.1:80", "100.64.1.2:1"} {
+		if IsTrustedProxyAddr(addr) {
+			t.Fatalf("IsTrustedProxyAddr(%q) = true, want false with an explicit empty list", addr)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -158,4 +159,49 @@ func TestRegistrationOTPRepositoryIssueSupersedesAndCapsConcurrently(t *testing.
 type issueResult struct {
 	allowed bool
 	err     error
+}
+
+func TestRegistrationOTPVerifyAttemptEnforcesBudgetUnderConcurrency(t *testing.T) {
+	db := registrationOTPTestDB(t)
+	repo := NewRegistrationEmailOTPRepository(db)
+	at := time.Now()
+	addressHash := secutils.HashRegistrationOTPAddress("budget@example.com")
+	challenge := registrationOTPChallenge(addressHash, "budget-challenge", at)
+	require.NoError(t, db.Create(challenge).Error)
+
+	var comparisons int64
+	start := make(chan struct{})
+	errs := make(chan error, 12)
+	var wait sync.WaitGroup
+	for range 12 {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			<-start
+			_, ok, err := repo.VerifyAttempt(context.Background(), addressHash, at,
+				func(_, _ string) bool {
+					atomic.AddInt64(&comparisons, 1)
+					return false
+				})
+			if err != nil {
+				errs <- err
+				return
+			}
+			if ok {
+				errs <- fmt.Errorf("a wrong code was accepted")
+			}
+		}()
+	}
+	close(start)
+	wait.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	require.EqualValues(t, types.RegistrationEmailOTPMaxAttempts, atomic.LoadInt64(&comparisons),
+		"concurrent wrong guesses must not exceed the attempt budget")
+	var saved types.RegistrationEmailOTP
+	require.NoError(t, db.First(&saved, "id = ?", challenge.ID).Error)
+	require.Equal(t, types.RegistrationEmailOTPMaxAttempts, saved.AttemptCount)
+	require.NotNil(t, saved.ConsumedAt)
 }

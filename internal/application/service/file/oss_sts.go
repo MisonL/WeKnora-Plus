@@ -655,7 +655,7 @@ func validateOSSAuthConfig(cfg OSSAuthConfig) error {
 		if strings.TrimSpace(cfg.AccessKey) == "" || strings.TrimSpace(cfg.SecretKey) == "" {
 			return errors.New("caller OSS access key and secret key are required to assume the role")
 		}
-		return types.ValidateOSSRoleAuth(cfg.RoleARN, cfg.SessionName, cfg.STSEndpoint, cfg.Policy, cfg.Expiration)
+		return types.ValidateOSSRoleAuth(ossAuthTypeRAMRoleARN, cfg.RoleARN, cfg.SessionName, cfg.STSEndpoint, cfg.Policy, cfg.Expiration)
 	case ossAuthTypeECSRAMRole:
 		if strings.TrimSpace(cfg.AccessKey) != "" || strings.TrimSpace(cfg.SecretKey) != "" {
 			return errors.New("OSS access key and secret key must be empty when auth_type=ecs_ram_role")
@@ -669,7 +669,7 @@ func validateOSSAuthConfig(cfg OSSAuthConfig) error {
 			}
 			return nil
 		}
-		return types.ValidateOSSRoleAuth(cfg.RoleARN, cfg.SessionName, cfg.STSEndpoint, cfg.Policy, cfg.Expiration)
+		return types.ValidateOSSRoleAuth(ossAuthTypeECSRAMRole, cfg.RoleARN, cfg.SessionName, cfg.STSEndpoint, cfg.Policy, cfg.Expiration)
 	default:
 		return fmt.Errorf("unsupported OSS auth type %q", cfg.AuthType)
 	}

@@ -168,28 +168,21 @@ func (s *registrationOTPService) PrepareRegistration(
 		return "", ErrRegistrationOTPUnavailable
 	}
 	addressHash := secutils.HashRegistrationOTPAddress(email)
-	row, err := s.repo.GetByAddressHash(ctx, addressHash)
-	if errors.Is(err, repository.ErrRegistrationEmailOTPNotFound) {
-		return "", ErrInvalidRegistrationOTP
-	}
-	if err != nil {
-		return "", fmt.Errorf("load registration email OTP: %w", err)
-	}
-	now := s.now()
-	if row.ConsumedAt != nil || !now.Before(row.ExpiresAt) || row.AttemptCount >= types.RegistrationEmailOTPMaxAttempts {
-		return "", ErrInvalidRegistrationOTP
-	}
 	candidate := code
 	if len(candidate) > 6 {
 		candidate = ""
 	}
-	if !secutils.CompareRegistrationOTP(row.CodeSalt, candidate, row.CodeHash) {
-		if err := s.repo.RecordFailedAttempt(ctx, row.ID, now); err != nil {
-			return "", fmt.Errorf("record registration email OTP attempt: %w", err)
-		}
+	challengeID, ok, err := s.repo.VerifyAttempt(ctx, addressHash, s.now(),
+		func(salt, codeHash string) bool {
+			return secutils.CompareRegistrationOTP(salt, candidate, codeHash)
+		})
+	if err != nil {
+		return "", fmt.Errorf("verify registration email OTP: %w", err)
+	}
+	if !ok {
 		return "", ErrInvalidRegistrationOTP
 	}
-	return row.ID, nil
+	return challengeID, nil
 }
 
 func (s *registrationOTPService) PurgeExpired(ctx context.Context, before time.Time) error {

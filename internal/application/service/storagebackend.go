@@ -365,7 +365,7 @@ func rejectUserRoleBackend(backend *types.StorageBackend) error {
 	if backend == nil {
 		return nil
 	}
-	if types.NormalizeOSSAuthType(backend.Config.AuthType) == types.OSSAuthTypeRAMRoleARN &&
+	if types.IsOSSRoleAuthType(backend.Config.AuthType) &&
 		backend.Source != types.StorageBackendSourceEnv {
 		return fmt.Errorf("%w: storage backend %s carries role credentials outside the environment", filesvc.ErrStorageRoleNotAllowed, backend.ID)
 	}

@@ -418,13 +418,20 @@ func detailKeyNamesAddress(key string) bool {
 }
 
 // detailValueIsAddress reports whether a detail value is an account address:
-// a string that parses as mailbox syntax, or a container holding one.
+// a string in mailbox syntax with a dotted domain, or a container holding one.
+// The dotted-domain requirement keeps ordinary identifiers that the lenient
+// parser also accepts (for example "alice@corp") from discarding the whole
+// detail; keys that name an address field are dropped regardless of the value
+// shape (see detailKeyNamesAddress).
 func detailValueIsAddress(value any) bool {
 	switch typed := value.(type) {
 	case string:
-		if _, err := mail.ParseAddress(typed); err == nil {
-			return true
+		addr, err := mail.ParseAddress(typed)
+		if err != nil {
+			return false
 		}
+		at := strings.LastIndex(addr.Address, "@")
+		return at >= 0 && strings.Contains(addr.Address[at+1:], ".")
 	case map[string]any:
 		for _, child := range typed {
 			if detailValueIsAddress(child) {

@@ -91,7 +91,7 @@ func (b *StorageBackend) Validate() error {
 	// configuration. This is a whitelist so an unrecognized source cannot slip
 	// a role config through.
 	authType := NormalizeOSSAuthType(b.Config.AuthType)
-	if (authType == OSSAuthTypeRAMRoleARN || authType == OSSAuthTypeECSRAMRole) && b.Source != StorageBackendSourceEnv {
+	if IsOSSRoleAuthType(authType) && b.Source != StorageBackendSourceEnv {
 		return errors.NewValidationError("oss role authentication is only allowed on the environment storage backend")
 	}
 	return b.Config.ValidateForProvider(b.Provider)
@@ -245,7 +245,7 @@ func (c StorageBackendConfig) ValidateForProvider(provider string) error {
 					return err
 				}
 			}
-			return ValidateOSSRoleAuth(c.RoleARN, c.RoleSessionName, c.STSEndpoint, c.Policy, c.RoleSessionExpiration)
+			return ValidateOSSRoleAuth(OSSAuthTypeRAMRoleARN, c.RoleARN, c.RoleSessionName, c.STSEndpoint, c.Policy, c.RoleSessionExpiration)
 		case OSSAuthTypeECSRAMRole:
 			if c.AccessKeyID != "" || c.SecretAccessKey != "" {
 				return errors.NewValidationError("oss access_key_id and secret_access_key must be empty when auth_type=ecs_ram_role")
@@ -256,7 +256,7 @@ func (c StorageBackendConfig) ValidateForProvider(provider string) error {
 				}
 				return nil
 			}
-			return ValidateOSSRoleAuth(c.RoleARN, c.RoleSessionName, c.STSEndpoint, c.Policy, c.RoleSessionExpiration)
+			return ValidateOSSRoleAuth(OSSAuthTypeECSRAMRole, c.RoleARN, c.RoleSessionName, c.STSEndpoint, c.Policy, c.RoleSessionExpiration)
 		case OSSAuthTypeAccessKey:
 			for name, value := range map[string]string{"access_key_id": c.AccessKeyID, "secret_access_key": c.SecretAccessKey} {
 				if err := required(name, value); err != nil {
