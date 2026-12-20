@@ -37,6 +37,25 @@ image-only rollback: revert the image tags and restart the app/UI containers.
    backup. Large upstream migrations are usually not downward compatible; do
    not assume the old image can run against the new schema.
 
+## r42 (session cookies + CSP, API-key usage display, registration email code, OSS instance-role credentials) — additive migration 000151
+
+r42 adds one table, `registration_email_otps` (versioned migration 000151,
+SQLite mirror 000066). It is additive: no existing column is rewritten, no
+stored value changes meaning, and the r41 image never reads the table.
+
+- Upgrading from r41: back up `.env` and the database, swap
+  `NORA_IMAGE_TAG`/`NORA_UI_IMAGE_TAG` to `weknora-plus-v0.9.1-r42` and
+  recreate `app frontend`; migration 000151 runs at boot. Verify
+  `/system/info` reports DB 151, and that the web portal signs in with the
+  session cookie and serves its Content-Security-Policy header.
+- Rollback to r41 is image-only: the schema is additive and the previous
+  image ignores the new table. Do not drop `registration_email_otps` during
+  an incident; leave it in place.
+- No new environment variable is required. `OSS_AUTH_TYPE=ecs_ram_role`
+  with the `OSS_ECS_ROLE_NAME`/`OSS_ROLE_ARN`/`OSS_IMDS_*`/`OSS_STS_*`
+  variables is optional; deployments without them keep their current
+  storage credentials.
+
 ## r41 (post-r40 review fixes) — image-only rollback
 
 r41 contains only the review fixes for the r40 features (rate-limit
