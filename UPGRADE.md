@@ -62,6 +62,18 @@ stored value changes meaning, and the r41 image never reads the table.
   with the `OSS_ECS_ROLE_NAME`/`OSS_ROLE_ARN`/`OSS_IMDS_*`/`OSS_STS_*`
   variables is optional; deployments without them keep their current
   storage credentials.
+- `WEKNORA_TRUSTED_PROXIES` (comma-separated CIDRs or IPs) now also decides
+  whether `X-Forwarded-Proto: https` is trusted, which drives the `Secure`
+  cookie flag and the same-origin check for cookie sessions; setting it
+  replaces the default loopback/private ranges. If a deployment already sets
+  it, confirm the list contains the source addresses the proxy connects from
+  (for the bundled compose stack, the frontend container's address on the
+  compose network — normally inside `172.16.0.0/12` — or `127.0.0.1` when the
+  proxy shares the app's network namespace) — otherwise cookie-authenticated
+  writes answer 403 after the upgrade. The portal image's nginx keeps its own trusted-proxy map limited
+  to loopback/private ranges, so a TLS terminator outside them additionally
+  needs a custom front nginx configuration to pass the original scheme
+  through.
 - Browser sessions coordinate token refreshes through the Web Locks API,
   which exists only in secure contexts: serve the web portal over HTTPS (or
   from `localhost`). On a plain-HTTP deployment the portal still signs in,
