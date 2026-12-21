@@ -465,8 +465,10 @@ func (h *AuthHandler) Login(c *gin.Context) {
 			logger.Errorf(ctx, "Login blocked: new-device verification unavailable: %v", verr)
 			h.discardMintedTokens(ctx, response)
 			if stderrors.Is(verr, service.ErrLoginVerificationThrottled) {
+				// The budget is a rolling one-hour window; the worst case is the
+				// full window, so do not invite a retry at ten minutes.
 				_ = c.Error(errors.NewTooManyRequestsError(
-					"Too many new-device verification requests; try again later").WithRetryAfter(600))
+					"Too many new-device verification requests; try again later").WithRetryAfter(3600))
 				return
 			}
 			_ = c.Error(errors.NewServiceUnavailableError(

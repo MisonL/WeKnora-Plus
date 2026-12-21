@@ -291,6 +291,35 @@ func TestPrepareChallengeRefusesAfterAttemptBudgetSpent(t *testing.T) {
 	assert.ErrorIs(t, err, ErrLoginVerificationThrottled, "a fresh challenge must not reset the account-wide budget")
 }
 
+func TestPrepareChallengeBudgetSurvivesChallengeExpiry(t *testing.T) {
+	repo := newFakeLoginVerificationRepo()
+	mail := &recordingMailService{}
+	svc := newLoginVerificationForTest(repo, mail, mailReadySettings(true))
+	ctx := context.Background()
+	base := time.Unix(1_800_000_000, 0)
+
+	// Four challenges, five wrong codes each, with the clock moving past each
+	// challenge's ten-minute expiry in between. The rows must survive the
+	// opportunistic purge for the whole one-hour budget window.
+	for i := 0; i < loginVerificationAttemptBudget/types.LoginVerificationMaxAttempts; i++ {
+		svc.now = func() time.Time { return base.Add(time.Duration(i) * 11 * time.Minute) }
+		challengeID, required, err := svc.PrepareChallenge(ctx, "user-1", "a@example.com", "device-1")
+		require.NoError(t, err)
+		require.True(t, required, "request %d", i+1)
+		for attempt := 0; attempt < types.LoginVerificationMaxAttempts; attempt++ {
+			_, verr := svc.VerifyChallenge(ctx, challengeID, "000000", "device-1")
+			assert.ErrorIs(t, verr, ErrInvalidLoginVerification)
+		}
+	}
+
+	svc.now = func() time.Time { return base.Add(45 * time.Minute) }
+	_, required, err := svc.PrepareChallenge(ctx, "user-1", "a@example.com", "device-1")
+
+	assert.False(t, required)
+	assert.ErrorIs(t, err, ErrLoginVerificationThrottled,
+		"expiry cleanup must not erase comparisons still inside the one-hour budget window")
+}
+
 func TestPrepareChallengeRefusesAfterIssueBudgetSpent(t *testing.T) {
 	repo := newFakeLoginVerificationRepo()
 	mail := &recordingMailService{}
