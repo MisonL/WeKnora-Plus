@@ -488,6 +488,44 @@ func (s *userService) Login(ctx context.Context, req *types.LoginRequest) (*type
 	}, nil
 }
 
+// LoginVerified completes a sign-in whose credential checks (and any second
+// factor, such as the new-device verification code) already passed: it mints
+// a fresh session and describes it exactly like Login does.
+func (s *userService) LoginVerified(ctx context.Context, userID string) (*types.LoginResponse, error) {
+	user, err := s.userRepo.GetUserByID(ctx, userID)
+	if err != nil || user == nil {
+		logger.Warn(ctx, "LoginVerified: user lookup failed")
+		return &types.LoginResponse{Success: false, Message: "Login failed"}, nil
+	}
+	if !user.IsActive {
+		logger.Warn(ctx, "LoginVerified: account is disabled")
+		return &types.LoginResponse{Success: false, Message: "Account is disabled"}, nil
+	}
+	resolvedTenantID := s.resolveLoginTenantID(ctx, user)
+	accessToken, refreshToken, err := s.generateTokensForTenant(ctx, user, resolvedTenantID)
+	if err != nil {
+		logger.Errorf(ctx, "LoginVerified: token generation failed: %v", err)
+		return &types.LoginResponse{Success: false, Message: "Login failed"}, nil
+	}
+	var tenant *types.Tenant
+	if resolvedTenantID > 0 {
+		tenant, err = s.tenantService.GetTenantByID(ctx, resolvedTenantID)
+		if err != nil {
+			logger.Warn(ctx, "LoginVerified: tenant lookup failed")
+		}
+	}
+	memberships := s.buildMembershipsForUser(ctx, user, tenant)
+	return &types.LoginResponse{
+		Success:      true,
+		Message:      "Login successful",
+		User:         user,
+		ActiveTenant: tenant,
+		Memberships:  memberships,
+		Token:        accessToken,
+		RefreshToken: refreshToken,
+	}, nil
+}
+
 // buildMembershipsForUser returns the user's tenant memberships projected
 // into the login-response shape. activeTenant (if non-nil and matching one
 // of the rows) is used to reuse its already-fetched name without a second

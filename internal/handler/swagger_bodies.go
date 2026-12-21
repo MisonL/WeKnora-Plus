@@ -27,6 +27,12 @@ type GetAuthConfigResponse struct {
 	RegistrationOTP        bool   `json:"registration_otp"`
 }
 
+// LoginDeviceVerifyRequest is the body of POST /auth/login/verify.
+type LoginDeviceVerifyRequest struct {
+	ChallengeID string `json:"challenge_id" binding:"required" example:"8f14e45f-ea3b-4b9d-9a55-0e1f2c3d4e5f"`
+	Code        string `json:"code" binding:"required" example:"123456"`
+}
+
 // ValidateTokenResponse is the JSON body written by this handler.
 type ValidateTokenResponse struct {
 	Success bool           `json:"success" example:"true"`

@@ -1824,7 +1824,7 @@
         },
         "/auth/config": {
             "get": {
-                "description": "返回当前部署的注册模式与密码复杂度开关，供前端决定是否展示注册入口以及密码校验规则",
+                "description": "返回当前部署的注册模式、密码复杂度开关、注册邮箱域名白名单与邮件/验证码开关，供前端决定是否展示注册入口、提示允许的邮箱域并在提交前做同样校验",
                 "consumes": [
                     "application/json"
                 ],
@@ -1953,6 +1953,52 @@
                     },
                     "401": {
                         "description": "认证失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                }
+            }
+        },
+        "/auth/login/verify": {
+            "post": {
+                "description": "用邮件验证码兑换会话。请求须携带登录响应下发的设备 Cookie；验证码错误或过期返回 400，邮件通道不可用时返回 503。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "认证"
+                ],
+                "summary": "新设备登录验证",
+                "parameters": [
+                    {
+                        "description": "验证参数",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.LoginDeviceVerifyRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.LoginResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "验证码无效或过期",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "503": {
+                        "description": "验证服务不可用",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
                         }
@@ -42931,6 +42977,23 @@
                 },
                 "total": {
                     "type": "integer"
+                }
+            }
+        },
+        "internal_handler.LoginDeviceVerifyRequest": {
+            "type": "object",
+            "required": [
+                "challenge_id",
+                "code"
+            ],
+            "properties": {
+                "challenge_id": {
+                    "type": "string",
+                    "example": "8f14e45f-ea3b-4b9d-9a55-0e1f2c3d4e5f"
+                },
+                "code": {
+                    "type": "string",
+                    "example": "123456"
                 }
             }
         },

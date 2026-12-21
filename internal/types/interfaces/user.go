@@ -61,6 +61,9 @@ type UserService interface {
 	AdminResetPassword(ctx context.Context, userID string, newPassword string) error
 	// ValidatePassword validates user password
 	ValidatePassword(ctx context.Context, userID string, password string) error
+	// LoginVerified builds a session for a user whose credential checks and
+	// any second factor already passed.
+	LoginVerified(ctx context.Context, userID string) (*types.LoginResponse, error)
 	// GenerateTokens generates access and refresh tokens for user
 	GenerateTokens(ctx context.Context, user *types.User) (accessToken, refreshToken string, err error)
 	// BuildLoginMemberships projects the user's tenant memberships into

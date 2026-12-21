@@ -86,6 +86,7 @@ type AuthHandler struct {
 	// the setting.
 	verificationSvc    interfaces.EmailVerificationService
 	registrationOTPSvc interfaces.RegistrationEmailOTPService
+	loginVerification  interfaces.LoginVerificationService
 	// casReplay keeps CAS tickets single-use; nil disables the check
 	// (legacy tests, or a handler built without a cache).
 	casReplay *casReplayGuard
@@ -113,6 +114,12 @@ func (h *AuthHandler) WithEmailVerification(svc interfaces.EmailVerificationServ
 // WithRegistrationEmailOTP attaches the opt-in registration code service.
 func (h *AuthHandler) WithRegistrationEmailOTP(svc interfaces.RegistrationEmailOTPService) *AuthHandler {
 	h.registrationOTPSvc = svc
+	return h
+}
+
+// WithLoginVerification attaches the new-device login verification service.
+func (h *AuthHandler) WithLoginVerification(svc interfaces.LoginVerificationService) *AuthHandler {
+	h.loginVerification = svc
 	return h
 }
 
@@ -447,6 +454,36 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	// User is already in the correct format from service
 
 	logger.Infof(ctx, "User logged in successfully (ID: %s, email ref: %s)", response.User.ID, secutils.RedactEmail(email))
+	// New-device secondary verification: a password-correct sign-in from a
+	// device this account has never trusted must prove mailbox control before
+	// any session is issued. The tokens minted above are discarded here; they
+	// are never sent to the client.
+	if h.loginVerification != nil && response.User != nil {
+		deviceID, fresh := loginDeviceID(c)
+		challengeID, required, verr := h.loginVerification.PrepareChallenge(
+			ctx, response.User.ID, response.User.Email, loginDeviceHash(deviceID))
+		if verr != nil {
+			logger.Error(ctx, "Login blocked: new-device verification unavailable")
+			_ = c.Error(errors.NewServiceUnavailableError(
+				"New-device verification is enabled but unavailable; contact the administrator"))
+			return
+		}
+		if required && fresh {
+			// Written only when the check actually applies, so the cookie is
+			// not introduced to accounts that never opted in.
+			setLoginDeviceCookie(c, deviceID)
+		}
+		if required {
+			logger.Infof(ctx, "Login needs new-device verification (ID: %s)", response.User.ID)
+			c.JSON(http.StatusOK, gin.H{
+				"success":                      true,
+				"message":                      "Device verification required",
+				"device_verification_required": true,
+				"challenge_id":                 challengeID,
+			})
+			return
+		}
+	}
 	// Session credentials always go into HttpOnly cookies. Callers that asked
 	// for cookie transport (the web SPA) do not receive raw tokens in the
 	// body; API clients and the desktop shell keep the legacy body shape.

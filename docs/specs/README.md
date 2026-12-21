@@ -2,6 +2,7 @@
 
 | 规格 | 状态 | 负责人 | 说明 |
 | --- | --- | --- | --- |
+| [2026-12-21-new-device-login-verification.md](2026-12-21-new-device-login-verification.md) | implemented | 维护者 | 新设备首次登录二次验证（#17 阶段 3，Phase 1 邮件验证码） |
 | [2026-12-18-oss-ecs-ram-role-credentials.md](2026-12-18-oss-ecs-ram-role-credentials.md) | implemented | 维护者 | OSS 使用 ECS 实例 RAM 角色凭据，支持可选 STS AssumeRole |
 | [2026-12-18-registration-email-otp.md](2026-12-18-registration-email-otp.md) | implemented | 维护者 | 自助注册与邀请注册的邮箱一次性验证码（待办 #17 阶段 1） |
 | [2026-12-18-api-key-usage-display.md](2026-12-18-api-key-usage-display.md) | implemented | 维护者 | API Key 额度用量展示与按 Key 重置（待办 #19） |

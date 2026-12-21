@@ -52,6 +52,8 @@ var versionedSQLiteTables = []string{
 	"registration_email_otps",
 	"kb_grants",
 	"im_contact_labels",
+	"trusted_login_devices",
+	"login_verification_challenges",
 }
 
 // versionedSQLiteColumns maps each existing table to the columns that the
@@ -98,7 +100,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"tenant_api_keys": {"agent_id", "rate_limit_per_minute", "daily_quota"}, // 000062, 000063
 }
 
-const expectedSQLiteMigrationVersion = 66
+const expectedSQLiteMigrationVersion = 67
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)

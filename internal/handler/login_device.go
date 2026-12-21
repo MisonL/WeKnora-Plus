@@ -1,0 +1,129 @@
+package handler
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	stderrors "errors"
+	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/Tencent/WeKnora/internal/application/service"
+	"github.com/Tencent/WeKnora/internal/errors"
+	"github.com/Tencent/WeKnora/internal/handler/dto"
+	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/sessioncookie"
+	"github.com/Tencent/WeKnora/internal/types"
+	secutils "github.com/Tencent/WeKnora/internal/utils"
+)
+
+const (
+	loginDeviceCookieName = "weknora_login_device"
+	loginDeviceCookieAge  = 365 * 24 * 60 * 60
+	loginDeviceIDBytes    = 32
+)
+
+// loginDeviceID reads the long-lived device cookie, minting a fresh id when
+// the caller has none (or a malformed one). The boolean reports whether a new
+// cookie must be written on the response.
+func loginDeviceID(c *gin.Context) (string, bool) {
+	if value, err := c.Cookie(loginDeviceCookieName); err == nil && isLoginDeviceID(value) {
+		return value, false
+	}
+	raw := make([]byte, loginDeviceIDBytes)
+	if _, err := rand.Read(raw); err != nil {
+		return "", false
+	}
+	return hex.EncodeToString(raw), true
+}
+
+func isLoginDeviceID(value string) bool {
+	if len(value) != loginDeviceIDBytes*2 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func setLoginDeviceCookie(c *gin.Context, id string) {
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(loginDeviceCookieName, id, loginDeviceCookieAge, "/", "",
+		secutils.TrustedProxyHTTPS(c.Request), true)
+}
+
+// loginDeviceHash is what gets persisted: the cookie value itself never
+// reaches the database.
+func loginDeviceHash(id string) string {
+	if id == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(sum[:])
+}
+
+// VerifyLoginDevice exchanges a new-device verification code for a session.
+// It is the second half of POST /auth/login when the gate asks for a code:
+// the challenge is bound to the device cookie the login response set.
+//
+// @Summary      新设备登录验证
+// @Description  用邮件验证码兑换会话。请求须携带登录响应下发的设备 Cookie；验证码错误或过期返回 400，邮件通道不可用时返回 503。
+// @Tags         认证
+// @Accept       json
+// @Produce      json
+// @Param        request  body      LoginDeviceVerifyRequest  true  "验证参数"
+// @Success      200      {object}  types.LoginResponse
+// @Failure      400      {object}  errors.AppError  "验证码无效或过期"
+// @Failure      503      {object}  errors.AppError  "验证服务不可用"
+// @Router       /auth/login/verify [post]
+func (h *AuthHandler) VerifyLoginDevice(c *gin.Context) {
+	ctx := c.Request.Context()
+	if !requireBrowserOrigin(c) {
+		return
+	}
+	if sessioncookie.WantsSessionTakeover(c.Request) {
+		ctx = types.WithSessionTakeover(ctx)
+	}
+	if h.loginVerification == nil {
+		_ = c.Error(errors.NewServiceUnavailableError("New-device verification is unavailable"))
+		return
+	}
+	var req LoginDeviceVerifyRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		_ = c.Error(errors.NewValidationError("Invalid verification parameters").WithDetails(err.Error()))
+		return
+	}
+	// A caller without the cookie cannot be the device this challenge was
+	// issued to, and minting one here would bind nothing: reject before the
+	// attempt is counted against the challenge.
+	deviceID, fresh := loginDeviceID(c)
+	if deviceID == "" || fresh {
+		_ = c.Error(errors.NewBadRequestError("Verification code is invalid or expired"))
+		return
+	}
+	userID, err := h.loginVerification.VerifyChallenge(ctx, req.ChallengeID, strings.TrimSpace(req.Code), loginDeviceHash(deviceID))
+	if err != nil {
+		if stderrors.Is(err, service.ErrInvalidLoginVerification) {
+			_ = c.Error(errors.NewBadRequestError("Verification code is invalid or expired"))
+			return
+		}
+		logger.Errorf(ctx, "New-device verification failed: %v", err)
+		_ = c.Error(errors.NewServiceUnavailableError("New-device verification failed; try again"))
+		return
+	}
+	response, err := h.userService.LoginVerified(ctx, userID)
+	if err != nil || response == nil || !response.Success {
+		logger.Warnf(ctx, "Login after device verification failed (ID: %s)", userID)
+		_ = c.Error(errors.NewUnauthorizedError("Login failed"))
+		return
+	}
+	logger.Infof(ctx, "User logged in after new-device verification (ID: %s)", userID)
+	sessioncookie.Set(c, response.Token, response.RefreshToken)
+	resp := dto.NewAuthLoginResponse(response)
+	if sessioncookie.ShouldWithholdTokens(c.Request) {
+		resp.Token = ""
+		resp.RefreshToken = ""
+	}
+	c.JSON(http.StatusOK, resp)
+}

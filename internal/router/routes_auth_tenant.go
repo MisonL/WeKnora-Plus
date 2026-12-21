@@ -252,6 +252,9 @@ func RegisterAuthRoutes(
 	// per-IP budget but an independent bucket: a flood of cheap invitation
 	// lookups must not lock legitimate users out of login.
 	r.POST("/auth/login", middleware.LoginRateLimit(), handler.Login)
+	// New-device secondary verification redeems the code issued by a password
+	// sign-in. It shares the login bucket: it is the same credential surface.
+	r.POST("/auth/login/verify", middleware.LoginRateLimit(), handler.VerifyLoginDevice)
 	// CAS JWT exchange: an external SSO presents a signed ticket instead of
 	// a password. Forged or replayed tickets are this endpoint's guess
 	// surface, so it shares the login bucket.

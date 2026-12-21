@@ -165,6 +165,16 @@ var registry = map[string]settingSpec{
 			"启用后若邮件不可用，新注册仍会被拦截。管理员创建的账号、自动初始化的首个管理员及 OIDC/CAS 登录不受影响。" +
 			"通过验证码注册也会直接完成邮箱验证要求。保存后立即生效。",
 	},
+	"auth.new_device_verification": {
+		Type:     "bool",
+		EnvName:  "AUTH_NEW_DEVICE_VERIFICATION",
+		Default:  false,
+		Category: "auth",
+		Description: "新设备首次登录二次验证。开启后，密码登录来自本账号未信任的设备时，先向账号邮箱发送 6 位验证码" +
+			"（10 分钟有效、最多 5 次尝试），验证通过才签发会话并信任该设备；已信任设备与关闭开关时行为不变。" +
+			"要求出站邮件通道（mail.enabled）可用；邮件不可用时密码登录会被拒绝（fail-closed）。" +
+			"OIDC/CAS 与桌面自动初始化不走此检查。保存后立即生效。",
+	},
 	// Outbound mail (issue #14). Values are read on every send, so edits
 	// take effect immediately. The password is a registry-declared secret:
 	// it is encrypted with SYSTEM_AES_KEY before it ever reaches the DB.
@@ -1708,6 +1718,10 @@ func validateRegistryEntry(key string, rawValue any) error {
 			}
 		}
 	case "auth.registration_otp":
+		if _, ok := rawValue.(bool); !ok {
+			return fmt.Errorf("expected bool, got %T", rawValue)
+		}
+	case "auth.new_device_verification":
 		if _, ok := rawValue.(bool); !ok {
 			return fmt.Errorf("expected bool, got %T", rawValue)
 		}
