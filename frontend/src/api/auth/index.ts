@@ -93,6 +93,12 @@ export interface LoginResponse {
   // Set when registration succeeded but sign-in must wait for the mailed
   // verification link.
   email_verification_required?: boolean
+  // Set when the password was accepted but this device must redeem a code
+  // mailed to the account before any session is issued.
+  device_verification_required?: boolean
+  // Identifies the pending new-device challenge; redeem it with
+  // verifyLoginDevice.
+  challenge_id?: string
 }
 
 export interface OIDCAuthURLResponse {
@@ -275,6 +281,30 @@ export async function login(data: LoginRequest): Promise<LoginResponse> {
       // Preserve the server's machine-readable reason (published by the
       // request layer for public auth endpoints) so the view can offer a
       // resend instead of a generic failure toast.
+      code: typeof error?.code === 'string' ? error.code : undefined,
+    }
+  }
+}
+
+export interface LoginDeviceVerifyRequest {
+  challenge_id: string
+  code: string
+}
+
+/**
+ * 新设备登录二次验证：用邮件验证码换取会话。
+ */
+export async function verifyLoginDevice(data: LoginDeviceVerifyRequest): Promise<LoginResponse> {
+  try {
+    const response = await withSessionMutation(
+      'replace',
+      (facts) => post('/api/v1/auth/login/verify', data, takeoverRequestConfig(facts)),
+    )
+    return response as unknown as LoginResponse
+  } catch (error: any) {
+    return {
+      success: false,
+      message: error.message || t('error.auth.loginFailed'),
       code: typeof error?.code === 'string' ? error.code : undefined,
     }
   }

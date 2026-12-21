@@ -199,7 +199,34 @@
           </div>
 
           <div class="form-content">
-            <t-form ref="formRef" :data="formData" :rules="formRules" @submit="handleLogin" layout="vertical"
+            <!-- Second half of the password sign-in: the credentials were
+                 accepted, but the session waits for mailbox proof from this
+                 device. The form is replaced, not stacked, so a stale
+                 password cannot be resubmitted mid-challenge. -->
+            <div v-if="deviceChallengeId" class="device-verify">
+              <div class="device-verify__head">
+                <t-icon name="mobile" class="device-verify__icon" />
+                <div>
+                  <div class="device-verify__title">{{ $t('auth.deviceVerifyTitle') }}</div>
+                  <p class="device-verify__hint">{{ $t('auth.deviceVerifyHint', { email: maskedLoginEmail }) }}</p>
+                </div>
+              </div>
+              <t-input v-model="deviceCode" class="device-verify__code" :placeholder="$t('auth.deviceCodePlaceholder')"
+                inputmode="numeric" autocomplete="one-time-code" :maxlength="6" size="large"
+                :disabled="deviceVerifying" @enter="handleVerifyDevice" />
+              <t-alert v-if="deviceVerifyError" theme="error" :message="deviceVerifyError"
+                class="device-verify__error" />
+              <t-button theme="primary" size="large" block class="submit-button" :loading="deviceVerifying"
+                @click="handleVerifyDevice">
+                {{ deviceVerifying ? $t('auth.deviceVerifying') : $t('auth.deviceVerifyButton') }}
+              </t-button>
+              <t-button theme="default" variant="text" size="small" block class="device-verify__back"
+                :disabled="deviceVerifying" @click="cancelDeviceVerification">
+                {{ $t('auth.deviceBackToSignIn') }}
+              </t-button>
+            </div>
+
+            <t-form v-else ref="formRef" :data="formData" :rules="formRules" @submit="handleLogin" layout="vertical"
               label-align="top">
               <t-form-item :label="$t('auth.email')" name="email">
                 <t-input v-model="formData.email" :placeholder="$t('auth.emailPlaceholder')" type="text"
@@ -397,6 +424,7 @@ import {
   registerByInvite,
   requestRegistrationCode,
   resendVerificationEmail,
+  verifyLoginDevice,
   exchangeCASJWT,
   type InviteLookup,
 } from '@/api/auth'
@@ -477,6 +505,13 @@ let registrationCodeCooldownDeadline = 0
 // without a next step.
 const emailNotVerified = ref(false)
 const resendLoading = ref(false)
+// Non-empty while a password sign-in waits for the new-device code. Holds the
+// challenge id the verify endpoint redeems; the device binding lives in the
+// HttpOnly cookie the login response set.
+const deviceChallengeId = ref('')
+const deviceCode = ref('')
+const deviceVerifying = ref(false)
+const deviceVerifyError = ref('')
 
 // invite-link state. When the URL carries ?token=xxx we resolve it to
 // the originating tenant + role and switch the form into a "register
@@ -618,6 +653,7 @@ const handleSendRegistrationCode = async () => {
 // Toggle login/register mode
 const toggleMode = () => {
   isRegisterMode.value = !isRegisterMode.value && registrationEnabled.value
+  cancelDeviceVerification()
 
   Object.keys(registerData).forEach(key => {
     (registerData as any)[key] = ''
@@ -825,6 +861,13 @@ const handleLogin = async () => {
 
     if (response.success) {
       emailNotVerified.value = false
+      if (response.device_verification_required) {
+        // The password was right; the session waits for mailbox proof.
+        deviceChallengeId.value = response.challenge_id || ''
+        deviceCode.value = ''
+        deviceVerifyError.value = ''
+        return
+      }
       if (inviteToken.value) {
         // 从邀请链接登录：持久化会话后兑换 token 并进入对应空间。
         await persistLoginResponse(response, true)
@@ -847,6 +890,54 @@ const handleLogin = async () => {
   } finally {
     loading.value = false
   }
+}
+
+const maskedLoginEmail = computed(() => {
+  const email = String(formData.email || '').trim()
+  const at = email.indexOf('@')
+  if (at <= 0) return email
+  return `${email.slice(0, 1)}***${email.slice(at)}`
+})
+
+// Redeem the mailed code for the pending sign-in. Success runs the same
+// persistence path as a plain login, so invite redemption and tenant
+// selection behave identically.
+const handleVerifyDevice = async () => {
+  const code = String(deviceCode.value || '').trim()
+  if (!/^\d{6}$/.test(code)) {
+    deviceVerifyError.value = t('auth.deviceVerifyInvalidFormat')
+    return
+  }
+  if (!deviceChallengeId.value) return
+  deviceVerifying.value = true
+  deviceVerifyError.value = ''
+  try {
+    const response = await verifyLoginDevice({ challenge_id: deviceChallengeId.value, code })
+    if (!response.success) {
+      deviceVerifyError.value = response.message || t('auth.deviceVerifyInvalid')
+      return
+    }
+    deviceChallengeId.value = ''
+    if (inviteToken.value) {
+      await persistLoginResponse(response, true)
+      await acceptAndEnter(inviteToken.value)
+      return
+    }
+    await persistLoginResponse(response)
+    notifyLoginSuccess(response, t, tm, formatRole, roleIcon)
+  } catch (error: any) {
+    deviceVerifyError.value = error.message || t('auth.deviceVerifyInvalid')
+  } finally {
+    deviceVerifying.value = false
+  }
+}
+
+// Abandon the challenge and return to the password form. The server-side
+// challenge stays live until it expires; the next sign-in retires it anyway.
+const cancelDeviceVerification = () => {
+  deviceChallengeId.value = ''
+  deviceCode.value = ''
+  deviceVerifyError.value = ''
 }
 
 // Resend the verification mail for the address currently typed in the
@@ -2060,6 +2151,47 @@ onMounted(async () => {
 .email-verify-resend {
   align-self: flex-start;
   min-height: 32px;
+}
+
+.device-verify {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.device-verify__head {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.device-verify__icon {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--td-brand-color);
+  font-size: 22px;
+}
+
+.device-verify__title {
+  font-size: var(--app-text-lg);
+  font-weight: 600;
+  color: var(--td-text-color-primary);
+}
+
+.device-verify__hint {
+  margin: 4px 0 0;
+  color: var(--td-text-color-secondary);
+  font-size: var(--app-text-sm);
+  line-height: 1.5;
+}
+
+.device-verify__code :deep(.t-input) {
+  letter-spacing: 0.3em;
+  font-variant-numeric: tabular-nums;
+}
+
+.device-verify__back {
+  color: var(--td-text-color-secondary);
 }
 
 .registration-code-control {

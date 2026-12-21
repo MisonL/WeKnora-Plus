@@ -28,6 +28,7 @@ const sectionKeys = runInNewContext(
 test('the registration tab owns the email-domain allowlist and the verification switch', () => {
   assert.ok(sectionKeys.access.includes('auth.allowed_email_domains'))
   assert.ok(sectionKeys.access.includes('auth.require_email_verification'))
+  assert.ok(sectionKeys.access.includes('auth.new_device_verification'))
 })
 
 test('a setting key belongs to exactly one system settings tab', () => {
