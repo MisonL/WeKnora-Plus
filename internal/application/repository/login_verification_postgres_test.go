@@ -26,6 +26,13 @@ import (
 
 func newLoginVerificationPostgresTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
+	return newLoginVerificationPostgresSchema(t,
+		"000152_login_device_verification.up.sql",
+		"000153_login_device_live_challenge_index.up.sql")
+}
+
+func newLoginVerificationPostgresSchema(t *testing.T, migrations ...string) *gorm.DB {
+	t.Helper()
 	dsn := os.Getenv("WEKNORA_REPOSITORY_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("set WEKNORA_REPOSITORY_TEST_POSTGRES_DSN for login verification repository tests")
@@ -55,10 +62,7 @@ func newLoginVerificationPostgresTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 
-	for _, name := range []string{
-		"000152_login_device_verification.up.sql",
-		"000153_login_device_live_challenge_index.up.sql",
-	} {
+	for _, name := range migrations {
 		up, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "versioned", name))
 		require.NoError(t, err)
 		require.NoError(t, db.Exec(string(up)).Error, name)
@@ -160,6 +164,44 @@ func TestLoginVerificationTrustDeviceIsIdempotent(t *testing.T) {
 	other, err := repo.IsTrustedDevice(ctx, "user-4", deviceHash)
 	require.NoError(t, err)
 	assert.False(t, other, "trust is scoped to the account, not the browser alone")
+}
+
+func TestLoginVerificationIndexMigrationRetiresDuplicateLiveRows(t *testing.T) {
+	// Simulates a database that already applied 000152 before the index
+	// existed and holds two live challenges for one (account, device).
+	db := newLoginVerificationPostgresSchema(t, "000152_login_device_verification.up.sql")
+	now := time.Now().UTC()
+	deviceHash := strings.Repeat("4", 64)
+
+	older := newChallengeRow("user-9", deviceHash, now)
+	newer := newChallengeRow("user-9", deviceHash, now.Add(time.Minute))
+	other := newChallengeRow("user-10", deviceHash, now)
+	require.NoError(t, db.Create(older).Error)
+	require.NoError(t, db.Create(newer).Error)
+	require.NoError(t, db.Create(other).Error)
+
+	up, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "versioned",
+		"000153_login_device_live_challenge_index.up.sql"))
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(string(up)).Error)
+
+	var live int64
+	require.NoError(t, db.Model(&types.LoginVerificationChallenge{}).
+		Where("user_id = ? AND device_hash = ? AND consumed_at IS NULL", "user-9", deviceHash).
+		Count(&live).Error)
+	assert.Equal(t, int64(1), live, "the migration keeps only the newest live row")
+
+	var kept types.LoginVerificationChallenge
+	require.NoError(t, db.Where("user_id = ? AND consumed_at IS NULL", "user-9").First(&kept).Error)
+	assert.Equal(t, newer.ID, kept.ID)
+
+	// Another account's live challenge is untouched.
+	require.NoError(t, db.Model(&types.LoginVerificationChallenge{}).
+		Where("user_id = ? AND consumed_at IS NULL", "user-10").Count(&live).Error)
+	assert.Equal(t, int64(1), live)
+
+	// A second live row for the same pair is now refused by the index.
+	require.Error(t, db.Create(newChallengeRow("user-9", deviceHash, now)).Error)
 }
 
 func TestLoginVerificationReplaceKeepsOneLiveChallenge(t *testing.T) {
