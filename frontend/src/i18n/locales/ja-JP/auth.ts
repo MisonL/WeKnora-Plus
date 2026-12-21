@@ -110,7 +110,6 @@ export default {
     resendVerificationSent: '未確認のアカウントの場合、確認メールを送信しました。',
     deviceVerifyTitle: "この端末を確認",
     deviceVerifyHint: "アカウントを保護するため、{email} に送信した 6 桁の確認コードを入力してください。確認が完了するとこの端末は信頼され、次回から確認は不要になります。",
-    deviceCodeLabel: "確認コード",
     deviceCodePlaceholder: "6 桁の確認コード",
     deviceVerifyButton: "確認してログイン",
     deviceVerifying: "確認中…",

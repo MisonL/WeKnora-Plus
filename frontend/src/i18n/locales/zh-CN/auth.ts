@@ -828,7 +828,6 @@ export default {
     resendVerificationSent: '若该邮箱属于未验证的账号，验证邮件已发送，请查收',
     deviceVerifyTitle: "验证这台设备",
     deviceVerifyHint: "为保护账号安全，请输入已发送到 {email} 的 6 位验证码。验证通过后，这台设备将被信任，下次登录无需再次验证。",
-    deviceCodeLabel: "验证码",
     deviceCodePlaceholder: "6 位数字验证码",
     deviceVerifyButton: "验证并登录",
     deviceVerifying: "验证中…",

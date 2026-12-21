@@ -828,7 +828,6 @@ export default {
     resendVerificationSent: '若該信箱屬於未驗證的帳號，驗證郵件已發送，請查收',
     deviceVerifyTitle: "驗證這台裝置",
     deviceVerifyHint: "為保護帳號安全，請輸入已寄送到 {email} 的 6 位驗證碼。驗證通過後，這台裝置將被信任，下次登入無需再次驗證。",
-    deviceCodeLabel: "驗證碼",
     deviceCodePlaceholder: "6 位數字驗證碼",
     deviceVerifyButton: "驗證並登入",
     deviceVerifying: "驗證中…",

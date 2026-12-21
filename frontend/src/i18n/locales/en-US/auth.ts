@@ -110,7 +110,6 @@ export default {
     resendVerificationSent: 'If the address belongs to an unverified account, a verification email has been sent.',
     deviceVerifyTitle: "Verify this device",
     deviceVerifyHint: "To protect your account, enter the 6-digit code sent to {email}. Once verified, this device is trusted and will not be asked again.",
-    deviceCodeLabel: "Verification code",
     deviceCodePlaceholder: "6-digit code",
     deviceVerifyButton: "Verify and sign in",
     deviceVerifying: "Verifying…",

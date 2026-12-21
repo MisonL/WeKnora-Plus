@@ -828,7 +828,6 @@ export default {
     resendVerificationSent: '미인증 계정인 경우 인증 메일을 보냈습니다.',
     deviceVerifyTitle: "이 기기 확인",
     deviceVerifyHint: "계정을 보호하기 위해 {email}로 보낸 6자리 인증 코드를 입력하세요. 인증이 완료되면 이 기기가 신뢰되어 다음부터는 확인하지 않습니다.",
-    deviceCodeLabel: "인증 코드",
     deviceCodePlaceholder: "6자리 인증 코드",
     deviceVerifyButton: "확인 후 로그인",
     deviceVerifying: "확인 중…",

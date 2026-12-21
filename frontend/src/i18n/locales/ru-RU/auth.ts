@@ -828,7 +828,6 @@ export default {
     resendVerificationSent: 'Если адрес принадлежит неподтверждённому аккаунту, письмо отправлено.',
     deviceVerifyTitle: "Подтвердите это устройство",
     deviceVerifyHint: "Чтобы защитить аккаунт, введите 6-значный код, отправленный на {email}. После подтверждения это устройство станет доверенным и код больше не потребуется.",
-    deviceCodeLabel: "Код подтверждения",
     deviceCodePlaceholder: "6-значный код",
     deviceVerifyButton: "Подтвердить и войти",
     deviceVerifying: "Проверка…",
