@@ -11,7 +11,7 @@
 ## 范围（Phase 1）
 
 - 开关：系统设置 `auth.new_device_verification`（bool，默认关，env `AUTH_NEW_DEVICE_VERIFICATION`）。开启后要求出站邮件通道（`mail.enabled`）可用；邮件不可用时 **fail-closed**：密码登录直接返回 503 语义（不签发会话、不泄露账号状态以外信息），与注册验证码同一取舍。
-- 预算：单条挑战 5 次比较、10 分钟有效；账号级再加两道窗口限额（1 小时窗口）：最多发起 10 条挑战、最多消耗 20 次比较。重新登录会用新挑战替换旧的，但账号级计数不会因此清零——这是防止“持密码者反复重登重置 5 次上限”的关键。过期行的清理推迟一个窗口（`expires_at < now - 1h` 才删），否则 10 分钟后清理会把账号级计数一起抹掉。预算耗尽返回 429（`Retry-After: 600`），与“邮件不可用”的 503 区分。
+- 预算：单条挑战 5 次比较、10 分钟有效；账号级再加两道窗口限额（1 小时窗口）：最多发起 10 条挑战、最多消耗 20 次比较。重新登录会用新挑战替换旧的，但账号级计数不会因此清零——这是防止“持密码者反复重登重置 5 次上限”的关键。过期行的清理推迟一个窗口（`expires_at < now - 1h` 才删），否则 10 分钟后清理会把账号级计数一起抹掉。预算耗尽返回 429（`Retry-After: 3600`），与“邮件不可用”的 503 区分。
 - 设备标识：服务端下发长期 cookie `weknora_login_device`（HttpOnly、SameSite=Lax、Secure 随代理、1 年），值为 32 字节随机 hex；服务端只按 `sha256(value)` 存储，不落明文。用户清 cookie 等同于新设备。
 - 信任记录：`trusted_login_devices(user_id, device_hash)` 唯一；验证码通过后写入。管理员撤销设备（Phase 2 UI/API）不在本期。
 - 挑战：`login_verification_challenges(user_id, device_hash)` 的“每对 (用户, 设备) 至多一条可兑换”由**部分唯一索引** `uq_login_verification_challenges_live` 保证（单独放在迁移 000153/000068，已跑过 000152/000067 的库也能补建；建索引前先把同对的多条活行 retire 去重）；`ReplaceChallenge` 在一个事务里 retire 旧行并写入新行；6 位数字、10 分钟有效、最多 5 次比较。

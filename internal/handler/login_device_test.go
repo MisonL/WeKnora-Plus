@@ -170,7 +170,7 @@ func TestLoginAnswersThrottlingWith429(t *testing.T) {
 	rec := postDeviceJSON(r, "/auth/login", `{"email":"a@example.com","password":"secret"}`)
 
 	assert.Equal(t, http.StatusTooManyRequests, rec.Code)
-	assert.NotEmpty(t, rec.Header().Get("Retry-After"))
+	assert.Equal(t, "3600", rec.Header().Get("Retry-After"), "the header covers the whole rolling window")
 	assert.ElementsMatch(t, []string{"access-token", "refresh-token"}, users.revokedTokens)
 }
 

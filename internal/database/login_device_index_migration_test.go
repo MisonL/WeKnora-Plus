@@ -35,6 +35,11 @@ func TestSQLiteLoginDeviceIndexMigrationRetiresDuplicates(t *testing.T) {
 	require.NoError(t, insert("older", "user-9", deviceHash, now))
 	require.NoError(t, insert("newer", "user-9", deviceHash, now.Add(time.Second)))
 	require.NoError(t, insert("other", "user-10", deviceHash, now))
+	// Equal timestamps fall back to the larger id, so the tie must resolve
+	// deterministically toward "tie-b".
+	tie := now.Add(2 * time.Second)
+	require.NoError(t, insert("tie-a", "user-11", deviceHash, tie))
+	require.NoError(t, insert("tie-b", "user-11", deviceHash, tie))
 
 	idx, err := os.ReadFile(filepath.Join(root, "migrations", "sqlite", "000068_login_device_live_challenge_index.up.sql"))
 	require.NoError(t, err)
@@ -55,6 +60,11 @@ func TestSQLiteLoginDeviceIndexMigrationRetiresDuplicates(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM login_verification_challenges
 		WHERE user_id = ? AND consumed_at IS NULL`, "user-10").Scan(&otherLive))
 	require.Equal(t, 1, otherLive, "another account's challenge is untouched")
+
+	var tieID string
+	require.NoError(t, db.QueryRow(`SELECT id FROM login_verification_challenges
+		WHERE user_id = ? AND consumed_at IS NULL`, "user-11").Scan(&tieID))
+	require.Equal(t, "tie-b", tieID, "equal created_at resolves by id")
 
 	require.True(t, sqliteIndexExists(t, db, "uq_login_verification_challenges_live"))
 	require.Error(t, insert("duplicate", "user-9", deviceHash, now.Add(2*time.Second)),
