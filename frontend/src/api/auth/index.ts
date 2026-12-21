@@ -285,6 +285,9 @@ export async function login(data: LoginRequest): Promise<LoginResponse> {
       // request layer for public auth endpoints) so the view can offer a
       // resend instead of a generic failure toast.
       code: typeof error?.code === 'string' ? error.code : undefined,
+      // This wrapper never throws, so the status has to ride along for the
+      // view to map 429/503 onto localized copy.
+      http_status: typeof error?.status === 'number' ? error.status : undefined,
     }
   }
 }

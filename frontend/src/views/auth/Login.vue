@@ -211,10 +211,16 @@
                   <p class="device-verify__hint">{{ $t('auth.deviceVerifyHint', { email: maskedLoginEmail }) }}</p>
                 </div>
               </div>
-              <t-input ref="deviceCodeInput" v-model="deviceCode" class="device-verify__code"
-                :placeholder="$t('auth.deviceCodePlaceholder')" :aria-label="$t('auth.deviceCodeLabel')"
-                inputmode="numeric" autocomplete="one-time-code" :maxlength="6" size="large"
-                :disabled="deviceVerifying" @enter="handleVerifyDevice" @input="deviceVerifyError = ''" />
+              <!-- A wrapping native label is the only form that reaches the
+                   inner <input>: TDesign forwards just a whitelist of attrs,
+                   so aria-label on the component would stay on its wrapper. -->
+              <label class="device-verify__field">
+                <span class="sr-only">{{ $t('auth.deviceCodeLabel') }}</span>
+                <t-input ref="deviceCodeInput" v-model="deviceCode" class="device-verify__code"
+                  :placeholder="$t('auth.deviceCodePlaceholder')"
+                  inputmode="numeric" autocomplete="one-time-code" :maxlength="6" size="large"
+                  :disabled="deviceVerifying" @enter="handleVerifyDevice" @input="deviceVerifyError = ''" />
+              </label>
               <div v-if="deviceVerifyError" role="alert" aria-live="assertive">
                 <t-alert theme="error" :message="deviceVerifyError" class="device-verify__error" />
               </div>
@@ -899,6 +905,10 @@ const handleLogin = async () => {
       // user on the form with a resend action instead of a dead-end toast.
       emailNotVerified.value = true
       MessagePlugin.warning(response.message || t('auth.emailNotVerified'))
+    } else if (response.http_status === 503) {
+      MessagePlugin.error(t('auth.deviceVerifyUnavailable'))
+    } else if (response.http_status === 429) {
+      MessagePlugin.error(t('auth.tooManyRequests'))
     } else {
       MessagePlugin.error(response.message || t('auth.loginError'))
     }
@@ -934,9 +944,15 @@ const handleVerifyDevice = async () => {
       // localized text so the panel stays readable in every UI language.
       if (response.http_status === 503) {
         deviceVerifyError.value = t('auth.deviceVerifyUnavailable')
-      } else if (response.http_status === 400) {
+      } else if (response.http_status === 429) {
+        deviceVerifyError.value = t('auth.tooManyRequests')
+      } else if (typeof response.http_status === 'number') {
+        // 400 and every other server rejection share the neutral copy; the
+        // server's own message is English-only.
         deviceVerifyError.value = t('auth.deviceVerifyInvalid')
       } else {
+        // No status means a coordination/network failure whose message the
+        // request layer already localized.
         deviceVerifyError.value = response.message || t('auth.deviceVerifyInvalid')
       }
       return
@@ -2211,6 +2227,22 @@ onMounted(async () => {
 .device-verify__code :deep(.t-input) {
   letter-spacing: 0.3em;
   font-variant-numeric: tabular-nums;
+}
+
+.device-verify__field {
+  display: block;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .device-verify__resend-hint {
