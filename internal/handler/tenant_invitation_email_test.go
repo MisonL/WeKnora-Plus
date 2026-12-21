@@ -461,3 +461,26 @@ func TestInvitationEmailPanicInGoroutineDoesNotCrash(t *testing.T) {
 		t.Fatalf("a panicking notification must not enqueue: %+v", got)
 	}
 }
+
+// Invitation mails triggered during a rehearsal carry the same visible test
+// marker so an invitee is not surprised by a test notification.
+func TestCreateInvitationMarksTestMail(t *testing.T) {
+	t.Setenv("FRONTEND_BASE_URL", "https://nora.example.com")
+	mail := &inviteMailSvc{}
+	h, _ := newInviteEmailHandler(mail)
+	router := newInviteEmailRouter(h)
+
+	body := []byte(`{"email":"invitee@example.com","role":"viewer"}`)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/tenants/42/invitations", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-WeKnora-Mail-Test", "1")
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status: %d body=%s", rec.Code, rec.Body.String())
+	}
+	msgs := mail.waitSent(t, 1)
+	if len(msgs) != 1 || !msgs[0].Test {
+		t.Fatalf("the test marker must reach the queued message: %+v", msgs)
+	}
+}

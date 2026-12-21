@@ -13,6 +13,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/config"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
@@ -32,6 +33,14 @@ const (
 // unbounded background work. When every slot is busy the request is
 // dropped — the 200 is unchanged, and the user can simply retry.
 var forgotPasswordWorkSlots = make(chan struct{}, 32)
+
+// isTestMailRequest reports whether the caller asked for an operator test
+// mail. The subject is then prefixed so the recipient cannot mistake it for
+// a real transactional message; the request itself stays ordinary.
+func isTestMailRequest(c *gin.Context) bool {
+	value := strings.TrimSpace(c.GetHeader("X-WeKnora-Mail-Test"))
+	return strings.EqualFold(value, "1") || strings.EqualFold(value, "true")
+}
 
 // PasswordResetHandler serves the public forgot/reset-password flow.
 // Both endpoints are rate-limited by IP at the route layer; the service
@@ -89,10 +98,14 @@ func (h *PasswordResetHandler) ForgotPassword(c *gin.Context) {
 		case forgotPasswordWorkSlots <- struct{}{}:
 			svc := h.resetSvc
 			base := frontendBaseURLFor(h.configInfo)
+			testMail := isTestMailRequest(c)
 			go func() {
 				defer func() { <-forgotPasswordWorkSlots }()
 				workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forgotPasswordResolveTimeout)
 				defer cancel()
+				if testMail {
+					workCtx = types.WithMailTest(workCtx)
+				}
 				defer func() {
 					if r := recover(); r != nil {
 						logger.Warnf(workCtx, "[password-reset] request goroutine panicked: %v", r)

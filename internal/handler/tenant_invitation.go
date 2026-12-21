@@ -355,6 +355,9 @@ func (h *TenantInvitationHandler) CreateInvitation(c *gin.Context) {
 			inviterName = u.Username
 		}
 	}
+	if isTestMailRequest(c) {
+		ctx = types.WithMailTest(ctx)
+	}
 	h.enqueueInvitationEmail(ctx, inv, user, inviterName)
 	resp := projectInvitation(inv, usersByID, nil)
 	c.JSON(http.StatusCreated, gin.H{
@@ -477,6 +480,7 @@ func (h *TenantInvitationHandler) enqueueInvitationEmail(
 		}
 		if err := h.mailSvc.EnqueueAsync(notifyCtx, interfaces.MailMessage{
 			To: invitee.Email, Template: mailer.TemplateInvitation, Locale: locale, Vars: vars,
+			Test: types.MailTestFromContext(notifyCtx),
 			// No SealVars: this template only points at the login page and
 			// carries no bearer secret, and sealing would make invitation
 			// mail depend on an encryption key the deployment may not set.

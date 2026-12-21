@@ -16,6 +16,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/middleware"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
@@ -27,16 +28,18 @@ type fakeResetSvc struct {
 	mu         sync.Mutex
 	reqEmail   string
 	reqBase    string
+	reqTest    bool
 	requestErr error
 	resetErr   error
 	resets     int
 }
 
-func (f *fakeResetSvc) RequestReset(_ context.Context, email, base string) error {
+func (f *fakeResetSvc) RequestReset(ctx context.Context, email, base string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reqEmail = email
 	f.reqBase = base
+	f.reqTest = types.MailTestFromContext(ctx)
 	return f.requestErr
 }
 
@@ -236,5 +239,28 @@ func TestForgotPasswordSkipsWhenBaseIsNotAbsolute(t *testing.T) {
 	defer svc.mu.Unlock()
 	if svc.reqEmail != "" {
 		t.Fatalf("a relative base must not reach the service: %q", svc.reqEmail)
+	}
+}
+
+// A rehearsal must be able to ask for a visibly marked test mail; the
+// marker travels through the detached context to the service.
+func TestForgotPasswordMarksOperatorTestMail(t *testing.T) {
+	t.Setenv("FRONTEND_BASE_URL", "https://nora.example.com")
+	svc := &fakeResetSvc{}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/auth/forgot-password",
+		bytes.NewReader([]byte(`{"email":"u@example.com"}`)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-WeKnora-Mail-Test", "1")
+	req.RemoteAddr = "203.0.113.7:1234"
+	newResetPwRouter(svc).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status: %d body=%s", rec.Code, rec.Body.String())
+	}
+	svc.waitRequest(t)
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	if !svc.reqTest {
+		t.Fatal("the test marker must reach the service")
 	}
 }

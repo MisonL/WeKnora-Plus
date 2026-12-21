@@ -163,6 +163,8 @@ func (s *passwordResetService) RequestReset(ctx context.Context, email, frontend
 		// The link is a bearer credential; keep it encrypted while the
 		// task sits in Redis.
 		SealVars: true,
+		// An operator test trigger asks for a visibly marked subject.
+		Test: types.MailTestFromContext(ctx),
 	}); err != nil {
 		logger.Warnf(ctx, "[password-reset] enqueue failed for user %s: %v", user.ID, err)
 		// No mail reached the queue: retire the fresh row so no live

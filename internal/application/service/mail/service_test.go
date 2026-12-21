@@ -1030,3 +1030,31 @@ func TestScrubSendErrorPreservesPermanent(t *testing.T) {
 		t.Fatal("error must never contain the SMTP password")
 	}
 }
+
+// An operator-triggered test mail must be visibly marked so the recipient
+// cannot mistake it for a real transactional message.
+func TestSendNowMarksTestMailSubject(t *testing.T) {
+	settings := configuredSettings()
+	svc, sender, _ := newTestService(settings)
+	vars := map[string]string{
+		"ResetURL":       "https://nora.example.com/reset-password?token=t",
+		"ExpiresMinutes": "30",
+	}
+	if err := svc.SendNow(context.Background(), interfaces.MailMessage{
+		To: "u@example.com", Template: mailer.TemplatePasswordReset, Locale: "zh", Vars: vars, Test: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.sent) != 1 || !strings.HasPrefix(sender.sent[0].subject, "[TEST] ") {
+		t.Fatalf("test mail must carry the subject marker, got %+v", sender.sent)
+	}
+	// A normal message keeps its subject untouched.
+	if err := svc.SendNow(context.Background(), interfaces.MailMessage{
+		To: "v@example.com", Template: mailer.TemplatePasswordReset, Locale: "zh", Vars: vars,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.sent) != 2 || strings.HasPrefix(sender.sent[1].subject, "[TEST] ") {
+		t.Fatalf("a normal mail must not be marked, got %+v", sender.sent)
+	}
+}

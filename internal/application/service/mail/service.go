@@ -186,7 +186,7 @@ func (s *Service) SendNow(ctx context.Context, msg interfaces.MailMessage) error
 	if err != nil {
 		return err
 	}
-	return s.deliver(ctx, msg.To, subject, body, msg.Vars, true)
+	return s.deliver(ctx, msg.To, testMarkedSubject(subject, msg.Test), body, msg.Vars, true)
 }
 
 // EnqueueAsync schedules a delivery. The rendered content is intentionally
@@ -274,13 +274,22 @@ func (s *Service) HandleSend(ctx context.Context, task *asynq.Task) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
 	}
-	return queueError(s.deliver(ctx, msg.To, subject, body, msg.Vars, true))
+	return queueError(s.deliver(ctx, msg.To, testMarkedSubject(subject, msg.Test), body, msg.Vars, true))
 }
 
 // queueError marks errors the queue cannot heal by repeating as permanent
 // (asynq.SkipRetry). The payload lands in the dead-letter table intact and
 // an operator resends it after the repair, instead of the task burning its
 // retry budget on a failure that cannot change.
+// testMarkedSubject prefixes operator-triggered test mail so the recipient
+// cannot mistake it for a real transactional message.
+func testMarkedSubject(subject string, test bool) string {
+	if !test {
+		return subject
+	}
+	return "[TEST] " + subject
+}
+
 func queueError(err error) error {
 	if err == nil {
 		return nil

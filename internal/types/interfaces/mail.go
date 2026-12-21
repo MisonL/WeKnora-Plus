@@ -24,6 +24,10 @@ type MailMessage struct {
 	// SealVars requests encryption of Vars at enqueue time. It is never
 	// serialized: the wire form carries only the envelope.
 	SealVars bool `json:"-"`
+	// Test marks an operator-triggered test mail: the mail layer prefixes the
+	// subject so the recipient cannot mistake it for a real transactional
+	// message. It travels in the task payload because delivery is async.
+	Test bool `json:"test,omitempty"`
 }
 
 // MailStatus reports the delivery state of this replica. It is in-memory:
