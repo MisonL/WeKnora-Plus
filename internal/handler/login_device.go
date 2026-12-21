@@ -113,8 +113,16 @@ func (h *AuthHandler) VerifyLoginDevice(c *gin.Context) {
 		return
 	}
 	response, err := h.userService.LoginVerified(ctx, userID)
-	if err != nil || response == nil || !response.Success {
-		logger.Warnf(ctx, "Login after device verification failed (ID: %s)", userID)
+	if err != nil {
+		// Token persistence and other server-side failures are not credential
+		// rejections; reporting them as 401 would make the panel tell the user
+		// their code was wrong.
+		logger.Errorf(ctx, "Login after device verification failed: %v", err)
+		_ = c.Error(errors.NewServiceUnavailableError("Login failed; try again"))
+		return
+	}
+	if response == nil || !response.Success {
+		logger.Warnf(ctx, "Login after device verification was refused (ID: %s)", userID)
 		_ = c.Error(errors.NewUnauthorizedError("Login failed"))
 		return
 	}

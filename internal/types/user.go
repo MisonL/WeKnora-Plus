@@ -336,6 +336,12 @@ type LoginResponse struct {
 	// EmailVerificationRequired tells the client that the account was
 	// created but signing in must wait for the mailed verification link.
 	EmailVerificationRequired bool `json:"email_verification_required,omitempty"`
+	// DeviceVerificationRequired tells the client that the password was
+	// correct but this device must redeem a code mailed to the account
+	// before any session is issued. No tokens accompany this shape.
+	DeviceVerificationRequired bool `json:"device_verification_required,omitempty"`
+	// ChallengeID identifies the pending new-device challenge.
+	ChallengeID string `json:"challenge_id,omitempty"`
 }
 
 // RegisterResponse represents a registration response

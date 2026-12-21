@@ -5789,12 +5789,21 @@ definitions:
           ActiveTenant is the workspace whose ID is encoded in the issued JWT;
           future requests are scoped to it until the client calls /auth/switch-tenant.
           Defaults to the user's home workspace on a fresh login.
+      challenge_id:
+        description: ChallengeID identifies the pending new-device challenge.
+        type: string
       code:
         description: |-
           Code carries a machine-readable failure reason alongside Message so
           clients can branch on it. Currently only "email_not_verified", set
           when the credential check passed but the address was never proven.
         type: string
+      device_verification_required:
+        description: |-
+          DeviceVerificationRequired tells the client that the password was
+          correct but this device must redeem a code mailed to the account
+          before any session is issued. No tokens accompany this shape.
+        type: boolean
       email_verification_required:
         description: |-
           EmailVerificationRequired tells the client that the account was
@@ -16816,7 +16825,8 @@ paths:
     post:
       consumes:
       - application/json
-      description: 用户登录并获取访问令牌
+      description: 用户登录并获取访问令牌。启用 auth.new_device_verification 且设备未信任时返回 device_verification_required
+        与 challenge_id，此时不签发会话；随后用 /auth/login/verify 兑换验证码。
       parameters:
       - description: 登录请求参数
         in: body

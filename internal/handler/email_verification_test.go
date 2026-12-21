@@ -133,6 +133,9 @@ func (s *loginUserSvcStub) Login(context.Context, *types.LoginRequest) (*types.L
 	return s.resp, s.err
 }
 
+// The email gate revokes the pair it discards; the stub records nothing.
+func (s *loginUserSvcStub) RevokeToken(context.Context, string) error { return nil }
+
 func newLoginTestRouter(h *AuthHandler) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()

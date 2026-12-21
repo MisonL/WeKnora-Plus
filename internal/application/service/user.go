@@ -505,7 +505,7 @@ func (s *userService) LoginVerified(ctx context.Context, userID string) (*types.
 	accessToken, refreshToken, err := s.generateTokensForTenant(ctx, user, resolvedTenantID)
 	if err != nil {
 		logger.Errorf(ctx, "LoginVerified: token generation failed: %v", err)
-		return &types.LoginResponse{Success: false, Message: "Login failed"}, nil
+		return nil, err
 	}
 	var tenant *types.Tenant
 	if resolvedTenantID > 0 {

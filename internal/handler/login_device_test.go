@@ -47,9 +47,11 @@ func (g *deviceGateStub) VerifyChallenge(
 type deviceLoginUserService struct {
 	interfaces.UserService
 
-	loginResp     *types.LoginResponse
-	verifiedResp  *types.LoginResponse
-	verifiedCalls []string
+	loginResp      *types.LoginResponse
+	verifiedResp   *types.LoginResponse
+	verifiedCalls  []string
+	verifiedTakeup []bool
+	revokedTokens  []string
 }
 
 func (s *deviceLoginUserService) Login(
@@ -59,10 +61,16 @@ func (s *deviceLoginUserService) Login(
 }
 
 func (s *deviceLoginUserService) LoginVerified(
-	_ context.Context, userID string,
+	ctx context.Context, userID string,
 ) (*types.LoginResponse, error) {
 	s.verifiedCalls = append(s.verifiedCalls, userID)
+	s.verifiedTakeup = append(s.verifiedTakeup, types.SessionTakeoverFromContext(ctx))
 	return s.verifiedResp, nil
+}
+
+func (s *deviceLoginUserService) RevokeToken(_ context.Context, token string) error {
+	s.revokedTokens = append(s.revokedTokens, token)
+	return nil
 }
 
 func newDeviceLoginRouter(h *AuthHandler) *gin.Engine {
@@ -123,6 +131,8 @@ func TestLoginRequiresDeviceVerificationWithoutSession(t *testing.T) {
 	require.NotNil(t, deviceCookie, "the login response hands the device its cookie")
 	assert.Len(t, deviceCookie.Value, 64)
 	assert.True(t, deviceCookie.HttpOnly)
+	assert.ElementsMatch(t, []string{"access-token", "refresh-token"}, users.revokedTokens,
+		"the pair minted before the gate must not survive as an unreachable session")
 	require.Len(t, gate.prepareCalls, 1)
 	assert.True(t, strings.HasSuffix(gate.prepareCalls[0], loginDeviceHash(deviceCookie.Value)),
 		"the challenge is bound to the served cookie")
@@ -140,6 +150,9 @@ func TestLoginFailsClosedWhenDeviceCheckUnavailable(t *testing.T) {
 	for _, c := range rec.Result().Cookies() {
 		assert.NotEqual(t, sessioncookie.AccessCookieName, c.Name)
 	}
+	assert.ElementsMatch(t, []string{"access-token", "refresh-token"}, users.revokedTokens,
+		"a fail-closed sign-in revokes the pair it minted")
+	assert.Empty(t, users.verifiedCalls, "the takeover re-mint must not run when the gate stops the sign-in")
 }
 
 func TestLoginSkipsDevicePathWhenGateAllows(t *testing.T) {
@@ -158,6 +171,29 @@ func TestLoginSkipsDevicePathWhenGateAllows(t *testing.T) {
 		assert.NotEqual(t, loginDeviceCookieName, c.Name,
 			"a device cookie is only served when the check applies")
 	}
+}
+
+func TestLoginAppliesTakeoverOnlyAfterTheGates(t *testing.T) {
+	gate := &deviceGateStub{}
+	users := &deviceLoginUserService{
+		loginResp:    deviceLoginResponse(),
+		verifiedResp: deviceLoginResponse(),
+	}
+	h := &AuthHandler{userService: users, loginVerification: gate}
+	r := newDeviceLoginRouter(h)
+
+	req := httptest.NewRequest(http.MethodPost, "/auth/login",
+		bytes.NewBufferString(`{"email":"a@example.com","password":"secret"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-WeKnora-Session-Takeover", "takeover")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, []string{"user-1"}, users.verifiedCalls)
+	assert.Equal(t, []bool{true}, users.verifiedTakeup, "the re-mint carries the takeover mark")
+	assert.ElementsMatch(t, []string{"access-token", "refresh-token"}, users.revokedTokens,
+		"the pre-takeover pair is discarded")
 }
 
 func TestVerifyLoginDeviceMintsSession(t *testing.T) {

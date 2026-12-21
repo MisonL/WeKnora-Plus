@@ -56,10 +56,17 @@ func (r *loginVerificationRepository) TrustDevice(
 	}).Create(row).Error
 }
 
-func (r *loginVerificationRepository) CreateChallenge(
+func (r *loginVerificationRepository) ReplaceChallenge(
 	ctx context.Context, row *types.LoginVerificationChallenge,
 ) error {
-	return r.db.WithContext(ctx).Create(row).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&types.LoginVerificationChallenge{}).
+			Where("user_id = ? AND device_hash = ? AND consumed_at IS NULL", row.UserID, row.DeviceHash).
+			Update("consumed_at", row.CreatedAt).Error; err != nil {
+			return err
+		}
+		return tx.Create(row).Error
+	})
 }
 
 func (r *loginVerificationRepository) GetChallenge(
@@ -82,6 +89,33 @@ func (r *loginVerificationRepository) RetireChallenges(
 	return r.db.WithContext(ctx).Model(&types.LoginVerificationChallenge{}).
 		Where("user_id = ? AND device_hash = ? AND consumed_at IS NULL", userID, deviceHash).
 		Update("consumed_at", at).Error
+}
+
+func (r *loginVerificationRepository) SumAttemptCountSince(
+	ctx context.Context, userID string, since time.Time,
+) (int64, error) {
+	var total int64
+	err := r.db.WithContext(ctx).Model(&types.LoginVerificationChallenge{}).
+		Where("user_id = ? AND created_at >= ?", userID, since).
+		Select("COALESCE(SUM(attempt_count), 0)").Scan(&total).Error
+	return total, err
+}
+
+func (r *loginVerificationRepository) CountChallengesSince(
+	ctx context.Context, userID string, since time.Time,
+) (int64, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Model(&types.LoginVerificationChallenge{}).
+		Where("user_id = ? AND created_at >= ?", userID, since).Count(&count).Error
+	return count, err
+}
+
+func (r *loginVerificationRepository) DeleteExpiredChallenges(
+	ctx context.Context, at time.Time,
+) error {
+	return r.db.WithContext(ctx).
+		Where("expires_at < ?", at).
+		Delete(&types.LoginVerificationChallenge{}).Error
 }
 
 func (r *loginVerificationRepository) RecordFailedAttempt(

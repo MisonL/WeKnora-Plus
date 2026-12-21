@@ -51,12 +51,48 @@ func (r *fakeLoginVerificationRepo) TrustDevice(_ context.Context, userID, devic
 	return nil
 }
 
-func (r *fakeLoginVerificationRepo) CreateChallenge(_ context.Context, row *types.LoginVerificationChallenge) error {
+func (r *fakeLoginVerificationRepo) ReplaceChallenge(_ context.Context, row *types.LoginVerificationChallenge) error {
 	if r.createErr != nil {
 		return r.createErr
 	}
+	if err := r.RetireChallenges(context.Background(), row.UserID, row.DeviceHash, row.CreatedAt); err != nil {
+		return err
+	}
 	copyRow := *row
 	r.challenges[row.ID] = &copyRow
+	return nil
+}
+
+func (r *fakeLoginVerificationRepo) SumAttemptCountSince(
+	_ context.Context, userID string, since time.Time,
+) (int64, error) {
+	var total int64
+	for _, row := range r.challenges {
+		if row.UserID == userID && !row.CreatedAt.Before(since) {
+			total += int64(row.AttemptCount)
+		}
+	}
+	return total, nil
+}
+
+func (r *fakeLoginVerificationRepo) CountChallengesSince(
+	_ context.Context, userID string, since time.Time,
+) (int64, error) {
+	var count int64
+	for _, row := range r.challenges {
+		if row.UserID == userID && !row.CreatedAt.Before(since) {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (r *fakeLoginVerificationRepo) DeleteExpiredChallenges(_ context.Context, at time.Time) error {
+	for id, row := range r.challenges {
+		if row.ExpiresAt.Before(at) {
+			delete(r.challenges, id)
+		}
+	}
 	return nil
 }
 
@@ -212,6 +248,64 @@ func TestPrepareChallengeTrustedDeviceSkipsChallenge(t *testing.T) {
 	assert.Equal(t, 1, repo.touched, "a trusted sign-in refreshes last_seen_at")
 	assert.Empty(t, mail.messages)
 	assert.Empty(t, repo.challenges)
+}
+
+func TestPrepareChallengeTrustedDeviceIgnoresMailOutage(t *testing.T) {
+	repo := newFakeLoginVerificationRepo()
+	repo.trusted[repo.key("user-1", "device-1")] = true
+	mail := &recordingMailService{}
+	settings := mailReadySettings(true)
+	settings.bools["mail.enabled"] = false
+	svc := newLoginVerificationForTest(repo, mail, settings)
+
+	challengeID, required, err := svc.PrepareChallenge(context.Background(), "user-1", "a@example.com", "device-1")
+
+	require.NoError(t, err, "a trusted device never needs a code, so mail availability must not matter")
+	assert.False(t, required)
+	assert.Empty(t, challengeID)
+	assert.Equal(t, 1, repo.touched)
+}
+
+func TestPrepareChallengeRefusesAfterAttemptBudgetSpent(t *testing.T) {
+	repo := newFakeLoginVerificationRepo()
+	mail := &recordingMailService{}
+	svc := newLoginVerificationForTest(repo, mail, mailReadySettings(true))
+	ctx := context.Background()
+
+	// Four full challenges, five failed comparisons each: 20 spent, the
+	// account-wide budget. Each re-sign-in retires the previous challenge, so
+	// this is exactly the reset path the per-challenge cap cannot see.
+	for i := 0; i < loginVerificationAttemptBudget/types.LoginVerificationMaxAttempts; i++ {
+		challengeID, required, err := svc.PrepareChallenge(ctx, "user-1", "a@example.com", "device-1")
+		require.NoError(t, err)
+		require.True(t, required)
+		for attempt := 0; attempt < types.LoginVerificationMaxAttempts; attempt++ {
+			_, verr := svc.VerifyChallenge(ctx, challengeID, "000000", "device-1")
+			assert.ErrorIs(t, verr, ErrInvalidLoginVerification)
+		}
+	}
+
+	_, required, err := svc.PrepareChallenge(ctx, "user-1", "a@example.com", "device-1")
+
+	assert.False(t, required)
+	assert.ErrorIs(t, err, ErrLoginVerificationUnavailable, "a fresh challenge must not reset the account-wide budget")
+}
+
+func TestPrepareChallengeRefusesAfterIssueBudgetSpent(t *testing.T) {
+	repo := newFakeLoginVerificationRepo()
+	mail := &recordingMailService{}
+	svc := newLoginVerificationForTest(repo, mail, mailReadySettings(true))
+	ctx := context.Background()
+
+	for i := 0; i < loginVerificationIssueBudget; i++ {
+		_, required, err := svc.PrepareChallenge(ctx, "user-1", "a@example.com", "device-1")
+		require.NoError(t, err)
+		require.True(t, required, "request %d", i+1)
+	}
+
+	_, _, err := svc.PrepareChallenge(ctx, "user-1", "a@example.com", "device-1")
+
+	assert.ErrorIs(t, err, ErrLoginVerificationUnavailable, "the mailbox cannot be flooded by re-signing in")
 }
 
 func TestPrepareChallengeSendsSealedCode(t *testing.T) {

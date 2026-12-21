@@ -376,7 +376,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 
 // Login godoc
 // @Summary      用户登录
-// @Description  用户登录并获取访问令牌
+// @Description  用户登录并获取访问令牌。启用 auth.new_device_verification 且设备未信任时返回 device_verification_required 与 challenge_id，此时不签发会话；随后用 /auth/login/verify 兑换验证码。
 // @Tags         认证
 // @Accept       json
 // @Produce      json
@@ -415,11 +415,11 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	// A sign-in that took over a logout whose outcome the client never
 	// observed asks the token minting to advance the session generation
 	// first (see sessioncookie.WantsSessionTakeover and
-	// types.WithSessionTakeover), fencing out the old logout if it still
-	// lands later.
-	if sessioncookie.WantsSessionTakeover(c.Request) {
-		ctx = types.WithSessionTakeover(ctx)
-	}
+	// types.WithSessionTakeover). It is applied only once every gate passed:
+	// applying it up front would let a password-only caller revoke the whole
+	// account's sessions even when the sign-in is then stopped for device
+	// verification.
+	takeover := sessioncookie.WantsSessionTakeover(c.Request)
 
 	// Call service to authenticate user
 	response, err := h.userService.Login(ctx, &req)
@@ -443,6 +443,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	if h.verificationSvc != nil && h.verificationSvc.Required(ctx) &&
 		response.User != nil && response.User.EmailVerifiedAt == nil {
 		logger.Warnf(ctx, "Login blocked, email not verified, user: %s", response.User.ID)
+		h.discardMintedTokens(ctx, response)
 		c.JSON(http.StatusForbidden, dto.NewAuthLoginResponse(&types.LoginResponse{
 			Success: false,
 			Message: "Email address is not verified",
@@ -451,39 +452,54 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
-	// User is already in the correct format from service
-
-	logger.Infof(ctx, "User logged in successfully (ID: %s, email ref: %s)", response.User.ID, secutils.RedactEmail(email))
 	// New-device secondary verification: a password-correct sign-in from a
 	// device this account has never trusted must prove mailbox control before
-	// any session is issued. The tokens minted above are discarded here; they
-	// are never sent to the client.
+	// any session is issued. The pair minted above is revoked here — it is
+	// never sent to the client and must not survive as a usable session.
 	if h.loginVerification != nil && response.User != nil {
 		deviceID, fresh := loginDeviceID(c)
 		challengeID, required, verr := h.loginVerification.PrepareChallenge(
 			ctx, response.User.ID, response.User.Email, loginDeviceHash(deviceID))
 		if verr != nil {
-			logger.Error(ctx, "Login blocked: new-device verification unavailable")
+			logger.Errorf(ctx, "Login blocked: new-device verification unavailable: %v", verr)
+			h.discardMintedTokens(ctx, response)
 			_ = c.Error(errors.NewServiceUnavailableError(
 				"New-device verification is enabled but unavailable; contact the administrator"))
 			return
 		}
-		if required && fresh {
-			// Written only when the check actually applies, so the cookie is
-			// not introduced to accounts that never opted in.
-			setLoginDeviceCookie(c, deviceID)
-		}
 		if required {
+			h.discardMintedTokens(ctx, response)
+			if fresh {
+				// Written only when the check actually applies, so the cookie
+				// is not introduced to accounts that never opted in.
+				setLoginDeviceCookie(c, deviceID)
+			}
 			logger.Infof(ctx, "Login needs new-device verification (ID: %s)", response.User.ID)
-			c.JSON(http.StatusOK, gin.H{
-				"success":                      true,
-				"message":                      "Device verification required",
-				"device_verification_required": true,
-				"challenge_id":                 challengeID,
+			c.JSON(http.StatusOK, types.LoginResponse{
+				Success:                    true,
+				Message:                    "Device verification required",
+				DeviceVerificationRequired: true,
+				ChallengeID:                challengeID,
+				Memberships:                []types.Membership{},
 			})
 			return
 		}
 	}
+
+	// Every gate passed. A takeover sign-in now re-mints with the generation
+	// bump, discarding the pair minted without it.
+	if takeover && response.User != nil {
+		h.discardMintedTokens(ctx, response)
+		verified, verr := h.userService.LoginVerified(types.WithSessionTakeover(ctx), response.User.ID)
+		if verr != nil || verified == nil || !verified.Success {
+			logger.Errorf(ctx, "Login failed while applying the session takeover: %v", verr)
+			_ = c.Error(errors.NewServiceUnavailableError("Login failed; try again"))
+			return
+		}
+		response = verified
+	}
+
+	logger.Infof(ctx, "User logged in successfully (ID: %s, email ref: %s)", response.User.ID, secutils.RedactEmail(email))
 	// Session credentials always go into HttpOnly cookies. Callers that asked
 	// for cookie transport (the web SPA) do not receive raw tokens in the
 	// body; API clients and the desktop shell keep the legacy body shape.
@@ -494,6 +510,22 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		resp.RefreshToken = ""
 	}
 	c.JSON(http.StatusOK, resp)
+}
+
+// discardMintedTokens revokes the pair a gate rejected so it cannot outlive
+// the request as an unreachable-but-valid session row.
+func (h *AuthHandler) discardMintedTokens(ctx context.Context, response *types.LoginResponse) {
+	if h.userService == nil || response == nil {
+		return
+	}
+	for _, token := range []string{response.Token, response.RefreshToken} {
+		if token == "" {
+			continue
+		}
+		if err := h.userService.RevokeToken(ctx, token); err != nil {
+			logger.Warnf(ctx, "Could not revoke a discarded login token: %v", err)
+		}
+	}
 }
 
 // requestOrigin derives the scheme://host the caller addressed. Host is set

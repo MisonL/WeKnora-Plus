@@ -81,7 +81,7 @@ func TestLoginVerificationAttemptBudgetSurvivesConcurrency(t *testing.T) {
 
 	row := newChallengeRow("user-1", strings.Repeat("d", 64), now)
 	row.AttemptCount = types.LoginVerificationMaxAttempts - 1
-	require.NoError(t, repo.CreateChallenge(ctx, row))
+	require.NoError(t, repo.ReplaceChallenge(ctx, row))
 
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
@@ -109,7 +109,7 @@ func TestLoginVerificationConsumeIsSingleUseUnderConcurrency(t *testing.T) {
 
 	deviceHash := strings.Repeat("e", 64)
 	row := newChallengeRow("user-2", deviceHash, now)
-	require.NoError(t, repo.CreateChallenge(ctx, row))
+	require.NoError(t, repo.ReplaceChallenge(ctx, row))
 
 	var (
 		wg    sync.WaitGroup
@@ -165,7 +165,7 @@ func TestLoginVerificationRetireBurnsOnlyLiveChallenges(t *testing.T) {
 
 	deviceHash := strings.Repeat("0", 64)
 	first := newChallengeRow("user-5", deviceHash, now)
-	require.NoError(t, repo.CreateChallenge(ctx, first))
+	require.NoError(t, repo.ReplaceChallenge(ctx, first))
 
 	require.NoError(t, repo.RetireChallenges(ctx, "user-5", deviceHash, now))
 
@@ -174,7 +174,7 @@ func TestLoginVerificationRetireBurnsOnlyLiveChallenges(t *testing.T) {
 	assert.False(t, ok, "a retired challenge cannot be redeemed")
 
 	second := newChallengeRow("user-6", strings.Repeat("1", 64), now)
-	require.NoError(t, repo.CreateChallenge(ctx, second))
+	require.NoError(t, repo.ReplaceChallenge(ctx, second))
 	ok, err = repo.ConsumeChallenge(ctx, second.ID, second.DeviceHash, now)
 	require.NoError(t, err)
 	assert.True(t, ok, "another account's challenge is untouched")
