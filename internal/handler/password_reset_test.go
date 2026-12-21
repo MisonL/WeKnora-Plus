@@ -220,3 +220,21 @@ func TestResetPasswordMapsPolicyViolation(t *testing.T) {
 		t.Fatalf("policy violations must not be reported as internal errors: %s", rec.Body.String())
 	}
 }
+
+// A deployment without an absolute FRONTEND_BASE_URL cannot build a reset
+// link a mail client could open. The request must stay indistinguishable
+// (200) but no token row or mail may be produced.
+func TestForgotPasswordSkipsWhenBaseIsNotAbsolute(t *testing.T) {
+	t.Setenv("FRONTEND_BASE_URL", "")
+	svc := &fakeResetSvc{}
+	rec := postResetJSON(newResetPwRouter(svc), "/auth/forgot-password", `{"email":"u@example.com"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status: %d body=%s", rec.Code, rec.Body.String())
+	}
+	time.Sleep(150 * time.Millisecond)
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	if svc.reqEmail != "" {
+		t.Fatalf("a relative base must not reach the service: %q", svc.reqEmail)
+	}
+}

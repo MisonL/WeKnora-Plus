@@ -98,6 +98,15 @@ func (h *PasswordResetHandler) ForgotPassword(c *gin.Context) {
 						logger.Warnf(workCtx, "[password-reset] request goroutine panicked: %v", r)
 					}
 				}()
+				if !absoluteFrontendBaseURL(base) {
+					// A reset mail built on a relative base carries a link no
+					// mail client can open. Skip it (and the token row) and
+					// log loudly; the caller still gets the indistinguishable
+					// 200, so this cannot be used to probe the configuration.
+					logger.Error(workCtx,
+						"[password-reset] skipped: FRONTEND_BASE_URL is not an absolute URL; the reset link cannot be built")
+					return
+				}
 				if err := svc.RequestReset(workCtx, email, base); err != nil {
 					// Never surface the difference between "sent" and any
 					// internal failure: that difference is the enumeration
