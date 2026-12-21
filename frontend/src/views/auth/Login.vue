@@ -211,16 +211,19 @@
                   <p class="device-verify__hint">{{ $t('auth.deviceVerifyHint', { email: maskedLoginEmail }) }}</p>
                 </div>
               </div>
-              <t-input v-model="deviceCode" class="device-verify__code" :placeholder="$t('auth.deviceCodePlaceholder')"
+              <t-input ref="deviceCodeInput" v-model="deviceCode" class="device-verify__code"
+                :placeholder="$t('auth.deviceCodePlaceholder')" :aria-label="$t('auth.deviceCodeLabel')"
                 inputmode="numeric" autocomplete="one-time-code" :maxlength="6" size="large"
-                :disabled="deviceVerifying" @enter="handleVerifyDevice" />
-              <t-alert v-if="deviceVerifyError" theme="error" :message="deviceVerifyError"
-                class="device-verify__error" />
+                :disabled="deviceVerifying" @enter="handleVerifyDevice" @input="deviceVerifyError = ''" />
+              <div v-if="deviceVerifyError" role="alert" aria-live="assertive">
+                <t-alert theme="error" :message="deviceVerifyError" class="device-verify__error" />
+              </div>
               <t-button theme="primary" size="large" block class="submit-button" :loading="deviceVerifying"
                 @click="handleVerifyDevice">
                 {{ deviceVerifying ? $t('auth.deviceVerifying') : $t('auth.deviceVerifyButton') }}
               </t-button>
-              <t-button theme="default" variant="text" size="small" block class="device-verify__back"
+              <p class="device-verify__resend-hint">{{ $t('auth.deviceVerifyResendHint') }}</p>
+              <t-button theme="default" variant="text" size="large" block class="device-verify__back"
                 :disabled="deviceVerifying" @click="cancelDeviceVerification">
                 {{ $t('auth.deviceBackToSignIn') }}
               </t-button>
@@ -405,6 +408,7 @@ import { MessagePlugin } from 'tdesign-vue-next'
 import { useRoleLabel } from '@/composables/useRoleLabel'
 import { notifyLoginSuccess } from '@/utils/loginNotify'
 import { canRegister, emailDomainAllowed } from './registrationPolicy'
+import { isDeviceVerificationCode, maskEmailForHint } from './deviceVerification'
 import { newPasswordRules } from '@/utils/passwordPolicy'
 import { registrationCodeCooldownSeconds } from '@/utils/registrationCodeCooldown'
 import { Swiper, SwiperSlide } from 'swiper/vue'
@@ -510,6 +514,7 @@ const resendLoading = ref(false)
 // HttpOnly cookie the login response set.
 const deviceChallengeId = ref('')
 const deviceCode = ref('')
+const deviceCodeInput = ref<{ focus?: () => void } | null>(null)
 const deviceVerifying = ref(false)
 const deviceVerifyError = ref('')
 
@@ -846,6 +851,19 @@ const acceptAndEnter = async (token: string) => {
   }
 }
 
+// Shared tail of both sign-in paths: invitation redemption, session
+// persistence, redirect and the success notice.
+const finishLogin = async (response: any) => {
+  if (inviteToken.value) {
+    // 从邀请链接登录：持久化会话后兑换 token 并进入对应空间。
+    await persistLoginResponse(response, true)
+    await acceptAndEnter(inviteToken.value)
+    return
+  }
+  await persistLoginResponse(response)
+  notifyLoginSuccess(response, t, tm, formatRole, roleIcon)
+}
+
 // Handle login
 const handleLogin = async () => {
   try {
@@ -863,19 +881,19 @@ const handleLogin = async () => {
       emailNotVerified.value = false
       if (response.device_verification_required) {
         // The password was right; the session waits for mailbox proof.
-        deviceChallengeId.value = response.challenge_id || ''
+        if (!response.challenge_id) {
+          deviceVerifyError.value = t('auth.deviceVerifyUnavailable')
+          MessagePlugin.error(t('auth.deviceVerifyUnavailable'))
+          return
+        }
+        deviceChallengeId.value = response.challenge_id
         deviceCode.value = ''
         deviceVerifyError.value = ''
+        await nextTick()
+        deviceCodeInput.value?.focus?.()
         return
       }
-      if (inviteToken.value) {
-        // 从邀请链接登录：持久化会话后兑换 token 并进入对应空间。
-        await persistLoginResponse(response, true)
-        await acceptAndEnter(inviteToken.value)
-        return
-      }
-      await persistLoginResponse(response)
-      notifyLoginSuccess(response, t, tm, formatRole, roleIcon)
+      await finishLogin(response)
     } else if (response.code === 'email_not_verified') {
       // The credentials were right, the address was never proven. Keep the
       // user on the form with a resend action instead of a dead-end toast.
@@ -886,25 +904,23 @@ const handleLogin = async () => {
     }
   } catch (error: any) {
     console.error('登录错误:', error)
-    MessagePlugin.error(error.message || t('auth.loginErrorRetry'))
+    MessagePlugin.error(error?.status === 503
+      ? t('auth.deviceVerifyUnavailable')
+      : error.message || t('auth.loginErrorRetry'))
   } finally {
     loading.value = false
   }
 }
 
-const maskedLoginEmail = computed(() => {
-  const email = String(formData.email || '').trim()
-  const at = email.indexOf('@')
-  if (at <= 0) return email
-  return `${email.slice(0, 1)}***${email.slice(at)}`
-})
+const maskedLoginEmail = computed(() => maskEmailForHint(formData.email))
 
 // Redeem the mailed code for the pending sign-in. Success runs the same
 // persistence path as a plain login, so invite redemption and tenant
 // selection behave identically.
 const handleVerifyDevice = async () => {
+  if (deviceVerifying.value) return
   const code = String(deviceCode.value || '').trim()
-  if (!/^\d{6}$/.test(code)) {
+  if (!isDeviceVerificationCode(code)) {
     deviceVerifyError.value = t('auth.deviceVerifyInvalidFormat')
     return
   }
@@ -914,19 +930,26 @@ const handleVerifyDevice = async () => {
   try {
     const response = await verifyLoginDevice({ challenge_id: deviceChallengeId.value, code })
     if (!response.success) {
-      deviceVerifyError.value = response.message || t('auth.deviceVerifyInvalid')
+      // The server's own copy is English-only; the 400/503 branches use the
+      // localized text so the panel stays readable in every UI language.
+      if (response.http_status === 503) {
+        deviceVerifyError.value = t('auth.deviceVerifyUnavailable')
+      } else if (response.http_status === 400) {
+        deviceVerifyError.value = t('auth.deviceVerifyInvalid')
+      } else {
+        deviceVerifyError.value = response.message || t('auth.deviceVerifyInvalid')
+      }
       return
     }
+    // Keep the panel mounted until the session is actually applied; if
+    // persistence fails the user sees the error here instead of being
+    // dropped back to a password form with no explanation.
+    await finishLogin(response)
     deviceChallengeId.value = ''
-    if (inviteToken.value) {
-      await persistLoginResponse(response, true)
-      await acceptAndEnter(inviteToken.value)
-      return
-    }
-    await persistLoginResponse(response)
-    notifyLoginSuccess(response, t, tm, formatRole, roleIcon)
   } catch (error: any) {
-    deviceVerifyError.value = error.message || t('auth.deviceVerifyInvalid')
+    deviceVerifyError.value = error?.status === 503
+      ? t('auth.deviceVerifyUnavailable')
+      : error.message || t('auth.deviceVerifyInvalid')
   } finally {
     deviceVerifying.value = false
   }
@@ -2190,8 +2213,16 @@ onMounted(async () => {
   font-variant-numeric: tabular-nums;
 }
 
+.device-verify__resend-hint {
+  margin: 0;
+  color: var(--td-text-color-secondary);
+  font-size: var(--app-text-sm);
+  line-height: 1.5;
+}
+
 .device-verify__back {
   color: var(--td-text-color-secondary);
+  min-height: 44px;
 }
 
 .registration-code-control {

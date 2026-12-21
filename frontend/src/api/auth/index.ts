@@ -99,6 +99,9 @@ export interface LoginResponse {
   // Identifies the pending new-device challenge; redeem it with
   // verifyLoginDevice.
   challenge_id?: string
+  // HTTP status of a failed call, so the view can map 400/503 to localized
+  // copy instead of showing the server's English-only message.
+  http_status?: number
 }
 
 export interface OIDCAuthURLResponse {
@@ -306,6 +309,7 @@ export async function verifyLoginDevice(data: LoginDeviceVerifyRequest): Promise
       success: false,
       message: error.message || t('error.auth.loginFailed'),
       code: typeof error?.code === 'string' ? error.code : undefined,
+      http_status: typeof error?.status === 'number' ? error.status : undefined,
     }
   }
 }
