@@ -50,7 +50,8 @@
 
 - 服务（`internal/application/service/login_verification_test.go`）：关闭开关不产生任何副作用；已信任设备只刷新 last_seen 不发信；新设备创建挑战并发送密封验证码；邮件不可用/设置读取失败时 fail-closed；入队失败烧掉已建挑战；正确验证码消费并信任设备；错误码计数并在第 5 次后烧毁；设备不匹配、过期、未知 challenge、超长输入一律拒绝。
 - 仓储（`internal/application/repository/login_verification_postgres_test.go`，需 `WEKNORA_REPOSITORY_TEST_POSTGRES_DSN`）：并发下尝试上限不被突破、验证码只能消费一次、信任幂等且按账号隔离、Retire 只烧有效挑战。已在本机 PostgreSQL 16 上实跑通过。
-- 账号级预算：服务测试覆盖“4 条挑战各错 5 次后拒绝再发挑战”和“10 条挑战后拒绝第 11 条”；已信任设备在邮件关闭时仍放行。
+- 账号级预算：服务测试覆盖“4 条挑战各错 5 次后拒绝再发挑战”和“10 条挑战后拒绝第 11 条”；已信任设备在邮件关闭时仍放行；另有一条测试让时钟越过每条挑战的 10 分钟过期时间，断言清理不会把仍在一小时窗口内的比较抹掉（对旧清理逻辑做过变异验证，旧逻辑下该测试变红）。
+- 迁移语义：PostgreSQL 与 SQLite 各有一条种子数据测试——先造同一 (账号, 设备) 的两条活挑战，再执行 000153/000068，断言只剩最新一条、其他账号不受影响、索引拒绝第二条。
 - Handler（`internal/handler/login_device_test.go`）：关闭开关行为不变且不下发设备 cookie；开启且新设备返回挑战、不写会话 cookie，且吊销此前 mint 的令牌对；不可用时 503 且同样吊销；验证成功签发会话；错误码与缺设备 cookie 400 且不签发会话；会话接管在门禁通过后才重签。
 - 迁移：SQLite 版本号 66→67，`internal/database` 版本化 schema 测试通过；versioned 迁移 000152 已在真实 PG 上建表验证。
 - 前端：`vue-tsc` 通过；`localeKeyAudit`（六语言）与 `systemSettingsSections`（新键归组唯一）通过；登录页验证码流程按组件交互走查。
