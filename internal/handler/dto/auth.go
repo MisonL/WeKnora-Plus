@@ -16,6 +16,10 @@ type AuthLoginResponse struct {
 	// EmailVerificationRequired marks a registration that must verify the
 	// address before signing in.
 	EmailVerificationRequired bool `json:"email_verification_required,omitempty"`
+	// DeviceVerificationRequired marks a sign-in stopped by the new-device
+	// gate; ChallengeID identifies the pending code.
+	DeviceVerificationRequired bool   `json:"device_verification_required,omitempty"`
+	ChallengeID                string `json:"challenge_id,omitempty"`
 }
 
 // AuthOIDCCallbackResponse is the HTTP-safe OIDC callback payload shape.
@@ -43,15 +47,17 @@ func NewAuthLoginResponse(resp *types.LoginResponse) *AuthLoginResponse {
 		role = membershipRoleForTenant(resp.Memberships, resp.ActiveTenant.ID)
 	}
 	return &AuthLoginResponse{
-		Success:                   resp.Success,
-		Message:                   resp.Message,
-		User:                      resp.User,
-		ActiveTenant:              NewTenantResponseWithRole(resp.ActiveTenant, role),
-		Memberships:               resp.Memberships,
-		Token:                     resp.Token,
-		RefreshToken:              resp.RefreshToken,
-		Code:                      resp.Code,
-		EmailVerificationRequired: resp.EmailVerificationRequired,
+		Success:                    resp.Success,
+		Message:                    resp.Message,
+		User:                       resp.User,
+		ActiveTenant:               NewTenantResponseWithRole(resp.ActiveTenant, role),
+		Memberships:                resp.Memberships,
+		Token:                      resp.Token,
+		RefreshToken:               resp.RefreshToken,
+		Code:                       resp.Code,
+		EmailVerificationRequired:  resp.EmailVerificationRequired,
+		DeviceVerificationRequired: resp.DeviceVerificationRequired,
+		ChallengeID:                resp.ChallengeID,
 	}
 }
 

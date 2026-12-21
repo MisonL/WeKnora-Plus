@@ -40,6 +40,10 @@ var (
 	// ErrInvalidLoginVerification covers every rejected code so callers cannot
 	// tell expired from wrong from replayed.
 	ErrInvalidLoginVerification = errors.New("login verification code is invalid or expired")
+	// ErrLoginVerificationThrottled marks a request refused by the account
+	// budgets. It is a 429 rather than a 503: the service works, the caller
+	// has simply spent its allowance for the window.
+	ErrLoginVerificationThrottled = errors.New("too many new-device verification requests")
 )
 
 type loginVerificationService struct {
@@ -109,9 +113,11 @@ func (s *loginVerificationService) PrepareChallenge(
 		return "", false, ErrLoginVerificationUnavailable
 	}
 	now := s.now()
-	// Opportunistic cleanup keeps the table from growing with every sign-in;
-	// rows are unreadable once expired, so failure here is not fatal.
-	if err := s.repo.DeleteExpiredChallenges(ctx, now); err != nil {
+	// Opportunistic cleanup keeps the table from growing with every sign-in.
+	// Rows stay for one extra window after expiring: the account-wide budgets
+	// are computed from these rows, so deleting at expiry would let a caller
+	// reset the allowance by waiting ten minutes. Failure here is not fatal.
+	if err := s.repo.DeleteExpiredChallenges(ctx, now.Add(-loginVerificationWindow)); err != nil {
 		logger.Warn(ctx, "[login-verification] could not purge expired challenges")
 	}
 	windowStart := now.Add(-loginVerificationWindow)
@@ -119,13 +125,13 @@ func (s *loginVerificationService) PrepareChallenge(
 		return "", false, fmt.Errorf("read login verification budget: %w", err)
 	} else if spent >= loginVerificationAttemptBudget {
 		logger.Warn(ctx, "[login-verification] account exhausted its code attempts for the window")
-		return "", false, ErrLoginVerificationUnavailable
+		return "", false, ErrLoginVerificationThrottled
 	}
 	if issued, err := s.repo.CountChallengesSince(ctx, userID, windowStart); err != nil {
 		return "", false, fmt.Errorf("read login verification issue budget: %w", err)
 	} else if issued >= loginVerificationIssueBudget {
 		logger.Warn(ctx, "[login-verification] account requested too many codes for the window")
-		return "", false, ErrLoginVerificationUnavailable
+		return "", false, ErrLoginVerificationThrottled
 	}
 	code, salt, err := newRegistrationOTPCode()
 	if err != nil {

@@ -288,7 +288,7 @@ func TestPrepareChallengeRefusesAfterAttemptBudgetSpent(t *testing.T) {
 	_, required, err := svc.PrepareChallenge(ctx, "user-1", "a@example.com", "device-1")
 
 	assert.False(t, required)
-	assert.ErrorIs(t, err, ErrLoginVerificationUnavailable, "a fresh challenge must not reset the account-wide budget")
+	assert.ErrorIs(t, err, ErrLoginVerificationThrottled, "a fresh challenge must not reset the account-wide budget")
 }
 
 func TestPrepareChallengeRefusesAfterIssueBudgetSpent(t *testing.T) {
@@ -305,7 +305,7 @@ func TestPrepareChallengeRefusesAfterIssueBudgetSpent(t *testing.T) {
 
 	_, _, err := svc.PrepareChallenge(ctx, "user-1", "a@example.com", "device-1")
 
-	assert.ErrorIs(t, err, ErrLoginVerificationUnavailable, "the mailbox cannot be flooded by re-signing in")
+	assert.ErrorIs(t, err, ErrLoginVerificationThrottled, "the mailbox cannot be flooded by re-signing in")
 }
 
 func TestPrepareChallengeSendsSealedCode(t *testing.T) {

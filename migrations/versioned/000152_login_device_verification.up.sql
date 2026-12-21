@@ -28,8 +28,3 @@ CREATE INDEX IF NOT EXISTS idx_login_verification_challenges_device
     ON login_verification_challenges (user_id, device_hash);
 CREATE INDEX IF NOT EXISTS idx_login_verification_challenges_expires
     ON login_verification_challenges (expires_at);
--- At most one redeemable challenge per (account, device); concurrent sign-ins
--- race through ReplaceChallenge, and the loser's insert must fail here rather
--- than leave two live codes.
-CREATE UNIQUE INDEX IF NOT EXISTS uq_login_verification_challenges_live
-    ON login_verification_challenges (user_id, device_hash) WHERE consumed_at IS NULL;

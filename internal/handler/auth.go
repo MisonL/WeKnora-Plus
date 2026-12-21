@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
@@ -463,6 +464,11 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		if verr != nil {
 			logger.Errorf(ctx, "Login blocked: new-device verification unavailable: %v", verr)
 			h.discardMintedTokens(ctx, response)
+			if stderrors.Is(verr, service.ErrLoginVerificationThrottled) {
+				_ = c.Error(errors.NewTooManyRequestsError(
+					"Too many new-device verification requests; try again later").WithRetryAfter(600))
+				return
+			}
 			_ = c.Error(errors.NewServiceUnavailableError(
 				"New-device verification is enabled but unavailable; contact the administrator"))
 			return
@@ -475,13 +481,13 @@ func (h *AuthHandler) Login(c *gin.Context) {
 				setLoginDeviceCookie(c, deviceID)
 			}
 			logger.Infof(ctx, "Login needs new-device verification (ID: %s)", response.User.ID)
-			c.JSON(http.StatusOK, types.LoginResponse{
+			c.JSON(http.StatusOK, dto.NewAuthLoginResponse(&types.LoginResponse{
 				Success:                    true,
 				Message:                    "Device verification required",
 				DeviceVerificationRequired: true,
 				ChallengeID:                challengeID,
 				Memberships:                []types.Membership{},
-			})
+			}))
 			return
 		}
 	}
@@ -491,9 +497,14 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	if takeover && response.User != nil {
 		h.discardMintedTokens(ctx, response)
 		verified, verr := h.userService.LoginVerified(types.WithSessionTakeover(ctx), response.User.ID)
-		if verr != nil || verified == nil || !verified.Success {
+		if verr != nil {
 			logger.Errorf(ctx, "Login failed while applying the session takeover: %v", verr)
 			_ = c.Error(errors.NewServiceUnavailableError("Login failed; try again"))
+			return
+		}
+		if verified == nil || !verified.Success {
+			logger.Warnf(ctx, "Login refused while applying the session takeover (ID: %s)", response.User.ID)
+			_ = c.Error(errors.NewUnauthorizedError("Login failed"))
 			return
 		}
 		response = verified
@@ -518,11 +529,15 @@ func (h *AuthHandler) discardMintedTokens(ctx context.Context, response *types.L
 	if h.userService == nil || response == nil {
 		return
 	}
+	// The client may already be gone; the revoke must still land so the pair
+	// cannot outlive the request as a valid session.
+	revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	for _, token := range []string{response.Token, response.RefreshToken} {
 		if token == "" {
 			continue
 		}
-		if err := h.userService.RevokeToken(ctx, token); err != nil {
+		if err := h.userService.RevokeToken(revokeCtx, token); err != nil {
 			logger.Warnf(ctx, "Could not revoke a discarded login token: %v", err)
 		}
 	}

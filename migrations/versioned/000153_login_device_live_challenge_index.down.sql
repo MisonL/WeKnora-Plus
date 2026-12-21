@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS uq_login_verification_challenges_live;

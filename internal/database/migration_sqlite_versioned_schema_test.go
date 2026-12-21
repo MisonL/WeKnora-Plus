@@ -100,7 +100,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"tenant_api_keys": {"agent_id", "rate_limit_per_minute", "daily_quota"}, // 000062, 000063
 }
 
-const expectedSQLiteMigrationVersion = 67
+const expectedSQLiteMigrationVersion = 68
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)
@@ -131,6 +131,8 @@ func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 
 	require.True(t, sqliteIndexExists(t, db, "idx_messages_session_created_id"),
 		"SQLite migrations must add the session/created_at index") // 000106
+	require.True(t, sqliteIndexExists(t, db, "uq_login_verification_challenges_live"),
+		"a (user, device) pair may have only one live challenge")
 	require.True(t, sqliteIndexExists(t, db, "idx_messages_live_attachments"),
 		"SQLite migrations must index live user message references")
 	assertSQLiteAgentHistoryQueriesUseTheIndex(t, db)

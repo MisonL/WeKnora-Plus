@@ -55,9 +55,14 @@ func newLoginVerificationPostgresTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 
-	up, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "versioned", "000152_login_device_verification.up.sql"))
-	require.NoError(t, err)
-	require.NoError(t, db.Exec(string(up)).Error)
+	for _, name := range []string{
+		"000152_login_device_verification.up.sql",
+		"000153_login_device_live_challenge_index.up.sql",
+	} {
+		up, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "versioned", name))
+		require.NoError(t, err)
+		require.NoError(t, db.Exec(string(up)).Error, name)
+	}
 	return db
 }
 
@@ -155,6 +160,55 @@ func TestLoginVerificationTrustDeviceIsIdempotent(t *testing.T) {
 	other, err := repo.IsTrustedDevice(ctx, "user-4", deviceHash)
 	require.NoError(t, err)
 	assert.False(t, other, "trust is scoped to the account, not the browser alone")
+}
+
+func TestLoginVerificationReplaceKeepsOneLiveChallenge(t *testing.T) {
+	db := newLoginVerificationPostgresTestDB(t)
+	repo := NewLoginVerificationRepository(db)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	deviceHash := strings.Repeat("2", 64)
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			row := newChallengeRow("user-7", deviceHash, now)
+			// A concurrent replace may lose the unique index race; that is a
+			// refused sign-in, not an invariant break.
+			_ = repo.ReplaceChallenge(ctx, row)
+		}()
+	}
+	wg.Wait()
+
+	var live int64
+	require.NoError(t, db.Model(&types.LoginVerificationChallenge{}).
+		Where("user_id = ? AND device_hash = ? AND consumed_at IS NULL", "user-7", deviceHash).
+		Count(&live).Error)
+	assert.Equal(t, int64(1), live)
+}
+
+func TestLoginVerificationAttemptBudgetSpansChallenges(t *testing.T) {
+	db := newLoginVerificationPostgresTestDB(t)
+	repo := NewLoginVerificationRepository(db)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	deviceHash := strings.Repeat("3", 64)
+	first := newChallengeRow("user-8", deviceHash, now)
+	require.NoError(t, repo.ReplaceChallenge(ctx, first))
+	require.NoError(t, repo.RecordFailedAttempt(ctx, first.ID, now))
+	require.NoError(t, repo.RecordFailedAttempt(ctx, first.ID, now))
+
+	// Re-signing in replaces the challenge; the spent comparisons must stay
+	// visible to the account-wide budget.
+	second := newChallengeRow("user-8", deviceHash, now.Add(time.Minute))
+	require.NoError(t, repo.ReplaceChallenge(ctx, second))
+
+	spent, err := repo.SumAttemptCountSince(ctx, "user-8", now.Add(-time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), spent)
 }
 
 func TestLoginVerificationRetireBurnsOnlyLiveChallenges(t *testing.T) {

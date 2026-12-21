@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Tencent/WeKnora/internal/application/service"
+	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/sessioncookie"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -153,6 +154,24 @@ func TestLoginFailsClosedWhenDeviceCheckUnavailable(t *testing.T) {
 	assert.ElementsMatch(t, []string{"access-token", "refresh-token"}, users.revokedTokens,
 		"a fail-closed sign-in revokes the pair it minted")
 	assert.Empty(t, users.verifiedCalls, "the takeover re-mint must not run when the gate stops the sign-in")
+}
+
+func TestLoginAnswersThrottlingWith429(t *testing.T) {
+	gate := &deviceGateStub{prepareErr: service.ErrLoginVerificationThrottled}
+	users := &deviceLoginUserService{loginResp: deviceLoginResponse()}
+	h := &AuthHandler{userService: users, loginVerification: gate}
+	// The production middleware is what turns RetryAfterSeconds into the
+	// header; the lightweight test capture helper does not.
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(middleware.ErrorHandler())
+	r.POST("/auth/login", h.Login)
+
+	rec := postDeviceJSON(r, "/auth/login", `{"email":"a@example.com","password":"secret"}`)
+
+	assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+	assert.NotEmpty(t, rec.Header().Get("Retry-After"))
+	assert.ElementsMatch(t, []string{"access-token", "refresh-token"}, users.revokedTokens)
 }
 
 func TestLoginSkipsDevicePathWhenGateAllows(t *testing.T) {
