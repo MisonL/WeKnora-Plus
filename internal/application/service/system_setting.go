@@ -172,7 +172,7 @@ var registry = map[string]settingSpec{
 		Category: "auth",
 		Description: "新设备首次登录二次验证。开启后，密码登录来自本账号未信任的设备时，先向账号邮箱发送 6 位验证码" +
 			"（10 分钟有效、最多 5 次尝试），验证通过才签发会话并信任该设备；已信任设备与关闭开关时行为不变。" +
-			"要求出站邮件通道（mail.enabled）可用；邮件不可用时密码登录会被拒绝（fail-closed）。" +
+			"要求出站邮件通道（mail.enabled）可用；邮件不可用时，未信任设备的密码登录会被拒绝（fail-closed），已信任设备不受影响。" +
 			"OIDC/CAS 与桌面自动初始化不走此检查。保存后立即生效。",
 	},
 	// Outbound mail (issue #14). Values are read on every send, so edits
