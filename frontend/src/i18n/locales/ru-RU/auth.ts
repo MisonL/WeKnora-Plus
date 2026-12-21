@@ -790,6 +790,8 @@ export default {
     usernamePlaceholder: 'Введите имя пользователя',
     emailRequired: 'Введите адрес электронной почты',
     emailInvalid: 'Введите правильный формат электронной почты',
+    emailDomainNotAllowed: 'Регистрация доступна только для следующих доменов: {domains}',
+    emailDomainHint: 'Допустимые домены электронной почты: {domains}',
     passwordRequired: 'Введите пароль',
     passwordMinLength: 'Пароль должен быть не менее 8 символов',
     passwordMaxLength: 'Пароль не может превышать 32 символа',

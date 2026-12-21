@@ -177,6 +177,7 @@ func TestGetAuthConfigExposesComplexPassword(t *testing.T) {
 type mailFlagSettingService struct {
 	interfaces.SystemSettingService
 	mailEnabled bool
+	domains     []string
 }
 
 func (s *mailFlagSettingService) GetBool(_ context.Context, key, _ string, fallback bool) bool {
@@ -189,6 +190,14 @@ func (s *mailFlagSettingService) GetBool(_ context.Context, key, _ string, fallb
 // GetString is required by resolveRegistrationMode; the embedded interface
 // is nil, so every used method must be overridden.
 func (s *mailFlagSettingService) GetString(_ context.Context, _, _ string, fallback string) string {
+	return fallback
+}
+
+// GetStringList backs the registration allowlist exposed by /auth/config.
+func (s *mailFlagSettingService) GetStringList(_ context.Context, key, _ string, fallback []string) []string {
+	if key == "auth.allowed_email_domains" {
+		return s.domains
+	}
 	return fallback
 }
 
@@ -215,6 +224,39 @@ func TestGetAuthConfigExposesMailEnabled(t *testing.T) {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Fatalf("body=%s, want %s", w.Body.String(), want)
 		}
+	}
+}
+
+// The public config must carry the registration allowlist verbatim so the
+// form can show the permitted domains and refuse others before submitting.
+func TestGetAuthConfigExposesAllowedEmailDomains(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name    string
+		domains []string
+		want    string
+	}{
+		{"empty", nil, `"allowed_email_domains":[]`},
+		{"configured", []string{"example.com"}, `"allowed_email_domains":["example.com"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &AuthHandler{
+				configInfo: &config.Config{Auth: &config.AuthConfig{
+					RegistrationMode: config.AuthRegistrationModeSelfServe,
+				}},
+				systemSettingSvc: &mailFlagSettingService{domains: tc.domains},
+			}
+			r := gin.New()
+			r.GET("/auth/config", h.GetAuthConfig)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/auth/config", nil))
+			if w.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+			if !strings.Contains(w.Body.String(), tc.want) {
+				t.Fatalf("body=%s, want %s", w.Body.String(), tc.want)
+			}
+		})
 	}
 }
 

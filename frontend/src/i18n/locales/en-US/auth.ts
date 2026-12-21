@@ -72,6 +72,8 @@ export default {
     usernamePlaceholder: 'Enter username',
     emailRequired: 'Enter email address',
     emailInvalid: 'Enter correct email format',
+    emailDomainNotAllowed: 'Registration is only open to these email domains: {domains}',
+    emailDomainHint: 'Allowed email domains: {domains}',
     passwordRequired: 'Enter password',
     passwordMinLength: 'Password must be at least 8 characters',
     passwordMaxLength: 'Password cannot exceed 32 characters',

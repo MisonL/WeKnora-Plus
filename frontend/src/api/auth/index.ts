@@ -331,6 +331,10 @@ export interface AuthConfigResponse {
   // already-sent panel; it must not gate the request (the endpoint stays
   // indistinguishable for known/unknown addresses).
   mail_enabled?: boolean
+  // allowed_email_domains is the operator's registration allowlist. An empty
+  // list admits every domain; the register form shows the permitted domains
+  // and refuses others before submitting (the server enforces the same list).
+  allowed_email_domains?: string[]
 }
 
 export async function getAuthConfig(): Promise<AuthConfigResponse> {

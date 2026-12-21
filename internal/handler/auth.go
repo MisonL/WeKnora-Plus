@@ -1348,7 +1348,7 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 
 // GetAuthConfig godoc
 // @Summary      获取认证配置
-// @Description  返回当前部署的注册模式与密码复杂度开关，供前端决定是否展示注册入口以及密码校验规则
+// @Description  返回当前部署的注册模式、密码复杂度开关、注册邮箱域名白名单与邮件/验证码开关，供前端决定是否展示注册入口、提示允许的邮箱域并在提交前做同样校验
 // @Tags         认证
 // @Accept       json
 // @Produce      json
@@ -1374,6 +1374,7 @@ func (h *AuthHandler) GetAuthConfig(c *gin.Context) {
 	// indistinguishable for known and unknown addresses.
 	mailEnabled := false
 	registrationOTP := false
+	allowedEmailDomains := []string{}
 	if h.systemSettingSvc != nil {
 		mailEnabled = h.systemSettingSvc.GetBool(
 			c.Request.Context(), "mail.enabled", "WEKNORA_MAIL_ENABLED", false,
@@ -1381,6 +1382,14 @@ func (h *AuthHandler) GetAuthConfig(c *gin.Context) {
 		registrationOTP = h.systemSettingSvc.GetBool(
 			c.Request.Context(), service.RegistrationOTPSettingKey, "", false,
 		)
+		// Same source of truth as the registration gate: the public
+		// allowlist lets the form show the permitted domains and refuse a
+		// rejected address before spending a request (or a mail code).
+		if list := h.systemSettingSvc.GetStringList(
+			c.Request.Context(), allowedEmailDomainsKey, "AUTH_ALLOWED_EMAIL_DOMAINS", nil,
+		); len(list) > 0 {
+			allowedEmailDomains = list
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success":                  true,
@@ -1388,6 +1397,7 @@ func (h *AuthHandler) GetAuthConfig(c *gin.Context) {
 		"complex_password_enabled": complexPasswordEnabled,
 		"mail_enabled":             mailEnabled,
 		"registration_otp":         registrationOTP,
+		"allowed_email_domains":    allowedEmailDomains,
 	})
 }
 

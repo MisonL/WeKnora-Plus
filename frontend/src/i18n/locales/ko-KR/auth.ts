@@ -790,6 +790,8 @@ export default {
     usernamePlaceholder: '사용자명 입력',
     emailRequired: '이메일 주소를 입력해주세요',
     emailInvalid: '올바른 이메일 형식을 입력해주세요',
+    emailDomainNotAllowed: '다음 이메일 도메인만 가입할 수 있습니다: {domains}',
+    emailDomainHint: '가입 가능한 이메일 도메인: {domains}',
     passwordRequired: '비밀번호를 입력해주세요',
     passwordMinLength: '비밀번호는 최소 8자여야 합니다',
     passwordMaxLength: '비밀번호는 32자를 초과할 수 없습니다',

@@ -790,6 +790,8 @@ export default {
     usernamePlaceholder: '输入用户名',
     emailRequired: '请输入邮箱地址',
     emailInvalid: '请输入正确的邮箱格式',
+    emailDomainNotAllowed: '仅以下邮箱域名可以注册：{domains}',
+    emailDomainHint: '允许注册的邮箱域名：{domains}',
     passwordRequired: '请输入密码',
     passwordMinLength: '密码至少8个字符',
     passwordMaxLength: '密码不能超过32个字符',

@@ -303,6 +303,9 @@
               <t-form-item :label="$t('auth.email')" name="email">
                 <t-input v-model="registerData.email" :placeholder="$t('auth.emailPlaceholder')" type="text"
                   autocomplete="email" size="large" :disabled="loading" />
+                <p v-if="allowedEmailDomains.length" class="register-domain-hint">
+                  {{ $t('auth.emailDomainHint', { domains: allowedEmailDomains.join(', ') }) }}
+                </p>
               </t-form-item>
 
               <t-form-item v-if="registrationOTPRequired" :label="$t('auth.registrationCodeLabel')" name="otp">
@@ -374,7 +377,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { useRoleLabel } from '@/composables/useRoleLabel'
 import { notifyLoginSuccess } from '@/utils/loginNotify'
-import { canRegister } from './registrationPolicy'
+import { canRegister, emailDomainAllowed } from './registrationPolicy'
 import { newPasswordRules } from '@/utils/passwordPolicy'
 import { registrationCodeCooldownSeconds } from '@/utils/registrationCodeCooldown'
 import { Swiper, SwiperSlide } from 'swiper/vue'
@@ -457,6 +460,10 @@ const oidcProviderName = ref('')
 const registrationMode = ref('')
 const registrationEnabled = computed(() => canRegister(registrationMode.value, !!inviteLookup.value))
 const complexPasswordEnabled = ref(false)
+// Registration allowlist (auth.allowed_email_domains) mirrored from
+// /auth/config. Empty means "no restriction"; the form refuses an address
+// outside the list before it is submitted or a mail code is requested.
+const allowedEmailDomains = ref<string[]>([])
 const registrationOTPRequired = ref(false)
 const registrationCodeSending = ref(false)
 const registrationCodeCooldown = ref(0)
@@ -542,7 +549,12 @@ const registerRules = computed(() => ({
   ],
   email: [
     { required: true, message: t('auth.emailRequired'), type: 'error' },
-    { email: true, message: t('auth.emailInvalid'), type: 'error' }
+    { email: true, message: t('auth.emailInvalid'), type: 'error' },
+    {
+      validator: (val: string) => emailDomainAllowed(val, allowedEmailDomains.value),
+      message: t('auth.emailDomainNotAllowed', { domains: allowedEmailDomains.value.join(', ') }),
+      type: 'error'
+    }
   ],
   password: newPasswordRules(t, complexPasswordEnabled.value),
   confirmPassword: [
@@ -574,6 +586,10 @@ const handleSendRegistrationCode = async () => {
   }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     registrationCodeError.value = t('auth.emailInvalid')
+    return
+  }
+  if (!emailDomainAllowed(email, allowedEmailDomains.value)) {
+    registrationCodeError.value = t('auth.emailDomainNotAllowed', { domains: allowedEmailDomains.value.join(', ') })
     return
   }
   registrationCodeError.value = ''
@@ -740,10 +756,14 @@ const loadAuthConfig = async () => {
     registrationMode.value = response.success ? response.registration_mode : ''
     complexPasswordEnabled.value = response.complex_password_enabled
     registrationOTPRequired.value = !!response.registration_otp
+    allowedEmailDomains.value = Array.isArray(response.allowed_email_domains)
+      ? response.allowed_email_domains.filter((entry) => typeof entry === 'string' && entry.trim() !== '')
+      : []
   } catch {
     registrationMode.value = ''
     complexPasswordEnabled.value = false
     registrationOTPRequired.value = false
+    allowedEmailDomains.value = []
   }
 }
 
@@ -2060,6 +2080,12 @@ onMounted(async () => {
 }
 
 .registration-code-hint {
+  margin: 6px 0 0;
+  color: var(--td-text-color-secondary);
+  font-size: var(--app-text-sm);
+}
+
+.register-domain-hint {
   margin: 6px 0 0;
   color: var(--td-text-color-secondary);
   font-size: var(--app-text-sm);

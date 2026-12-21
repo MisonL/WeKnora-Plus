@@ -790,6 +790,8 @@ export default {
     usernamePlaceholder: '輸入使用者名',
     emailRequired: '請輸入電子信箱地址',
     emailInvalid: '請輸入正確的電子信箱格式',
+    emailDomainNotAllowed: '僅以下電子郵件網域可以註冊：{domains}',
+    emailDomainHint: '允許註冊的電子郵件網域：{domains}',
     passwordRequired: '請輸入密碼',
     passwordMinLength: '密碼至少8個字符',
     passwordMaxLength: '密碼不能超過32個字符',

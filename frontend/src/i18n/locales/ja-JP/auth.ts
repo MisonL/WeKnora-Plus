@@ -72,6 +72,8 @@ export default {
     usernamePlaceholder: 'ユーザ名を入力',
     emailRequired: 'メールアドレスを入力してください',
     emailInvalid: '正しいメールアドレスの形式で入力してください',
+    emailDomainNotAllowed: '登録できるメールドメインは次のとおりです：{domains}',
+    emailDomainHint: '登録可能なメールドメイン：{domains}',
     passwordRequired: 'パスワードを入力してください',
     passwordMinLength: 'パスワードは8文字以上で入力してください',
     passwordMaxLength: 'パスワードは32文字以内で入力してください',
