@@ -913,10 +913,10 @@ const handleLogin = async () => {
       MessagePlugin.error(response.message || t('auth.loginError'))
     }
   } catch (error: any) {
+    // Reached by persistLoginResponse / refresh failures, not by API errors:
+    // login() returns those as a response the branches above already mapped.
     console.error('登录错误:', error)
-    MessagePlugin.error(error?.status === 503
-      ? t('auth.deviceVerifyUnavailable')
-      : error.message || t('auth.loginErrorRetry'))
+    MessagePlugin.error(error?.message || t('auth.loginErrorRetry'))
   } finally {
     loading.value = false
   }
@@ -946,9 +946,11 @@ const handleVerifyDevice = async () => {
         deviceVerifyError.value = t('auth.deviceVerifyUnavailable')
       } else if (response.http_status === 429) {
         deviceVerifyError.value = t('auth.tooManyRequests')
+      } else if (typeof response.http_status === 'number' && response.http_status >= 500) {
+        deviceVerifyError.value = t('auth.deviceVerifyUnavailable')
       } else if (typeof response.http_status === 'number') {
-        // 400 and every other server rejection share the neutral copy; the
-        // server's own message is English-only.
+        // 400 and other 4xx share the neutral copy; the server's own message
+        // is English-only.
         deviceVerifyError.value = t('auth.deviceVerifyInvalid')
       } else {
         // No status means a coordination/network failure whose message the

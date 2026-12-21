@@ -5,6 +5,17 @@ import i18n from '@/i18n'
 
 const t = (key: string) => i18n.global.t(key)
 
+// Coordination refusals (another tab ended or replaced the session while this
+// one was signing in) carry English-only constants; surface the shared
+// localized message instead of leaking them into the view.
+function sessionCoordinationMessage(error: any): string | undefined {
+  const name = typeof error?.name === 'string' ? error.name : ''
+  if (name === 'AuthSessionChangedError' || name === 'AuthSessionCoordinationError') {
+    return t('error.pleaseRelogin')
+  }
+  return undefined
+}
+
 // A sign-in that takes over a stale `ending:` marker asks the server to
 // advance the session generation before minting, so the earlier logout (whose
 // outcome was never observed) is fenced out if it lands late.
@@ -280,7 +291,7 @@ export async function login(data: LoginRequest): Promise<LoginResponse> {
   } catch (error: any) {
     return {
       success: false,
-      message: error.message || t('error.auth.loginFailed'),
+      message: sessionCoordinationMessage(error) || error.message || t('error.auth.loginFailed'),
       // Preserve the server's machine-readable reason (published by the
       // request layer for public auth endpoints) so the view can offer a
       // resend instead of a generic failure toast.
@@ -310,7 +321,7 @@ export async function verifyLoginDevice(data: LoginDeviceVerifyRequest): Promise
   } catch (error: any) {
     return {
       success: false,
-      message: error.message || t('error.auth.loginFailed'),
+      message: sessionCoordinationMessage(error) || error.message || t('error.auth.loginFailed'),
       code: typeof error?.code === 'string' ? error.code : undefined,
       http_status: typeof error?.status === 'number' ? error.status : undefined,
     }
