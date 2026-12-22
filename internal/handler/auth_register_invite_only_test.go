@@ -172,6 +172,116 @@ func TestGetAuthConfigExposesComplexPassword(t *testing.T) {
 	}
 }
 
+// mailFlagSettingService answers GetBool per key so the auth-config fields
+// can be asserted independently of each other.
+type mailFlagSettingService struct {
+	interfaces.SystemSettingService
+	mailEnabled bool
+	domains     []string
+}
+
+func (s *mailFlagSettingService) GetBool(_ context.Context, key, _ string, fallback bool) bool {
+	if key == "mail.enabled" {
+		return s.mailEnabled
+	}
+	return fallback
+}
+
+// GetString is required by resolveRegistrationMode; the embedded interface
+// is nil, so every used method must be overridden.
+func (s *mailFlagSettingService) GetString(_ context.Context, _, _ string, fallback string) string {
+	return fallback
+}
+
+// GetStringList backs the registration allowlist exposed by /auth/config.
+func (s *mailFlagSettingService) GetStringList(_ context.Context, key, _ string, fallback []string) []string {
+	if key == "auth.allowed_email_domains" {
+		return s.domains
+	}
+	return fallback
+}
+
+func TestGetAuthConfigExposesMailEnabled(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, enabled := range []bool{true, false} {
+		h := &AuthHandler{
+			configInfo: &config.Config{Auth: &config.AuthConfig{
+				RegistrationMode: config.AuthRegistrationModeSelfServe,
+			}},
+			systemSettingSvc: &mailFlagSettingService{mailEnabled: enabled},
+		}
+		r := gin.New()
+		r.GET("/auth/config", h.GetAuthConfig)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/auth/config", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+		}
+		want := `"mail_enabled":true`
+		if !enabled {
+			want = `"mail_enabled":false`
+		}
+		if !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("body=%s, want %s", w.Body.String(), want)
+		}
+	}
+}
+
+// The public config must carry the registration allowlist verbatim so the
+// form can show the permitted domains and refuse others before submitting.
+func TestGetAuthConfigExposesAllowedEmailDomains(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name    string
+		domains []string
+		want    string
+	}{
+		{"empty", nil, `"allowed_email_domains":[]`},
+		{"configured", []string{"example.com"}, `"allowed_email_domains":["example.com"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &AuthHandler{
+				configInfo: &config.Config{Auth: &config.AuthConfig{
+					RegistrationMode: config.AuthRegistrationModeSelfServe,
+				}},
+				systemSettingSvc: &mailFlagSettingService{domains: tc.domains},
+			}
+			r := gin.New()
+			r.GET("/auth/config", h.GetAuthConfig)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/auth/config", nil))
+			if w.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+			if !strings.Contains(w.Body.String(), tc.want) {
+				t.Fatalf("body=%s, want %s", w.Body.String(), tc.want)
+			}
+		})
+	}
+}
+
+func TestGetAuthConfigMailDisabledWhenSettingsMissing(t *testing.T) {
+	// A nil settings service (wiring bug, early startup) must report mail
+	// disabled rather than panic: the forgot-password warning banner is the
+	// safe default when we cannot prove email delivery works.
+	gin.SetMode(gin.TestMode)
+	h := &AuthHandler{
+		configInfo: &config.Config{Auth: &config.AuthConfig{
+			RegistrationMode: config.AuthRegistrationModeSelfServe,
+		}},
+	}
+	r := gin.New()
+	r.GET("/auth/config", h.GetAuthConfig)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/auth/config", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"mail_enabled":false`) {
+		t.Fatalf("body=%s, want mail_enabled false", w.Body.String())
+	}
+}
+
 func TestRegister_NilAuthConfigDoesNotPanic(t *testing.T) {
 	// Defensive: a nil Auth section means the operator hasn't set the
 	// registration mode at all, which must not crash and must keep the
@@ -238,6 +348,10 @@ func (s *registrationModeSettings) GetString(_ context.Context, key, _, fallback
 }
 
 func (s *registrationModeSettings) GetBool(_ context.Context, _, _ string, fallback bool) bool {
+	return fallback
+}
+
+func (s *registrationModeSettings) GetStringList(_ context.Context, _, _ string, fallback []string) []string {
 	return fallback
 }
 

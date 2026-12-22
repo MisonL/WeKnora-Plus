@@ -12,6 +12,7 @@ services:
       args:
         VITE_FRONTEND_VERSION: ${VITE_FRONTEND_VERSION:-unknown}
         VITE_FRONTEND_COMMIT: ${VITE_FRONTEND_COMMIT:-unknown}
+        VITE_RELEASE_TAG: ${VITE_RELEASE_TAG:-}
         RELEASE_TAG_ARG: ${RELEASE_TAG_ARG:-unknown}
         RELEASE_VERSION_ARG: ${RELEASE_VERSION_ARG:-unknown}
         UPSTREAM_VERSION_ARG: ${UPSTREAM_VERSION_ARG:-unknown}
@@ -292,6 +293,17 @@ services:
       - OSS_PATH_PREFIX=${OSS_PATH_PREFIX:-weknora/}
       - OSS_TEMP_BUCKET_NAME=${OSS_TEMP_BUCKET_NAME:-}
       - OSS_TEMP_REGION=${OSS_TEMP_REGION:-}
+      - OSS_AUTH_TYPE=${OSS_AUTH_TYPE:-}
+      - OSS_ROLE_ARN=${OSS_ROLE_ARN:-}
+      - OSS_ROLE_SESSION_NAME=${OSS_ROLE_SESSION_NAME:-}
+      - OSS_ROLE_SESSION_EXPIRATION=${OSS_ROLE_SESSION_EXPIRATION:-}
+      - OSS_STS_ENDPOINT=${OSS_STS_ENDPOINT:-}
+      - OSS_POLICY=${OSS_POLICY:-}
+      - OSS_EXTERNAL_ID=${OSS_EXTERNAL_ID:-}
+      - OSS_PRESIGN_TTL_SECONDS=${OSS_PRESIGN_TTL_SECONDS:-}
+      - OSS_ECS_ROLE_NAME=${OSS_ECS_ROLE_NAME:-}
+      - OSS_IMDS_ENDPOINT=${OSS_IMDS_ENDPOINT:-}
+      - OSS_IMDS_ALLOW_V1=${OSS_IMDS_ALLOW_V1:-}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       # Ollama 不可用时仅告警不阻断（true 时生效）
       - OLLAMA_OPTIONAL=${OLLAMA_OPTIONAL:-true}
@@ -647,7 +659,7 @@ services:
     stop_grace_period: 1m
 
   redis:
-    image: redis:7.0-alpine
+    image: redis:7.4.6-alpine
     container_name: WeKnora-redis
     command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
     restart: always

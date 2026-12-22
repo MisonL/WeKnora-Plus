@@ -133,3 +133,39 @@ func TestSanitizeQueryRedactsPresignedParameters(t *testing.T) {
 		t.Fatalf("SanitizeQuery() did not mask sig/signature: %q", got)
 	}
 }
+
+// The admin and member list endpoints search users by mailbox: the q value
+// is an account address, which is personal data and an enumeration oracle.
+// A parameter whose value is an address is masked whatever its name, while
+// ordinary search terms stay readable so the log still explains the request.
+func TestSanitizeQueryRedactsAccountAddresses(t *testing.T) {
+	got := SanitizeQuery("q=alice%40example.com&page=2")
+	if strings.Contains(got, "alice@example.com") || strings.Contains(got, "alice%40example.com") {
+		t.Fatalf("SanitizeQuery() leaked the address: %q", got)
+	}
+	if !strings.Contains(got, "q=%2A%2A%2A") || !strings.Contains(got, "page=2") {
+		t.Fatalf("SanitizeQuery() lost the mask or the other parameters: %q", got)
+	}
+
+	// A display-name form and a comma separated recipient list are addresses
+	// too; a plain username search is not. A quoted display name may itself
+	// contain a comma (RFC 5322 quoted-string), so the value has to be parsed
+	// as a whole before any comma list handling.
+	for _, raw := range []string{
+		"q=Alice+%3Calice%40example.com%3E",
+		"to=alice%40example.com%2Cbob%40example.com",
+		"q=%22Doe%2C+Alice%22+%3Calice%40example.com%3E",
+		"q=Doe%2C+Alice+%3Calice%40example.com%3E",
+	} {
+		if out := SanitizeQuery(raw); strings.Contains(out, "example.com") {
+			t.Fatalf("SanitizeQuery(%q) leaked the address: %q", raw, out)
+		}
+	}
+	if out := SanitizeQuery("q=alice&role=editor"); !strings.Contains(out, "q=alice") {
+		t.Fatalf("SanitizeQuery() masked a plain username: %q", out)
+	}
+	// Ordinary text with a comma is not an address and stays readable.
+	if out := SanitizeQuery("q=hello%2C+world&role=editor"); !strings.Contains(out, "q=hello%2C+world") {
+		t.Fatalf("SanitizeQuery() masked a plain search phrase: %q", out)
+	}
+}

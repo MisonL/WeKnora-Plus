@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/Tencent/WeKnora/internal/utils"
 	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss"
@@ -28,9 +29,11 @@ type ossFileService struct {
 	bucketName     string
 	tempBucketName string
 	presignTTL     time.Duration
-	// roleScoped is true when credentials come from STS AssumeRole. In that
-	// mode the bucket must already exist and be readable; creation is not
-	// attempted because the role is scoped to this bucket only.
+	// stsProvider is the shared temporary credential provider in role modes;
+	// presigned URLs are clamped to the remaining credential lifetime.
+	stsProvider *ossStsProvider
+	// roleScoped is true when credentials come from a RAM role. The bucket must
+	// already exist and be readable because this identity does not create it.
 	roleScoped bool
 }
 
@@ -97,12 +100,10 @@ func NewOssFileServiceWithTempBucket(endpoint, region, accessKey, secretKey, buc
 }
 
 // NewOssFileServiceWithAuthConfig builds an OSS-backed FileService from the
-// full auth configuration, including ram_role_arn. Base credentials are the
-// caller AK/SK; in role mode the SDK receives temporary credentials.
+// full auth configuration, including RAM role modes. Base credentials are
+// either caller AK/SK or the ECS instance identity.
 func NewOssFileServiceWithAuthConfig(cfg OSSAuthConfig) (interfaces.FileService, error) {
-	if cfg.AuthType == "" {
-		cfg.AuthType = ossAuthTypeAccessKey
-	}
+	cfg.AuthType = types.NormalizeOSSAuthType(cfg.AuthType)
 	if strings.TrimSpace(cfg.BucketName) == "" {
 		return nil, errors.New("OSS bucket name is required")
 	}
@@ -138,6 +139,16 @@ func NewOssFileServiceWithAuthConfig(cfg OSSAuthConfig) (interfaces.FileService,
 		pathPrefix += "/"
 	}
 
+	var stsProvider *ossStsProvider
+	if isOSSRoleScoped(cfg.AuthType) {
+		// Cache hit: newOSSClientWithConfig already built the shared provider
+		// for this credential set, and the presign clamp must observe the
+		// same instance the SDK refreshes.
+		if p, err := getOrCreateStsProvider(cfg); err == nil {
+			stsProvider = p
+		}
+	}
+
 	return &ossFileService{
 		client:         client,
 		tempClient:     tempClient,
@@ -145,7 +156,8 @@ func NewOssFileServiceWithAuthConfig(cfg OSSAuthConfig) (interfaces.FileService,
 		bucketName:     cfg.BucketName,
 		tempBucketName: cfg.TempBucket,
 		presignTTL:     presignTTL(cfg),
-		roleScoped:     cfg.AuthType == ossAuthTypeRAMRoleARN,
+		stsProvider:    stsProvider,
+		roleScoped:     isOSSRoleScoped(cfg.AuthType),
 	}, nil
 }
 
@@ -175,7 +187,7 @@ func CheckOssConnectivityWithConfig(ctx context.Context, cfg OSSAuthConfig) erro
 
 	checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if cfg.AuthType == ossAuthTypeRAMRoleARN {
+	if isOSSRoleScoped(types.NormalizeOSSAuthType(cfg.AuthType)) {
 		if _, err := client.ListObjectsV2(checkCtx, &oss.ListObjectsV2Request{
 			Bucket:  oss.Ptr(cfg.BucketName),
 			MaxKeys: 1,
@@ -262,6 +274,7 @@ func (s *ossFileService) SaveFile(ctx context.Context,
 	ctx, cancel := objectStorageTransferContext(ctx)
 	defer cancel()
 
+	start := time.Now()
 	// Use Uploader for files > 10MB (auto multipart with concurrent uploads)
 	const multipartThreshold = 10 * 1024 * 1024
 	if file.Size > multipartThreshold {
@@ -279,6 +292,7 @@ func (s *ossFileService) SaveFile(ctx context.Context,
 			src,
 		)
 		if err != nil {
+			logOSSDataPlaneFailure(ctx, "put_object_multipart", start, err)
 			return "", fmt.Errorf("failed to upload file to OSS (multipart): %w", err)
 		}
 	} else {
@@ -289,6 +303,7 @@ func (s *ossFileService) SaveFile(ctx context.Context,
 			ContentType: oss.Ptr(contentType),
 		})
 		if err != nil {
+			logOSSDataPlaneFailure(ctx, "put_object", start, err)
 			return "", fmt.Errorf("failed to upload file to OSS: %w", err)
 		}
 	}
@@ -318,6 +333,7 @@ func (s *ossFileService) SaveBytes(ctx context.Context, data []byte, tenantID ui
 
 	ctx, cancel := objectStorageTransferContext(ctx)
 	defer cancel()
+	start := time.Now()
 	_, err = client.PutObject(ctx, &oss.PutObjectRequest{
 		Bucket:      oss.Ptr(targetBucket),
 		Key:         oss.Ptr(objectName),
@@ -325,6 +341,7 @@ func (s *ossFileService) SaveBytes(ctx context.Context, data []byte, tenantID ui
 		ContentType: oss.Ptr(utils.GetContentTypeByExt(ext)),
 	})
 	if err != nil {
+		logOSSDataPlaneFailure(ctx, "put_bytes", start, err)
 		return "", fmt.Errorf("failed to upload bytes to OSS: %w", err)
 	}
 
@@ -350,6 +367,7 @@ func (s *ossFileService) CopyFile(ctx context.Context,
 
 	ctx, cancel := objectStorageTransferContext(ctx)
 	defer cancel()
+	start := time.Now()
 	_, err = s.client.CopyObject(ctx, &oss.CopyObjectRequest{
 		Bucket:       oss.Ptr(s.bucketName),
 		Key:          oss.Ptr(destKey),
@@ -357,6 +375,7 @@ func (s *ossFileService) CopyFile(ctx context.Context,
 		SourceKey:    oss.Ptr(srcKey),
 	})
 	if err != nil {
+		logOSSDataPlaneFailure(ctx, "copy_object", start, err)
 		return "", fmt.Errorf("failed to copy file in OSS: %w", err)
 	}
 
@@ -383,12 +402,14 @@ func (s *ossFileService) GetFile(ctx context.Context, filePath string) (io.ReadC
 	}
 
 	ctx, cancel := objectStorageTransferContext(ctx)
+	start := time.Now()
 	resp, err := client.GetObject(ctx, &oss.GetObjectRequest{
 		Bucket: oss.Ptr(bucketName),
 		Key:    oss.Ptr(objectName),
 	})
 	if err != nil {
 		cancel()
+		logOSSDataPlaneFailure(ctx, "get_object", start, err)
 		return nil, fmt.Errorf("failed to get file from OSS: %w", err)
 	}
 
@@ -414,11 +435,13 @@ func (s *ossFileService) DeleteFile(ctx context.Context, filePath string) error 
 
 	ctx, cancel := objectStorageTransferContext(ctx)
 	defer cancel()
+	start := time.Now()
 	_, err = client.DeleteObject(ctx, &oss.DeleteObjectRequest{
 		Bucket: oss.Ptr(bucketName),
 		Key:    oss.Ptr(objectName),
 	})
 	if err != nil {
+		logOSSDataPlaneFailure(ctx, "delete_object", start, err)
 		return fmt.Errorf("failed to delete file from OSS: %w", err)
 	}
 
@@ -443,16 +466,30 @@ func (s *ossFileService) GetFileURL(ctx context.Context, filePath string) (strin
 		client = s.client
 	}
 
-	// Generate presigned URL. Lifetime is configurable because STS tokens cap
-	// the effective validity (Aliyun takes the smaller of the two).
+	// Fetch the signing credential before selecting an absolute URL deadline.
+	// Pin it in the request context so a concurrent refresh cannot switch the
+	// credential after its expiration has been used to clamp the URL lifetime.
 	ttl := s.presignTTL
 	if ttl <= 0 {
 		ttl = staticPresignTTL
 	}
+	expiration := time.Now().Add(ttl)
+	if s.stsProvider != nil {
+		creds, err := s.stsProvider.GetCredentials(ctx)
+		if err != nil {
+			return "", fmt.Errorf("failed to obtain OSS presigning credentials: %w", err)
+		}
+		now := time.Now()
+		if creds.Expires == nil || !creds.Expires.After(now.Add(time.Second)) {
+			return "", errors.New("OSS credentials expire too soon to generate a presigned URL")
+		}
+		expiration = now.Add(clampPresignToSession(ttl, creds.Expires.Sub(now), true))
+		ctx = context.WithValue(ctx, ossPresignCredentialsKey{provider: s.stsProvider}, creds)
+	}
 	result, err := client.Presign(ctx, &oss.GetObjectRequest{
 		Bucket: oss.Ptr(bucketName),
 		Key:    oss.Ptr(objectName),
-	}, oss.PresignExpires(ttl))
+	}, oss.PresignExpiration(expiration))
 	if err != nil {
 		return "", fmt.Errorf("failed to generate OSS presigned URL: %w", err)
 	}

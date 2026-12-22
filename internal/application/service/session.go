@@ -156,6 +156,7 @@ type sessionService struct {
 	webSearchStateRepo    interfaces.WebSearchStateService       // Service for web search state
 	webSearchProviderRepo interfaces.WebSearchProviderRepository // Repository for web search provider entities
 	kbShareService        interfaces.KBShareService              // Service for KB sharing operations
+	kbPermissionService   interfaces.KBPermissionService         // Member grants for restricted KBs
 	suggestionRepo        interfaces.MessageSuggestionRepository
 	sandboxMgr            sandbox.Manager // Default sandbox backend; used to reclaim per-session MicroVMs on delete
 	sandboxResolver       sandbox.TenantSandboxResolver
@@ -210,6 +211,7 @@ func NewSessionService(cfg *config.Config,
 	tenantSkillRepo repository.TenantSkillRepository,
 	busyGate *SessionBusyGate,
 	backgroundWork *BackgroundWork,
+	kbPermissionService interfaces.KBPermissionService,
 ) interfaces.SessionService {
 	return &sessionService{
 		cfg:                   cfg,
@@ -225,6 +227,7 @@ func NewSessionService(cfg *config.Config,
 		webSearchStateRepo:    webSearchStateRepo,
 		webSearchProviderRepo: webSearchProviderRepo,
 		kbShareService:        kbShareService,
+		kbPermissionService:   kbPermissionService,
 		suggestionRepo:        suggestionRepo,
 		sandboxMgr:            sandboxMgr,
 		sandboxResolver:       sandboxResolver,
@@ -319,6 +322,18 @@ func (s *sessionService) GetOwnedSession(ctx context.Context, id string) (*types
 	return s.sessionRepo.Get(ctx, tenantID, userID, id)
 }
 
+// GetChannelSender returns the IM platform and sender identity behind a
+// session's channel mapping in the caller's workspace.
+func (s *sessionService) GetChannelSender(
+	ctx context.Context, sessionID string,
+) (string, string, error) {
+	if sessionID == "" {
+		return "", "", stderrors.New("session id is required")
+	}
+	tenantID := types.MustTenantIDFromContext(ctx)
+	return s.sessionRepo.GetChannelSender(ctx, tenantID, sessionID)
+}
+
 // GetSessionByID loads a session by tenant and id without user scoping.
 func (s *sessionService) GetSessionByID(ctx context.Context, tenantID uint64, id string) (*types.Session, error) {
 	if id == "" {
@@ -401,6 +416,17 @@ func (s *sessionService) GetPagedSessionsByTenant(ctx context.Context,
 
 // ListSessions returns a page of sessions with search/source filters, scoped to
 // the current tenant (and user when the caller is an authenticated user).
+// authorizeFullAccessAPIKeyRead admits a machine principal that holds tenant
+// full access to the channel conversation surface. The route policy already
+// requires full access for these endpoints; repeating the rule here keeps the
+// service boundary safe if a future route declaration is widened.
+func authorizeFullAccessAPIKeyRead(ctx context.Context) error {
+	if scope, ok := types.TenantAPIKeyScopeFromContext(ctx); ok && scope.FullAccess {
+		return nil
+	}
+	return apperrors.NewForbiddenError("full-access API key required")
+}
+
 func (s *sessionService) ListSessions(
 	ctx context.Context, query *types.SessionListQuery,
 ) (*types.PageResult, error) {
@@ -417,11 +443,28 @@ func (s *sessionService) ListSessions(
 	// visitor, or IM identity; everyone else stays scoped to their own principal.
 	if query.Kind == types.SessionKindAssistant {
 		query.UserID = types.SessionOwnerIDFromContext(ctx)
+	} else if query.SessionID != "" || query.ChatID != "" || query.ChatKind != "" || query.AgentID != "" {
+		// Channel filters (session id, chat, agent) address IM channel
+		// conversations, whose sessions.user_id is empty. They belong to the
+		// admin channel view: without this gate a Viewer or API-key principal
+		// could page channel transcripts through the ordinary session list. A
+		// single-session lookup (channel console deep link) shares the same
+		// admin-only boundary.
+		if !types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) {
+			if err := authorizeFullAccessAPIKeyRead(ctx); err != nil {
+				return nil, apperrors.NewForbiddenError(
+					"filtering sessions by channel requires tenant admin or owner role",
+				)
+			}
+		}
+		query.UserID = ""
 	} else if types.SessionListSourceRequiresAdmin(query.Source) {
 		if !types.TenantRoleFromContext(ctx).HasPermission(types.TenantRoleAdmin) {
-			return nil, apperrors.NewForbiddenError(
-				"listing channel sessions requires tenant admin or owner role",
-			)
+			if err := authorizeFullAccessAPIKeyRead(ctx); err != nil {
+				return nil, apperrors.NewForbiddenError(
+					"listing channel sessions requires tenant admin or owner role",
+				)
+			}
 		}
 		query.UserID = ""
 	} else if uid := types.SessionOwnerIDFromContext(ctx); uid != "" {

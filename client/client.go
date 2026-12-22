@@ -214,6 +214,35 @@ func WithTenantID(tenantID uint64) ClientOption {
 	}
 }
 
+// operationIDContextKey carries a per-upload idempotency key. It lives on the
+// context (not the Client) because one client drives many uploads and a retry
+// loop must reuse the key while fresh uploads must not.
+type operationIDContextKey struct{}
+
+// WithOperationID attaches an idempotency key for file uploads made with this
+// context. The server records it on the created knowledge row: a retry that
+// carries the same value reattaches to that row instead of storing a second
+// copy. Callers driving a retry loop must reuse the value across attempts.
+// Accepted shape: 1-64 chars of [A-Za-z0-9._-]; the server 400s otherwise.
+func WithOperationID(ctx context.Context, id string) context.Context {
+	if id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, operationIDContextKey{}, id)
+}
+
+func operationIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(operationIDContextKey{}).(string)
+	return id
+}
+
+// OperationIDFromContext returns the upload idempotency key carried by ctx,
+// or "". Exported so callers and tests can assert the key survives a retry
+// loop without reaching into private state.
+func OperationIDFromContext(ctx context.Context) string {
+	return operationIDFromContext(ctx)
+}
+
 // NewClient creates a new client instance
 func NewClient(baseURL string, options ...ClientOption) *Client {
 	client := &Client{

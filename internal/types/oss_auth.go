@@ -14,6 +14,7 @@ import (
 const (
 	OSSAuthTypeAccessKey  = "access_key"
 	OSSAuthTypeRAMRoleARN = "ram_role_arn"
+	OSSAuthTypeECSRAMRole = "ecs_ram_role"
 )
 
 var (
@@ -32,13 +33,23 @@ func NormalizeOSSAuthType(authType string) string {
 	return v
 }
 
-// ValidateOSSRoleAuth validates the RAM role parameters used when
-// OSS_AUTH_TYPE=ram_role_arn. It is shared by the tenant engine config and the
-// storage backend config so both entry points enforce the same rules.
-func ValidateOSSRoleAuth(roleARN, sessionName, stsEndpoint, policy string, expiration int) error {
+// IsOSSRoleAuthType reports whether the auth type selects an assumed role
+// (RAM role ARN or ECS instance role) instead of static AccessKey credentials.
+func IsOSSRoleAuthType(authType string) bool {
+	switch NormalizeOSSAuthType(authType) {
+	case OSSAuthTypeRAMRoleARN, OSSAuthTypeECSRAMRole:
+		return true
+	}
+	return false
+}
+
+// ValidateOSSRoleAuth validates the optional RAM role parameters used with
+// OSS_AUTH_TYPE=ram_role_arn or ecs_ram_role. It is shared by storage config
+// entry points so both enforce the same rules.
+func ValidateOSSRoleAuth(authType, roleARN, sessionName, stsEndpoint, policy string, expiration int) error {
 	roleARN = strings.TrimSpace(roleARN)
 	if roleARN == "" {
-		return fmt.Errorf("role_arn is required when auth_type=%s", OSSAuthTypeRAMRoleARN)
+		return fmt.Errorf("role_arn is required when auth_type=%s", NormalizeOSSAuthType(authType))
 	}
 	if !ossRoleARNPattern.MatchString(roleARN) {
 		return fmt.Errorf("role_arn must look like acs:ram::<account-id>:role/<name>")

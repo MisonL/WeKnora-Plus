@@ -36,3 +36,16 @@ func TestFactoryRejectsRoleConfigWithoutSource(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrStorageRoleNotAllowed))
 }
+
+func TestFactoryRejectsECSRoleConfigFromTenantSource(t *testing.T) {
+	config := &types.StorageEngineConfig{
+		DefaultProvider: "oss",
+		OSS: &types.OSSEngineConfig{
+			Endpoint: "oss-cn-hangzhou.aliyuncs.com", Region: "cn-hangzhou", BucketName: "example-bucket",
+			AuthType: types.OSSAuthTypeECSRAMRole,
+		},
+	}
+	_, _, err := NewFileServiceFromStorageConfig("oss", config, t.TempDir(), types.StorageBackendSourceUser)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrStorageRoleNotAllowed))
+}

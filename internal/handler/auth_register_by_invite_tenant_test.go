@@ -20,6 +20,7 @@ type invitedRegistrationUserService struct {
 	registeredBootstrapToken string
 	updatedTenant            uint64
 	updateCalls              []uint64
+	tokenGenerations         int
 }
 
 func (s *invitedRegistrationUserService) GetUserByEmail(context.Context, string) (*types.User, error) {
@@ -49,6 +50,7 @@ func (s *invitedRegistrationUserService) SetUserTenantID(
 }
 
 func (s *invitedRegistrationUserService) GenerateTokens(context.Context, *types.User) (string, string, error) {
+	s.tokenGenerations++
 	return "access", "refresh", nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -53,7 +54,7 @@ func TestEmitAdminAudit_NilServiceIsNoop(t *testing.T) {
 		context.Background(),
 		types.AuditActionSystemAdminPromoted,
 		&types.User{ID: "u-target"},
-		map[string]any{"target_email": "a@b.c"},
+		map[string]any{"target_username": "someone"},
 	)
 }
 
@@ -68,7 +69,6 @@ func TestEmitAdminAudit_PopulatesCanonicalFields(t *testing.T) {
 
 	target := &types.User{ID: "u-target", Username: "wizardchen2", Email: "x@y.z"}
 	details := map[string]any{
-		"target_email":    target.Email,
 		"target_username": target.Username,
 		"idempotent":      false,
 	}
@@ -118,14 +118,70 @@ func TestEmitAdminAudit_PopulatesCanonicalFields(t *testing.T) {
 	if err := json.Unmarshal([]byte(got.Details), &roundTrip); err != nil {
 		t.Fatalf("details must be valid JSON, got %q (err=%v)", string(got.Details), err)
 	}
-	if roundTrip["target_email"] != "x@y.z" {
-		t.Fatalf("details.target_email lost in marshal: %v", roundTrip["target_email"])
+	if _, present := roundTrip["target_email"]; present {
+		t.Fatalf("details must not carry an address: %v", roundTrip)
 	}
 	if roundTrip["target_username"] != "wizardchen2" {
 		t.Fatalf("details.target_username lost in marshal: %v", roundTrip["target_username"])
 	}
 	if roundTrip["idempotent"] != false {
 		t.Fatalf("details.idempotent lost in marshal: %v", roundTrip["idempotent"])
+	}
+}
+
+// TestEmitAdminAudit_StripsAccountAddresses pins the privacy boundary at the
+// single audit write point: even a call site that passes an account address
+// must not get it into the trail. Addresses are dropped wherever they appear
+// (direct key, nested map, list), key names that say "email" are dropped even
+// when the value is not mailbox syntax, and the remaining fields survive so
+// the row still explains what happened.
+func TestEmitAdminAudit_StripsAccountAddresses(t *testing.T) {
+	svc := &capturingAuditService{}
+	h := newSystemHandlerWithAudit(svc)
+
+	h.emitAdminAudit(
+		withActor("u-actor"),
+		types.AuditActionSystemUserCreated,
+		&types.User{ID: "u-target", Username: "wizardchen2", Email: "x@y.z"},
+		map[string]any{
+			"target_email":    "x@y.z",
+			"email":           "Display Name <x@y.z>",
+			"contact_email":   "not-mailbox-syntax",
+			"watchers":        []any{"observer@y.z", "plain"},
+			"plain_list":      []any{"plain"},
+			"nested":          map[string]any{"owner": "owner@y.z", "keep": "yes"},
+			"target_username": "wizardchen2",
+			"idempotent":      false,
+		},
+	)
+	if len(svc.entries) != 1 {
+		t.Fatalf("expected exactly 1 audit row, got %d", len(svc.entries))
+	}
+	raw := string(svc.entries[0].Details)
+	if strings.Contains(raw, "@") {
+		t.Fatalf("audit details kept an address: %s", raw)
+	}
+	if strings.Contains(raw, "not-mailbox-syntax") {
+		t.Fatalf("email-named key survived: %s", raw)
+	}
+	var roundTrip map[string]any
+	if err := json.Unmarshal([]byte(raw), &roundTrip); err != nil {
+		t.Fatalf("details must stay valid JSON, got %q (err=%v)", raw, err)
+	}
+	if roundTrip["target_username"] != "wizardchen2" || roundTrip["idempotent"] != false {
+		t.Fatalf("non-address fields were dropped: %v", roundTrip)
+	}
+	// A container that holds an address is dropped as a whole; a container
+	// without one survives untouched.
+	nested, _ := roundTrip["nested"].(map[string]any)
+	if nested != nil {
+		t.Fatalf("nested container with an address survived: %v", roundTrip["nested"])
+	}
+	if _, present := roundTrip["watchers"]; present {
+		t.Fatalf("list holding an address survived: %v", roundTrip["watchers"])
+	}
+	if _, present := roundTrip["plain_list"]; !present {
+		t.Fatalf("list without an address was dropped: %v", roundTrip)
 	}
 }
 
@@ -168,7 +224,7 @@ func TestEmitAdminAudit_NilTargetStillEmitsRow(t *testing.T) {
 		withActor("u-actor"),
 		types.AuditActionSystemAdminPromoted,
 		nil,
-		map[string]any{"target_email": "lost@nowhere"},
+		map[string]any{"target_username": "lost"},
 	)
 	if len(svc.entries) != 1 {
 		t.Fatalf("expected exactly 1 audit row, got %d", len(svc.entries))
@@ -260,5 +316,43 @@ func TestEmitAdminAudit_LogErrorIsSwallowed(t *testing.T) {
 	)
 	if len(svc.entries) != 1 {
 		t.Fatalf("expected the audit attempt to be observed even on Log error, got %d entries", len(svc.entries))
+	}
+}
+
+// TestEmitAdminAudit_KeepsFieldsThatOnlyLookAddressShaped pins the r42 final
+// review narrowing: mail.ParseAddress also accepts domain-less forms such as
+// "alice@corp", so the value-shape filter must not discard ordinary
+// identifiers that merely contain an @. Keys that name an address field are
+// still dropped regardless of the value shape.
+func TestEmitAdminAudit_KeepsFieldsThatOnlyLookAddressShaped(t *testing.T) {
+	svc := &capturingAuditService{}
+	h := newSystemHandlerWithAudit(svc)
+
+	h.emitAdminAudit(
+		withActor("u-actor"),
+		types.AuditActionSystemUserCreated,
+		&types.User{ID: "u-target", Username: "alice@corp"},
+		map[string]any{
+			"target_username": "alice@corp",
+			"target_email":    "alice@corp",
+			"nested":          map[string]any{"keep": "alice@corp"},
+		},
+	)
+	if len(svc.entries) != 1 {
+		t.Fatalf("expected exactly 1 audit row, got %d", len(svc.entries))
+	}
+	var roundTrip map[string]any
+	if err := json.Unmarshal([]byte(svc.entries[0].Details), &roundTrip); err != nil {
+		t.Fatalf("details must stay valid JSON, got %q (err=%v)", svc.entries[0].Details, err)
+	}
+	if roundTrip["target_username"] != "alice@corp" {
+		t.Fatalf("a domain-less mailbox-shaped username was dropped: %v", roundTrip)
+	}
+	if _, present := roundTrip["target_email"]; present {
+		t.Fatalf("an email-named key must still be dropped: %v", roundTrip)
+	}
+	nested, _ := roundTrip["nested"].(map[string]any)
+	if nested == nil || nested["keep"] != "alice@corp" {
+		t.Fatalf("a container holding only a mailbox-shaped non-address was dropped: %v", roundTrip)
 	}
 }

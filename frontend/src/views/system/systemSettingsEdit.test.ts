@@ -1,12 +1,23 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { isSettingValueDirty, resolveCurrentSetting } from './systemSettingsEdit.ts'
+import { isSettingEditDirty, isSettingValueDirty, resolveCurrentSetting } from './systemSettingsEdit.ts'
 
 test('treats scalar edits as dirty', () => {
   assert.equal(isSettingValueDirty(true, false), true)
   assert.equal(isSettingValueDirty(false, false), false)
   assert.equal(isSettingValueDirty('invite', 'open'), true)
+})
+
+test('secret rows stay clean while blank and only mark typed values dirty', () => {
+  // The API redacts secret rows to null; the input seeds ''. A focus/blur
+  // without typing must not PUT "" (which the backend treats as "clear").
+  assert.equal(isSettingEditDirty('', null, true), false)
+  assert.equal(isSettingEditDirty('', '', true), false)
+  assert.equal(isSettingEditDirty('hunter2', null, true), true)
+  assert.equal(isSettingEditDirty(undefined, null, true), false)
+  // Non-secret rows keep the strict comparison (a cleared field IS a change).
+  assert.equal(isSettingEditDirty('', null, false), true)
 })
 
 test('treats list edits as dirty by value, not by reference', () => {

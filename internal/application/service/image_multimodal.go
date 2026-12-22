@@ -732,13 +732,8 @@ func (s *ImageMultimodalService) indexChunks(
 			kb.ID, len(chunks))
 		// Still mark chunks as indexed so downstream finalization sees a consistent state.
 		for _, chunk := range chunks {
-			dbChunk, gerr := s.chunkService.GetChunkByIDOnly(ctx, chunk.ID)
-			if gerr != nil {
-				logger.Warnf(ctx, "[ImageMultimodal] Failed to fetch chunk %s for status update: %v", chunk.ID, gerr)
-				continue
-			}
-			dbChunk.Status = int(types.ChunkStatusIndexed)
-			if uerr := s.chunkService.GetRepository().UpdateChunk(ctx, dbChunk); uerr != nil {
+			if uerr := s.chunkService.GetRepository().UpdateChunkStatus(
+				ctx, chunk.ID, int(types.ChunkStatusIndexed)); uerr != nil {
 				logger.Warnf(ctx, "[ImageMultimodal] Failed to update chunk %s status to indexed: %v", chunk.ID, uerr)
 			}
 		}
@@ -789,17 +784,11 @@ func (s *ImageMultimodalService) indexChunks(
 		return
 	}
 
-	// Mark chunks as indexed.
-	// Must re-fetch from DB because the in-memory objects lack auto-generated fields
-	// (e.g. seq_id), and GORM Save would overwrite them with zero values.
+	// Mark chunks as indexed with a status-only write: a full-row Save here
+	// would rewrite each chunk's content and metadata for a one-integer change.
 	for _, chunk := range chunks {
-		dbChunk, err := s.chunkService.GetChunkByIDOnly(ctx, chunk.ID)
-		if err != nil {
-			logger.Warnf(ctx, "[ImageMultimodal] Failed to fetch chunk %s for status update: %v", chunk.ID, err)
-			continue
-		}
-		dbChunk.Status = int(types.ChunkStatusIndexed)
-		if err := s.chunkService.GetRepository().UpdateChunk(ctx, dbChunk); err != nil {
+		if err := s.chunkService.GetRepository().UpdateChunkStatus(
+			ctx, chunk.ID, int(types.ChunkStatusIndexed)); err != nil {
 			logger.Warnf(ctx, "[ImageMultimodal] Failed to update chunk %s status to indexed: %v", chunk.ID, err)
 		}
 	}
@@ -911,13 +900,11 @@ func (s *ImageMultimodalService) indexImageVector(
 		logger.Warnf(ctx, "[ImageMultimodal] Failed to index image vector for %s: %v", payload.ImageURL, err)
 		return "failed: " + err.Error()
 	}
-	// Re-fetch for the same reason as indexChunks: GORM Save would zero
-	// the generated fields the in-memory chunk lacks.
-	if dbChunk, err := s.chunkService.GetChunkByIDOnly(ctx, chunk.ID); err == nil {
-		dbChunk.Status = int(types.ChunkStatusIndexed)
-		if err := s.chunkService.GetRepository().UpdateChunk(ctx, dbChunk); err != nil {
-			logger.Warnf(ctx, "[ImageMultimodal] Failed to mark image vector chunk %s indexed: %v", chunk.ID, err)
-		}
+	// Status-only write: the in-memory chunk lacks generated fields (e.g.
+	// seq_id), and a targeted UPDATE cannot zero them the way Save would.
+	if err := s.chunkService.GetRepository().UpdateChunkStatus(
+		ctx, chunk.ID, int(types.ChunkStatusIndexed)); err != nil {
+		logger.Warnf(ctx, "[ImageMultimodal] Failed to mark image vector chunk %s indexed: %v", chunk.ID, err)
 	}
 	logger.Infof(ctx, "[ImageMultimodal] Indexed image vector chunk %s for image %s", chunk.ID, payload.ImageURL)
 	return "indexed"

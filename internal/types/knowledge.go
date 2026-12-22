@@ -220,6 +220,10 @@ type Knowledge struct {
 	FileHash string `json:"file_hash"`
 	// File path of the knowledge
 	FilePath string `json:"file_path"`
+	// OperationID is the client-supplied idempotency key for uploads. A retry
+	// that carries the same value reattaches to this row instead of storing a
+	// second copy (see migration 000145). Not part of the API surface.
+	OperationID string `json:"-" gorm:"type:varchar(64)"`
 	// Storage size of the knowledge
 	StorageSize int64 `json:"storage_size"`
 	// Metadata of the knowledge

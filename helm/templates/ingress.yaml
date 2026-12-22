@@ -41,6 +41,14 @@ spec:
                 name: {{ include "weknora.serviceName" (dict "component" "app" "context" .) | quote }}
                 port:
                   name: http
+          # Health probe and anonymous component versions served by the app
+          - path: /health
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "weknora.serviceName" (dict "component" "app" "context" .) | quote }}
+                port:
+                  name: http
           # Frontend routes - catch-all
           - path: /
             pathType: Prefix

@@ -93,6 +93,11 @@ export type TenantAPIKeyCapability =
   | 'system_runtime_manage'
   | 'system_audit_read'
 
+export interface TenantAPIKeyUsage {
+  minute_used: number
+  daily_used: number
+}
+
 export interface TenantAPIKey {
   id: number
   scope_type?: 'tenant' | 'platform'
@@ -101,6 +106,10 @@ export interface TenantAPIKey {
   full_access: boolean
   knowledge_base_ids: string[] | null
   capabilities?: TenantAPIKeyCapability[]
+  agent_id?: string
+  rate_limit_per_minute?: number
+  daily_quota?: number
+  usage?: TenantAPIKeyUsage
   last_used_at?: string
   expires_at?: string
   created_at: string
@@ -115,6 +124,9 @@ export interface CreateTenantAPIKeyPayload {
   full_access?: boolean
   knowledge_base_ids?: string[]
   capabilities?: TenantAPIKeyCapability[]
+  agent_id?: string
+  rate_limit_per_minute?: number
+  daily_quota?: number
   expires_at_unix?: number
 }
 
@@ -123,6 +135,9 @@ export interface UpdateTenantAPIKeyPayload {
   full_access: boolean
   knowledge_base_ids: string[]
   capabilities: TenantAPIKeyCapability[]
+  agent_id?: string
+  rate_limit_per_minute?: number
+  daily_quota?: number
   expires_at_unix?: number
 }
 
@@ -235,6 +250,25 @@ export async function createTenantAPIKey(
   }
 }
 
+/**
+ * 轮换一个 API Key：服务端用新密钥替换旧密钥并立即吊销旧密钥，
+ * 其余配置（能力、知识库范围、智能体绑定、有效期）保持不变。
+ */
+export async function rotateTenantAPIKey(
+  tenantId: number,
+  keyId: number,
+): Promise<{ success: boolean; data?: CreatedTenantAPIKey; message?: string }> {
+  try {
+    const response = await post(`/api/v1/tenants/${tenantId}/api-keys/${keyId}/rotate`, {})
+    return response as unknown as { success: boolean; data?: CreatedTenantAPIKey; message?: string }
+  } catch (error: any) {
+    return {
+      success: false,
+      message: error.message || t('integrations.api.rotateApiKeyFailed'),
+    }
+  }
+}
+
 /** 更新已创建租户 API Key 的授权范围和其他可配置属性。 */
 export async function updateTenantAPIKey(
   tenantId: number,
@@ -248,6 +282,25 @@ export async function updateTenantAPIKey(
     return {
       success: false,
       message: error.message || t('integrations.api.updateApiKeyScopeFailed'),
+    }
+  }
+}
+
+/**
+ * 清空一个 API Key 在当前限流窗口内的用量计数，让额度已耗尽的 Key 立即恢复可用。
+ * 只重置计数，不改动限额配置；后端同时清理分钟窗口与 24 小时滚动窗口。
+ */
+export async function resetTenantAPIKeyUsage(
+  tenantId: number,
+  keyId: number,
+): Promise<{ success: boolean; message?: string }> {
+  try {
+    const response = await post(`/api/v1/tenants/${tenantId}/api-keys/${keyId}/reset-usage`, {})
+    return response as unknown as { success: boolean; message?: string }
+  } catch (error: any) {
+    return {
+      success: false,
+      message: error.message || t('integrations.api.apiKeyUsageResetFailed'),
     }
   }
 }

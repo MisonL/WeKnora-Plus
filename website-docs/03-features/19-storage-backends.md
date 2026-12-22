@@ -41,6 +41,16 @@
 | `app_id` | string | 空 | 仅 COS：腾讯云 AppID |
 | `temp_bucket_name` / `temp_region` | string | 空 | 仅 COS、TOS、OSS：临时文件使用的存储桶与地域；OSS 另需 `use_temp_bucket=true` 启用 |
 
+### OSS 环境 RAM 角色
+
+ECS 部署可通过进程环境变量让全局 OSS 后端使用实例 RAM 角色，无需保存静态 AccessKey 和 SecretKey。配置 `OSS_AUTH_TYPE=ecs_ram_role`，并为实例授予访问已存在 OSS 存储桶的权限；`OSS_ACCESS_KEY` 和 `OSS_SECRET_KEY` 必须留空，设置其中任意一个都会拒绝启动配置。若需要先以实例角色调用 STS AssumeRole，可额外设置 `OSS_ROLE_ARN`，并沿用 `OSS_ROLE_SESSION_NAME`、`OSS_ROLE_SESSION_EXPIRATION`、`OSS_STS_ENDPOINT`、`OSS_POLICY` 和 `OSS_EXTERNAL_ID`。
+
+应用默认通过 IMDSv2 从 `http://100.100.100.200` 获取实例凭据，并使用元数据返回的真实过期时间刷新凭据与限制预签名链接。设置 `OSS_ECS_ROLE_NAME` 可指定角色名；未设置时，元数据必须恰好返回一个角色。`OSS_IMDS_ENDPOINT` 是仅供进程环境使用的高级测试选项，主机必须为 loopback、link-local 或 ECS 元数据地址。IMDSv1 默认禁用，仅 `OSS_IMDS_ALLOW_V1=true` 会启用回退。
+
+`ecs_ram_role` 与 `ram_role_arn` 都只允许配置在环境来源的全局存储后端。工作区设置和存储后端 API 不接受这两种认证模式，也不能设置 IMDS 地址。
+
+配置好之后，系统管理员可以在「设置 → 系统管理 → 存储凭据」只读查看当前进程实际生效的认证方式与凭据模式（静态 AccessKey / RAM 角色 / ECS 实例角色）、角色凭据是否配置齐全、缓存凭据的剩余有效期、刷新成功与失败次数、最近一次成功与失败的时间、最近错误码与刷新耗时。该页面不提供任何写操作，也不显示密钥、令牌、角色 ARN 或存储桶名称；数据来自 `GET /api/v1/system/admin/diagnostics/sts`。
+
 - **OBS**：endpoint 为域名时使用虚拟主机寻址（`<bucket>.<endpoint>`），华为云自 2023-12-30 起拒绝域名 endpoint 的 path-style 请求；endpoint 为 IP 时仍用 path-style。未配置代理域名时，文件 URL 形如 `<scheme>://<bucket>.<endpoint-host>/<key>`。
 - **传输超时**：S3、COS、KS3、OBS、OSS 的单次上传/下载不再受 30 秒整体超时限制，改为单次传输最长 30 分钟；建连、TLS 握手和等待响应头仍有各自的超时，对端失联时会较快失败。
 - **KS3 重定向**：跟随重定向时逐跳做 SSRF 校验，不再把请求签名转发到重定向目标主机。
@@ -67,6 +77,7 @@
 | POST | `/storage-backends/test` | Admin+，用未保存的参数试连 |
 | POST | `/storage-backends/:id/test` | Admin+，测已保存的实例 |
 | PUT | `/storage-backends/:id/default` | Admin+，设为空间默认 |
+| GET | `/system/admin/diagnostics/sts` | 仅系统管理员，返回 OSS 凭据模式与刷新诊断（只读，无非敏感以外的字段） |
 
 API Key 需要 `manage_storage_backends` 能力或 full-access。
 

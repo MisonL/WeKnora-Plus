@@ -11,6 +11,8 @@ RUN if [ -n "$APK_MIRROR_ARG" ]; then \
         apt-get install -y --no-install-recommends ca-certificates && \
         rm -rf /var/lib/apt/lists/* && \
         sed -i "s@deb.debian.org@${APK_MIRROR_ARG}@g" /etc/apt/sources.list.d/debian.sources; \
+        # Domestic mirrors: Aliyun first, USTC as the per-stanza fallback.
+        sed -i -E "s|^(URIs: https?://mirrors\.aliyun\.com)(/[^ ]+)|\1\2 https://mirrors.ustc.edu.cn\2|" /etc/apt/sources.list.d/debian.sources; \
     fi && \
     apt-get update && \
     apt-get install -y --no-install-recommends git python3 ca-certificates curl build-essential cmake pkg-config && \
@@ -20,6 +22,11 @@ ENV PATH=/usr/local/cargo/bin:$PATH
 # Pin the toolchain so rebuilds of the same commit stay reproducible; bump
 # deliberately and re-run the image build when a newer rustc is needed.
 ARG RUST_TOOLCHAIN=1.100.1
+# Crates go through the Aliyun sparse index (mirror verified). rustup itself
+# stays on upstream: neither domestic mirror carries every pinned toolchain
+# (aliyun lagged the 1.100.1 channel file, USTC 403s the tarballs).
+RUN mkdir -p "$CARGO_HOME" && \
+    printf '[source.crates-io]\nreplace-with = "aliyun"\n\n[source.aliyun]\nregistry = "sparse+https://mirrors.aliyun.com/crates.io-index/"\n' > "$CARGO_HOME/config.toml"
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain ${RUST_TOOLCHAIN}
 COPY scripts/build_browserskill.sh scripts/browserskill-release.json ./scripts/
 ARG TARGETOS
@@ -33,7 +40,7 @@ WORKDIR /app
 
 # 通过构建参数接收敏感信息
 ARG GOPRIVATE_ARG
-ARG GOPROXY_ARG=https://mirrors.aliyun.com/goproxy/,direct
+ARG GOPROXY_ARG=https://mirrors.aliyun.com/goproxy/|https://goproxy.cn,direct
 ARG GOSUMDB_ARG=off
 ARG APK_MIRROR_ARG=mirrors.aliyun.com
 
@@ -45,6 +52,8 @@ ENV GOSUMDB=${GOSUMDB_ARG}
 # Install dependencies
 RUN if [ -n "$APK_MIRROR_ARG" ]; then \
         sed -i "s@deb.debian.org@${APK_MIRROR_ARG}@g" /etc/apt/sources.list.d/debian.sources; \
+        # Domestic mirrors: Aliyun first, USTC as the per-stanza fallback.
+        sed -i -E "s|^(URIs: https?://mirrors\.aliyun\.com)(/[^ ]+)|\1\2 https://mirrors.ustc.edu.cn\2|" /etc/apt/sources.list.d/debian.sources; \
     fi && \
     apt-get update && \
     apt-get install -y git build-essential libsqlite3-dev curl
@@ -95,6 +104,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     if [ "$WITH_ANYDOC" = "1" ]; then \
         curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
             | sh -s -- -y --profile minimal --default-toolchain ${RUST_TOOLCHAIN} && \
+        mkdir -p "$CARGO_HOME" && \
+        printf '[source.crates-io]\nreplace-with = "aliyun"\n\n[source.aliyun]\nregistry = "sparse+https://mirrors.aliyun.com/crates.io-index/"\n' > "$CARGO_HOME/config.toml" && \
         ./scripts/build-anydoc-lib.sh; \
     fi
 
@@ -154,6 +165,8 @@ RUN apt-get update && \
 # Then switch to mirror if specified and install other packages
 RUN if [ -n "$APK_MIRROR_ARG" ]; then \
         sed -i "s@deb.debian.org@${APK_MIRROR_ARG}@g" /etc/apt/sources.list.d/debian.sources; \
+        # Domestic mirrors: Aliyun first, USTC as the per-stanza fallback.
+        sed -i -E "s|^(URIs: https?://mirrors\.aliyun\.com)(/[^ ]+)|\1\2 https://mirrors.ustc.edu.cn\2|" /etc/apt/sources.list.d/debian.sources; \
     fi && \
     apt-get update && \
     apt-get install -y --no-install-recommends \

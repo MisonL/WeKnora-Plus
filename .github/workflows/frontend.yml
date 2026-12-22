@@ -88,6 +88,7 @@ jobs:
             --build-context root=. \
             --build-arg VITE_FRONTEND_VERSION="${RELEASE_VERSION}" \
             --build-arg VITE_FRONTEND_COMMIT="${GITHUB_SHA}" \
+            --build-arg VITE_RELEASE_TAG="${RELEASE_TAG}" \
             -t weknora-ui:ci \
             frontend/
 

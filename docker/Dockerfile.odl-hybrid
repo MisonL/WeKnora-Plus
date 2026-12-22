@@ -9,6 +9,10 @@ FROM python:3.10.18-bookworm
 
 # Docling table/layout models import cv2 (OpenCV), which needs libGL at runtime
 # even when hybrid runs with --no-ocr.
+# Domestic apt mirrors, Aliyun first with a USTC fallback per stanza.
+RUN sed -i "s@deb.debian.org@mirrors.aliyun.com@g" /etc/apt/sources.list.d/debian.sources && \
+    sed -i -E "s|^(URIs: https?://mirrors\.aliyun\.com)(/[^ ]+)|\1\2 https://mirrors.ustc.edu.cn\2|" /etc/apt/sources.list.d/debian.sources
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     libgl1 \
@@ -17,7 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libsm6 \
     && rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir "opendataloader-pdf[hybrid]>=2.4.7"
+RUN pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ "opendataloader-pdf[hybrid]>=2.4.7"
 
 EXPOSE 5002
 

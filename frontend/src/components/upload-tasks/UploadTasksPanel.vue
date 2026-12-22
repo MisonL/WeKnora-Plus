@@ -369,7 +369,7 @@ onBeforeUnmount(() => {
 .upload-tasks-panel {
   position: fixed;
   right: calc(var(--app-space-6) + var(--assistant-dock-width, 0px));
-  bottom: var(--app-space-6);
+  bottom: max(var(--app-space-6), env(safe-area-inset-bottom, 0px));
   // Above page content, below modal shells and drawers.
   z-index: var(--z-dropdown);
   display: flex;
@@ -377,6 +377,7 @@ onBeforeUnmount(() => {
   width: 380px;
   max-width: calc(100vw - var(--app-space-8));
   max-height: calc(100vh - var(--app-space-10) * 2);
+  max-height: calc(100dvh - var(--app-space-10) * 2);
   overflow: hidden;
   border: 1px solid var(--td-component-stroke);
   border-radius: var(--app-radius-xl);
@@ -386,7 +387,7 @@ onBeforeUnmount(() => {
 
   @media (max-width: 640px) {
     right: var(--app-space-4);
-    bottom: var(--app-space-4);
+    bottom: max(var(--app-space-4), env(safe-area-inset-bottom, 0px));
   }
 }
 

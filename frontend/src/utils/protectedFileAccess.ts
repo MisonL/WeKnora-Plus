@@ -11,6 +11,8 @@
  * 这里把该决策收敛成单一真相源，渲染组件只需声明作用域，不再各自拼 URL。
  */
 
+import { getAccessToken } from './authSession'
+
 export const PROVIDER_SCHEME_PATTERN = 'resource|local|minio|cos|tos|s3|oss|ks3|obs';
 
 const PROVIDER_FILE_SCHEME_RE = new RegExp(`^(${PROVIDER_SCHEME_PATTERN}):\\/\\/\\S+$`, 'i');
@@ -109,7 +111,9 @@ export function isProtectedFileProxyPath(pathname: string): boolean {
 function tenantRequestHeaders(): Record<string, string> {
   const headers: Record<string, string> = {};
   try {
-    const token = (localStorage.getItem('weknora_token') || '').trim();
+    // Web sessions authenticate via the HttpOnly cookie that same-origin
+    // requests carry automatically; only the desktop shell attaches a Bearer.
+    const token = (getAccessToken() || '').trim();
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }

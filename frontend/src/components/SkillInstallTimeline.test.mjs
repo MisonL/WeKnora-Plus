@@ -109,7 +109,7 @@ test('live output renders before tool completion and ignores a previous run', as
     props: { live: true, configId: 'cfg', skillId: 'skill' },
     ref: value => ({ value }), computed: get => ({ get value() { return get() } }),
     watch() {}, onUnmounted() {}, clearInterval() {},
-    getApiBaseUrl: () => '', configSkillTranscriptUrl: () => '/transcript',
+    getApiBaseUrl: () => '', configSkillTranscriptUrl: () => '/transcript', getAccessToken: () => 'token',
     localStorage: { getItem: () => null }, AbortController,
     controller: null, openRun: 1, i18n: { global: {} }, generateRandomString: () => 'request',
     fetchEventSource: async (_url, options) => { handlers = options; await options.onopen({ ok: true }) },

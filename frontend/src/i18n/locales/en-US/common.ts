@@ -45,6 +45,7 @@ export default {
     nameDescending: 'Z–A'
   },
   menu: {
+    channelSessions: 'Channel sessions',
     sessionInProgress: 'Conversation in progress',
     sessionUnread: 'New reply',
     knowledgeBase: 'Knowledge Base',
@@ -429,6 +430,9 @@ export default {
     invalidCredentials: 'Invalid username or password',
     tokenRefreshFailed: 'Token refresh failed',
     pleaseRelogin: 'Please log in again',
+    oidcLoginFailed: 'Single sign-on failed. Please try again',
+    oidcSessionEnded: 'Sign-in session has ended. Please sign in again',
+    oidcUserInfoFailed: 'Could not load your user information. Please try again',
     fileSizeExceeded: 'File size cannot exceed {size}MB!',
     unsupportedFileType: 'Unsupported file type!',
     invalidFileType: 'Invalid file type!',

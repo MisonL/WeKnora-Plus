@@ -1,5 +1,5 @@
 <template>
-    <div class="main" ref="dropzone" :style="{ '--sidebar-width': `${uiStore.sidebarDisplayWidth}px` }">
+    <div class="main" ref="dropzone" :style="{ '--sidebar-width': `${uiStore.sidebarDisplayWidth}px`, '--app-keyboard-inset': `${keyboardInset}px` }">
         <Menu></Menu>
         <div v-if="isRouterAlive" class="platform-route-outlet">
             <RouterView />
@@ -41,11 +41,13 @@ import { getKnowledgeBaseById } from '@/api/knowledge-base/index'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { useI18n } from 'vue-i18n'
 import { collectDroppedFiles } from './collectDroppedFiles'
+import { useKeyboardInset } from '@/composables/keyboardInset'
 
 const route = useRoute();
 const router = useRouter();
 const commandPaletteStore = useCommandPaletteStore();
 const uiStore = useUIStore();
+const keyboardInset = useKeyboardInset();
 let ismask = ref(false)
 const { t } = useI18n();
 
@@ -255,7 +257,19 @@ onUnmounted(() => {
     display: flex;
     align-items: stretch;
     width: 100%;
-    height: 100%;
+    /* The software keyboard overlays iOS instead of shrinking the layout
+       viewport; giving up its height keeps bottom-anchored composers visible. */
+    height: calc(100% - var(--app-keyboard-inset, 0px));
+    box-sizing: border-box;
+    /* Safe-area padding for when the shell entry opts into viewport-fit=cover:
+       index.html keeps the browser safe area until stage 2 adopts cover, so
+       these read 0 today and take effect then. The keyboard inset already
+       lifts the shell above the home-indicator strip, so subtract it from
+       the bottom safe area to avoid a second gap. */
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+    padding-bottom: max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--app-keyboard-inset, 0px)));
+    padding-left: env(safe-area-inset-left, 0px);
     min-width: 600px;
     min-height: 0;
     /* 统一整页背景，让左侧菜单与右侧内容区视觉连贯 */

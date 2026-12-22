@@ -107,7 +107,7 @@ func newDocumentSearchFixture(t *testing.T) (*Server, *gin.Engine, *documentSear
 	}
 	srv := NewServer(kbService, &stubKnowledgeService{docs: docs}, nil, nil, nil, nil, nil,
 		&stubKBShareService{shared: map[string]types.OrgMemberRole{"kb-shared": types.OrgRoleViewer}},
-		nil, nil, nil, &config.Config{Conversation: &config.ConversationConfig{
+		nil, nil, nil, nil, &config.Config{Conversation: &config.ConversationConfig{
 			EmbeddingTopK: 1, VectorThreshold: 0.95, KeywordThreshold: 0.95,
 		}},
 		nil, nil, nil, nil)

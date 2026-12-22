@@ -233,6 +233,22 @@
         </div>
       </div>
 
+      <!-- Third-party license bundle, served by the UI image at /licenses/ -->
+      <div v-if="licensesAvailable" class="setting-row">
+        <div class="setting-info">
+          <label>{{ $t('system.licensesLabel') }}</label>
+          <p class="desc">{{ $t('system.licensesDescription') }}</p>
+        </div>
+        <div class="setting-control">
+          <t-link
+            theme="primary"
+            :href="licensesBundleUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+          >{{ $t('system.licensesLink') }}</t-link>
+        </div>
+      </div>
+
     </div>
   </div>
 </template>
@@ -243,6 +259,7 @@ import type { SystemInfo } from '@/api/system'
 import { useEditorResourcesStore } from '@/stores/editorResources'
 import { useI18n } from 'vue-i18n'
 import { docsUrl } from '@/utils/docsUrl'
+import { LICENSES_BUNDLE_URL, licensesBundleAvailable } from './licensesBundle'
 
 const { t, locale } = useI18n()
 
@@ -253,6 +270,10 @@ const loading = ref(true)
 const error = ref('')
 const frontendVersion = __FRONTEND_VERSION__
 const frontendCommit = __FRONTEND_COMMIT__
+// The license bundle only exists in deployments that ship it (the UI image
+// serves it at /licenses/); dev and desktop builds have nothing to link to.
+const licensesBundleUrl = LICENSES_BUNDLE_URL
+const licensesAvailable = ref(false)
 
 let uptimeTicker: ReturnType<typeof setInterval> | null = null
 const uptimeTick = ref(0)
@@ -346,6 +367,9 @@ const loadInfo = async () => {
 // Lifecycle
 onMounted(() => {
   loadInfo()
+  void licensesBundleAvailable().then((available) => {
+    licensesAvailable.value = available
+  })
   uptimeTicker = setInterval(() => {
     uptimeTick.value++
   }, 30_000)

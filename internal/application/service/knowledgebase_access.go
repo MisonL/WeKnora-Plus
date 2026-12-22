@@ -11,59 +11,88 @@ import (
 
 // Service reads accept exact upstream grants. Otherwise cross-tenant reads
 // require a user and organization permission resolved for the original caller.
-func kbReadPermissions(ctx context.Context, shares access.KBShareLookup) *access.KBPermissions {
+func kbReadPermissions(
+	ctx context.Context, shares access.KBShareLookup, grants ...access.KBGrantLookup,
+) *access.KBPermissions {
 	if types.CallerFromContext(ctx).UserID == "" {
 		shares = nil
 	}
-	return access.NewKBPermissions(ctx, shares)
+	return access.NewKBPermissions(ctx, shares, grants...)
 }
 
-// kbWritableIDs returns the target KBs the caller may modify: those of its own
-// workspace, and those shared to it with at least editor permission (capped by
-// the caller's tenant role). A read grant — a viewer share or a shared agent's
-// scope — never makes a KB writable.
+// kbWritableIDs returns the target KBs the caller may modify: workspace KBs
+// in its own workspace, restricted KBs it can edit (admin, creator, machine
+// principal or an editor member grant), and KBs shared to it with at least
+// editor permission (capped by the caller's tenant role). A read grant — a
+// viewer member grant, a viewer share or a shared agent's scope — never makes
+// a KB writable.
 //
 // The caller must also be allowed to write KB content at all, as on the HTTP
-// write routes: Contributor+ (a tenant Viewer, and the IM, embed and MCP
-// endpoint principals that run as Viewer, stay read-only), or for a scoped API
-// key the ingest capability, as in access.RequireKBWrite. roleEnforced mirrors
-// the RBAC rollout switch, under which role checks only log.
+// write routes: Contributor+ (a tenant Viewer stays read-only), or for a scoped
+// API key the ingest capability, as in access.RequireKBWrite. Embed visitors
+// stay read-only even when RBAC is not enforced. roleEnforced mirrors the RBAC
+// rollout switch, under which role checks only log.
+//
+// KB metadata is loaded from lookup; a load failure fails closed (no writable
+// KBs) instead of treating every target as a same-tenant workspace KB.
 func kbWritableIDs(
-	ctx context.Context, shares access.KBShareLookup, targets types.SearchTargets, roleEnforced bool,
+	ctx context.Context,
+	shares access.KBShareLookup,
+	grants access.KBGrantLookup,
+	lookup kbByIDsLookup,
+	targets types.SearchTargets,
+	roleEnforced bool,
 ) []string {
 	caller := types.CallerFromContext(ctx)
 	if scope, ok := types.TenantAPIKeyScopeFromContext(ctx); ok {
 		if !scope.FullAccess && !scope.HasCapability(types.APIKeyCapabilityIngest) {
 			return nil
 		}
+	} else if types.PrincipalAuthSourceFromContext(ctx) == types.AuthSourceEmbed {
+		// Embed visitors are read-only regardless of the RBAC rollout switch:
+		// the role check below is skipped when RBAC is not enforced.
+		return nil
 	} else if roleEnforced && !caller.Role.HasPermission(types.TenantRoleContributor) {
 		return nil
 	}
-	if caller.UserID == "" {
-		shares = nil
-	}
-	permissions := access.NewKBSharePermissions(ctx, shares, caller.TenantID, caller.Role)
+	targetIDs := make([]string, 0, len(targets))
 	seen := make(map[string]bool, len(targets))
-	var ids []string
 	for _, target := range targets {
 		if target == nil || target.KnowledgeBaseID == "" || seen[target.KnowledgeBaseID] {
 			continue
 		}
 		seen[target.KnowledgeBaseID] = true
-		writable := caller.TenantID != 0 && target.TenantID == caller.TenantID
-		if !writable {
-			writable, _ = permissions.Check(target.KnowledgeBaseID, types.OrgRoleEditor)
+		targetIDs = append(targetIDs, target.KnowledgeBaseID)
+	}
+	if len(targetIDs) == 0 {
+		return nil
+	}
+	kbByID, err := loadKBMapByIDs(ctx, lookup, targetIDs)
+	if err != nil {
+		return nil
+	}
+	permissions := kbReadPermissions(ctx, shares, grants)
+	var ids []string
+	for _, id := range targetIDs {
+		kb := kbByID[id]
+		if kb == nil {
+			continue
 		}
-		if writable {
-			ids = append(ids, target.KnowledgeBaseID)
+		writable, checkErr := permissions.CheckWriteKB(kb)
+		if checkErr != nil || !writable {
+			continue
 		}
+		ids = append(ids, id)
 	}
 	return ids
 }
 
-func resolveKBReadTenant(ctx context.Context, kb *types.KnowledgeBase, shares access.KBShareLookup) (uint64, error) {
+func resolveKBReadTenant(
+	ctx context.Context, kb *types.KnowledgeBase, shares access.KBShareLookup,
+	grants ...access.KBGrantLookup,
+) (uint64, error) {
 	if kb != nil {
-		allowed, err := kbReadPermissions(ctx, shares).Check(kb.ID, kb.TenantID, types.OrgRoleViewer)
+		allowed, err := kbReadPermissions(ctx, shares, grants...).CheckKB(kb, types.OrgRoleViewer)
 		if err == nil && allowed {
 			return kb.TenantID, nil
 		}
@@ -114,4 +143,83 @@ func withKBWriteTenantInfo(
 		return ctx, apperrors.NewNotFoundError("知识库所属空间不存在")
 	}
 	return context.WithValue(ctx, types.TenantInfoContextKey, tenant), nil
+}
+
+// kbByIDsLookup is the narrow KB batch loader used to enrich permission checks
+// with access_mode metadata. Services whose test harnesses omit the loader keep
+// the legacy ID-only check.
+type kbByIDsLookup interface {
+	GetKnowledgeBasesByIDsOnly(ctx context.Context, ids []string) ([]*types.KnowledgeBase, error)
+}
+
+func loadKBMapByIDs(
+	ctx context.Context, lookup kbByIDsLookup, ids []string,
+) (map[string]*types.KnowledgeBase, error) {
+	out := make(map[string]*types.KnowledgeBase, len(ids))
+	if lookup == nil || len(ids) == 0 {
+		return out, nil
+	}
+	kbs, err := lookup.GetKnowledgeBasesByIDsOnly(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, kb := range kbs {
+		if kb != nil {
+			out[kb.ID] = kb
+		}
+	}
+	return out, nil
+}
+
+// checkLoadedKBReadAccess checks a KB reference using the loaded KB metadata
+// when available. A missing KB row is treated as denied.
+func checkLoadedKBReadAccess(
+	permissions *access.KBPermissions,
+	kbByID map[string]*types.KnowledgeBase,
+	kbID string,
+	tenantID uint64,
+	loaded bool,
+) bool {
+	if loaded {
+		kb := kbByID[kbID]
+		if kb == nil {
+			return false
+		}
+		allowed, err := permissions.CheckKB(kb, types.OrgRoleViewer)
+		return err == nil && allowed
+	}
+	allowed, err := permissions.Check(kbID, tenantID, types.OrgRoleViewer)
+	return err == nil && allowed
+}
+
+func uniqueKnowledgeBaseIDsFromKnowledge(rows []*types.Knowledge) []string {
+	seen := make(map[string]struct{}, len(rows))
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row == nil || row.KnowledgeBaseID == "" {
+			continue
+		}
+		if _, ok := seen[row.KnowledgeBaseID]; ok {
+			continue
+		}
+		seen[row.KnowledgeBaseID] = struct{}{}
+		ids = append(ids, row.KnowledgeBaseID)
+	}
+	return ids
+}
+
+func uniqueKnowledgeBaseIDsFromChunks(rows []*types.Chunk) []string {
+	seen := make(map[string]struct{}, len(rows))
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row == nil || row.KnowledgeBaseID == "" {
+			continue
+		}
+		if _, ok := seen[row.KnowledgeBaseID]; ok {
+			continue
+		}
+		seen[row.KnowledgeBaseID] = struct{}{}
+		ids = append(ids, row.KnowledgeBaseID)
+	}
+	return ids
 }

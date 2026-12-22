@@ -184,6 +184,11 @@ func (h *Handler) buildResumeRequest(
 	if msg.IsCompleted || msg.RunState != types.MessageRunStateAwaitingInput {
 		return nil, state, fmt.Errorf("assistant message is not awaiting input")
 	}
+	effectiveAgentID, err := types.EnforceTenantAPIKeyAgentBinding(ctx, req.AgentID, sharedSourceTenant(session, req))
+	if err != nil {
+		return nil, state, err
+	}
+	req.AgentID = effectiveAgentID
 	customAgent, effectiveTenantID, shared := h.resolveAgent(ctx, c, req.AgentID, sharedSourceTenant(session, req))
 	if customAgent == nil {
 		return nil, state, fmt.Errorf("agent %s is no longer available", req.AgentID)

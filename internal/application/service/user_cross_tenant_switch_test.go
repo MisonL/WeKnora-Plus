@@ -19,7 +19,7 @@ func crossTenantConfig(enabled bool) *config.Config {
 func TestSwitchTenantSuperuserRejectedWhenCrossTenantDisabled(t *testing.T) {
 	ctx := context.Background()
 	repo := &switchTenantUserRepo{users: map[string]types.User{
-		"alice": {ID: "alice", TenantID: 7, CanAccessAllTenants: true},
+		"alice": {ID: "alice", TenantID: 7, CanAccessAllTenants: true, IsActive: true},
 	}}
 	svc := newSwitchTenantTestService(repo, &membershipLookupService{
 		byTenant: map[uint64]*types.TenantMember{},
@@ -42,7 +42,7 @@ func TestSwitchTenantSuperuserRejectedWhenCrossTenantDisabled(t *testing.T) {
 func TestSwitchTenantSuperuserAllowedWhenCrossTenantEnabled(t *testing.T) {
 	ctx := context.Background()
 	repo := &switchTenantUserRepo{users: map[string]types.User{
-		"alice": {ID: "alice", TenantID: 7, CanAccessAllTenants: true},
+		"alice": {ID: "alice", TenantID: 7, CanAccessAllTenants: true, IsActive: true},
 	}}
 	svc := newSwitchTenantTestService(repo, &membershipLookupService{
 		byTenant: map[uint64]*types.TenantMember{},

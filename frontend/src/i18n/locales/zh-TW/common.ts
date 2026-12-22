@@ -249,6 +249,9 @@ export default {
     invalidCredentials: '使用者名或密碼錯誤',
     tokenRefreshFailed: 'Token重新整理失敗',
     pleaseRelogin: '請重新登入',
+    oidcLoginFailed: '單點登入失敗，請重試',
+    oidcSessionEnded: '登入工作階段已結束，請重新登入',
+    oidcUserInfoFailed: '載入使用者資訊失敗，請重試',
     fileSizeExceeded: '檔案大小不能超過 {size}M！',
     unsupportedFileType: '不支援的檔案類型！',
     invalidFileType: '檔案類型錯誤！',
@@ -635,6 +638,7 @@ export default {
     }
   },
   menu: {
+    channelSessions: '渠道會話',
     sessionInProgress: '會話進行中',
     sessionUnread: '有新回覆',
     knowledgeBase: '知識庫',

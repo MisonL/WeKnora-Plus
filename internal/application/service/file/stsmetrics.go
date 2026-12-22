@@ -2,6 +2,7 @@ package file
 
 import (
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,13 +16,14 @@ import (
 var stsMetrics = &stsMetricsRegistry{}
 
 type stsMetricsRegistry struct {
-	mu              sync.Mutex
-	successTotal    uint64
-	failureTotal    uint64
-	lastSuccessUnix int64
-	lastFailureUnix int64
-	lastErrorCode   string
-	lastLatencyMs   int64
+	mu                 sync.Mutex
+	successTotal       uint64
+	failureTotal       uint64
+	lastSuccessUnix    int64
+	lastFailureUnix    int64
+	lastErrorCode      string
+	lastLatencyMs      int64
+	lastCredentialMode string
 }
 
 // STSRefreshSnapshot is a point-in-time copy of the registry.
@@ -32,24 +34,27 @@ type STSRefreshSnapshot struct {
 	LastFailureUnix int64  `json:"last_failure_unix"`
 	LastErrorCode   string `json:"last_error_code,omitempty"`
 	LastLatencyMs   int64  `json:"last_latency_ms"`
+	CredentialMode  string `json:"credential_mode"`
 }
 
-func recordSTSSuccess(latency time.Duration) {
+func recordSTSSuccess(latency time.Duration, mode string) {
 	now := time.Now().Unix()
 	stsMetrics.mu.Lock()
 	stsMetrics.successTotal++
 	stsMetrics.lastSuccessUnix = now
 	stsMetrics.lastLatencyMs = latency.Milliseconds()
+	stsMetrics.lastCredentialMode = mode
 	stsMetrics.mu.Unlock()
 }
 
-func recordSTSFailure(errCode string, latency time.Duration) {
+func recordSTSFailure(errCode string, latency time.Duration, mode string) {
 	now := time.Now().Unix()
 	stsMetrics.mu.Lock()
 	stsMetrics.failureTotal++
 	stsMetrics.lastFailureUnix = now
 	stsMetrics.lastErrorCode = errCode
 	stsMetrics.lastLatencyMs = latency.Milliseconds()
+	stsMetrics.lastCredentialMode = mode
 	stsMetrics.mu.Unlock()
 }
 
@@ -59,10 +64,14 @@ func recordSTSFailure(errCode string, latency time.Duration) {
 // endpoint, bucket or policy.
 func STSDiagnostics() STSStatus {
 	authType := types.NormalizeOSSAuthType(os.Getenv("OSS_AUTH_TYPE"))
-	configured := authType == types.OSSAuthTypeRAMRoleARN &&
-		os.Getenv("OSS_ROLE_ARN") != "" &&
-		os.Getenv("OSS_ACCESS_KEY") != "" &&
-		os.Getenv("OSS_SECRET_KEY") != ""
+	roleARN := strings.TrimSpace(os.Getenv("OSS_ROLE_ARN"))
+	configured := false
+	if authType == types.OSSAuthTypeRAMRoleARN {
+		configured = roleARN != "" && os.Getenv("OSS_ACCESS_KEY") != "" && os.Getenv("OSS_SECRET_KEY") != ""
+	} else if authType == types.OSSAuthTypeECSRAMRole {
+		configured = os.Getenv("OSS_ENDPOINT") != "" && os.Getenv("OSS_REGION") != "" &&
+			os.Getenv("OSS_BUCKET_NAME") != "" && os.Getenv("OSS_ACCESS_KEY") == "" && os.Getenv("OSS_SECRET_KEY") == ""
+	}
 
 	var snapshot STSRefreshSnapshot
 	stsMetrics.mu.Lock()
@@ -73,11 +82,13 @@ func STSDiagnostics() STSStatus {
 		LastFailureUnix: stsMetrics.lastFailureUnix,
 		LastErrorCode:   stsMetrics.lastErrorCode,
 		LastLatencyMs:   stsMetrics.lastLatencyMs,
+		CredentialMode:  stsMetrics.lastCredentialMode,
 	}
 	stsMetrics.mu.Unlock()
 
 	return STSStatus{
 		AuthType:             authType,
+		CredentialMode:       credentialModeForConfig(OSSAuthConfig{AuthType: authType, RoleARN: roleARN}),
 		Configured:           configured,
 		Metrics:              snapshot,
 		CredentialExpiresInS: minCredentialRemainingSeconds(),
@@ -87,6 +98,7 @@ func STSDiagnostics() STSStatus {
 // STSStatus is the payload of the admin diagnostics endpoint.
 type STSStatus struct {
 	AuthType             string             `json:"auth_type"`
+	CredentialMode       string             `json:"credential_mode"`
 	Configured           bool               `json:"configured"`
 	Metrics              STSRefreshSnapshot `json:"metrics"`
 	CredentialExpiresInS int64              `json:"credential_expires_in_s"`

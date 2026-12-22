@@ -16,6 +16,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/handler"
+	"github.com/Tencent/WeKnora/internal/mcpserver"
 	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -41,7 +42,7 @@ func newAuthRateLimitRouter() *gin.Engine {
 		&config.Config{Auth: &config.AuthConfig{}}, &authRateLimitStub{}, nil, nil, nil)
 	r := gin.New()
 	r.Use(middleware.ErrorHandler())
-	RegisterAuthRoutes(r.Group("/api/v1"), h, &rbacGuards{})
+	RegisterAuthRoutes(r.Group("/api/v1"), h, handler.NewPasswordResetHandler(nil, nil), &rbacGuards{})
 	return r
 }
 
@@ -134,5 +135,49 @@ func TestInvitationLookupDoesNotExhaustLoginBudget(t *testing.T) {
 	}
 	if code := postAsIP(r, "/api/v1/auth/invitations/lookup", ip); code != http.StatusTooManyRequests {
 		t.Fatalf("invitation lookup 31 status = %d, want 429", code)
+	}
+}
+
+func TestRegistrationCodeSharesPublicAuthRateLimit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("LOCAL_STORAGE_BASE_DIR", t.TempDir())
+	cfg := &config.Config{Auth: &config.AuthConfig{}}
+	users := &authRateLimitStub{}
+	r := NewRouter(RouterParams{
+		Config: cfg, UserService: users,
+		AuthHandler:          handler.NewAuthHandler(cfg, users, nil, nil, nil),
+		PasswordResetHandler: handler.NewPasswordResetHandler(nil, nil),
+		SystemHandler:        &handler.SystemHandler{},
+		MCPServer:            &mcpserver.Server{},
+		MCPEndpointService:   &stubMCPEndpointServiceForRoutes{},
+	})
+	// A unique test-network IPv6 address keeps repeated test runs independent
+	// of the process-wide limiter's rolling window.
+	stamp := uint64(time.Now().UnixNano())
+	ip := fmt.Sprintf("[2001:db8:%x:%x::1]", stamp>>16&0xffff, stamp&0xffff)
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/registration-code",
+		strings.NewReader(`{"email":"applicant@example.com"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.RemoteAddr = ip + ":4321"
+	response := httptest.NewRecorder()
+	r.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.JSONEq(t, `{"success":true,"message":"If the address is eligible, a verification code has been sent"}`,
+		response.Body.String())
+
+	for i := 1; i < 30; i++ {
+		// Invalid bodies reach validation and still count toward the bucket.
+		require.Equal(t, http.StatusBadRequest, postAsIP(r, "/api/v1/auth/registration-code", ip))
+	}
+	for _, path := range []string{"/api/v1/auth/invitations/lookup", "/api/v1/auth/registration-code"} {
+		throttled := postAsIPFull(r, path, ip)
+		require.Equal(t, http.StatusTooManyRequests, throttled.Code, path)
+		require.NotEmpty(t, throttled.Header().Get("Retry-After"), path)
+	}
+	// The new exception is scoped to POST and preserves authenticated routes.
+	for _, path := range []string{"/api/v1/auth/registration-code", "/api/v1/auth/me"} {
+		response = httptest.NewRecorder()
+		r.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		require.Equal(t, http.StatusUnauthorized, response.Code, path)
 	}
 }

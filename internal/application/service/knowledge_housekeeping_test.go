@@ -27,6 +27,7 @@ import (
 const knowledgeTestDDL = `
 CREATE TABLE IF NOT EXISTS knowledges (
     profile TEXT,
+    operation_id VARCHAR(64),
     id              VARCHAR(64) PRIMARY KEY,
     tenant_id       INTEGER NOT NULL DEFAULT 0,
     knowledge_base_id VARCHAR(64),
@@ -201,7 +202,7 @@ func newHousekeepingSvcWithInspector(db *gorm.DB, inspector interfaces.TaskInspe
 		// default of 2h+10min is just a constant scale factor.
 		DocumentProcessTimeout: 1 * time.Hour,
 	}}
-	return NewHousekeepingService(db, cfg, inspector, nil, nil)
+	return NewHousekeepingService(db, cfg, inspector, nil, nil, nil)
 }
 
 // TestHousekeeping_RecoversAbandoned exercises the happy path: a

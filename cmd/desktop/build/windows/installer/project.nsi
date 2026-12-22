@@ -59,7 +59,10 @@ ManifestDPIAware true
 !define MUI_ABORTWARNING # This will warn the user if they exit from the installer.
 
 !insertmacro MUI_PAGE_WELCOME # Welcome to the installer page.
-# !insertmacro MUI_PAGE_LICENSE "resources\eula.txt" # Adds a EULA page to the installer
+# License page: resources\eula.txt is NOTICE + LICENSE, checked in for local
+# builds and regenerated from the tagged tree by release-lite before the
+# Windows wails build.
+!insertmacro MUI_PAGE_LICENSE "resources\eula.txt"
 !insertmacro MUI_PAGE_DIRECTORY # In which folder install page.
 !insertmacro MUI_PAGE_INSTFILES # Installing page.
 !insertmacro MUI_PAGE_FINISH # Finished installation page.
@@ -106,7 +109,11 @@ Section
     SetOutPath "$INSTDIR\migrations\sqlite"
     File /r "..\..\..\..\..\migrations\sqlite\*"
     SetOutPath $INSTDIR
+    ; Keep a user-edited .env across upgrades (the auto-updater re-runs this
+    ; installer); seed the template only on first install.
+    IfFileExists "$INSTDIR\.env" wk_env_keep
     File /oname=.env "..\..\..\..\..\.env.lite.example"
+    wk_env_keep:
 
     CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
     CreateShortCut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"

@@ -184,6 +184,18 @@ curl -X POST $BASE/api/v1/system/admin/api-keys -H "Authorization: Bearer $TOKEN
 curl -X DELETE $BASE/api/v1/system/admin/api-keys/3 -H "Authorization: Bearer $TOKEN"
 ```
 
+### GET /api/v1/system/admin/api-key-usage
+
+用途：跨空间只读查看各空间 API key 的限额与当前窗口用量（SystemAdmin）。平台级 key 不受密钥级限额约束，不出现在列表中；不返回 key 明文或掩码值。
+
+查询参数：`limit`（每页行数，默认 100，最大 500）、`after`（游标，传上一页的 `next_cursor`，默认 0 从最新一行开始；非法、负数或超过有符号 BIGINT 范围的值一律按 0 处理）。总览按页从数据库读取跨空间 key，不遍历每个空间的完整 key 列表；用量计数和空间名查询都只针对本页返回的行。结果按 id 从新到旧，游标翻页期间新增或吊销 key 不会让已加载行重复或跳过。
+
+响应：200 `{"success":true,"data":[{tenant_id,tenant_name,id,name,rate_limit_per_minute,daily_quota,usage:{minute_used,daily_used},last_used_at,expires_at,created_at}],"has_more":false,"limit":100,"next_cursor":42}`；`has_more` 表示后面还有行，`next_cursor` 是本页最后一行的 id，作为下一页的 `after`。
+
+```bash
+curl "$BASE/api/v1/system/admin/api-key-usage?limit=100&after=0" -H "Authorization: Bearer $TOKEN"
+```
+
 ### GET /api/v1/system/admin/settings 与 GET /api/v1/system/admin/settings/:key
 
 用途：平台运行时设置列表 / 单项（平台 key 需 `system_settings_read|manage`）。

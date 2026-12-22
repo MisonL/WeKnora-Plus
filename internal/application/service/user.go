@@ -101,12 +101,30 @@ var (
 	ErrOIDCMissingSubject = errors.New("OIDC provider did not return a stable subject")
 )
 
+var (
+	ErrInvalidRegistrationOTP = errors.New("registration email OTP is invalid or expired")
+	ErrRegistrationOTPStorage = errors.New("registration email OTP storage failed")
+)
+
+type registrationOTPUserRepository interface {
+	CreateUserWithRegistrationOTP(
+		ctx context.Context, user *types.User, challengeID, addressHash string, at time.Time,
+	) (bool, error)
+}
+
 // Machine-readable change-password failure reasons for HTTP details fields.
 const (
 	DetailInvalidOldPassword = "invalid_old_password"
 	DetailPasswordPolicy     = "password_policy"
 	DetailSamePassword       = "same_password"
 )
+
+// sessionCleanupTimeout bounds the best-effort revocation writes that run on
+// a request's return path after the caller has already been rejected or
+// answered. They use a detached context so the cleanup still runs when the
+// client disconnects, and this deadline so a stalled pool or lock cannot keep
+// the goroutine waiting past the request.
+const sessionCleanupTimeout = 5 * time.Second
 
 // getJwtSecret retrieves the JWT secret from the environment, falling back to a securely generated random secret.
 func getJwtSecret() string {
@@ -171,12 +189,18 @@ func (s *userService) Register(ctx context.Context, req *types.RegisterRequest) 
 	}
 
 	// Check if user already exists
-	existingUser, _ := s.userRepo.GetUserByEmail(ctx, req.Email)
+	existingUser, lookupErr := s.userRepo.GetUserByEmail(ctx, req.Email)
+	if req.RegistrationOTPRequired && lookupErr != nil && !errors.Is(lookupErr, apprepo.ErrUserNotFound) {
+		return nil, ErrRegistrationOTPStorage
+	}
 	if existingUser != nil {
 		return nil, ErrUserEmailExists
 	}
 
-	existingUser, _ = s.userRepo.GetUserByUsername(ctx, req.Username)
+	existingUser, lookupErr = s.userRepo.GetUserByUsername(ctx, req.Username)
+	if req.RegistrationOTPRequired && lookupErr != nil && !errors.Is(lookupErr, apprepo.ErrUserNotFound) {
+		return nil, ErrRegistrationOTPStorage
+	}
 	if existingUser != nil {
 		return nil, ErrUserUsernameExists
 	}
@@ -227,18 +251,47 @@ func (s *userService) Register(ctx context.Context, req *types.RegisterRequest) 
 	if createdTenant != nil {
 		user.TenantID = createdTenant.ID
 	}
+	// Administrator-provisioned accounts start verified: the admin took
+	// responsibility for the identity and hands the credentials over
+	// directly (types.RegisterRequest.EmailAlreadyVerified is
+	// server-controlled, json:"-").
+	if req.EmailAlreadyVerified || req.RegistrationOTPRequired {
+		verifiedAt := user.CreatedAt
+		user.EmailVerifiedAt = &verifiedAt
+	}
 
 	if shouldPromoteBootstrapSystemAdmin(ctx, s.userRepo, req.Email, req.BootstrapToken) {
 		user.IsSystemAdmin = true
 	}
 
-	err = s.userRepo.CreateUser(ctx, user)
+	if req.RegistrationOTPRequired {
+		otpRepo, ok := s.userRepo.(registrationOTPUserRepository)
+		if !ok || req.RegistrationOTPChallengeID == "" {
+			err = ErrRegistrationOTPStorage
+		} else {
+			consumed, consumeErr := otpRepo.CreateUserWithRegistrationOTP(
+				ctx, user, req.RegistrationOTPChallengeID, secutils.HashRegistrationOTPAddress(req.Email), time.Now(),
+			)
+			switch {
+			case consumeErr != nil:
+				logger.Error(ctx, "Failed to atomically consume registration email OTP and create user")
+				err = ErrRegistrationOTPStorage
+			case !consumed:
+				err = ErrInvalidRegistrationOTP
+			}
+		}
+	} else {
+		err = s.userRepo.CreateUser(ctx, user)
+	}
 	if err != nil {
 		logger.Errorf(ctx, "Failed to create user: %v", err)
 		if createdTenant != nil {
 			if rollbackErr := s.tenantService.DeleteTenant(ctx, createdTenant.ID); rollbackErr != nil {
 				logger.Errorf(ctx, "Failed to roll back tenant %d after user creation failure: %v", createdTenant.ID, rollbackErr)
 			}
+		}
+		if req.RegistrationOTPRequired {
+			return nil, err
 		}
 		return nil, errors.New("failed to create user")
 	}
@@ -259,8 +312,8 @@ func (s *userService) Register(ctx context.Context, req *types.RegisterRequest) 
 
 	if user.IsSystemAdmin {
 		logger.Infof(ctx,
-			"[bootstrap] promoted user %s (%s) to system admin via %s on registration",
-			user.ID, secutils.SanitizeForLog(user.Email), BootstrapSystemAdminEmailEnv,
+			"[bootstrap] promoted user %s (email ref %s) to system admin via %s on registration",
+			user.ID, secutils.RedactEmail(user.Email), BootstrapSystemAdminEmailEnv,
 		)
 	}
 
@@ -343,6 +396,12 @@ func shouldPromoteBootstrapSystemAdmin(
 	return true
 }
 
+// IsBootstrapRegistration validates the deployment's first-admin credentials
+// for the public registration gate using the same check as account promotion.
+func (s *userService) IsBootstrapRegistration(ctx context.Context, email, token string) bool {
+	return shouldPromoteBootstrapSystemAdmin(ctx, s.userRepo, email, token)
+}
+
 // Login authenticates a user and returns tokens
 func (s *userService) Login(ctx context.Context, req *types.LoginRequest) (*types.LoginResponse, error) {
 	logger.Info(ctx, "Start user login")
@@ -392,8 +451,7 @@ func (s *userService) Login(ctx context.Context, req *types.LoginRequest) (*type
 	// "last active tenant" preference would mint a token for tenant N
 	// but tell the client they're in their home tenant.
 	logger.Info(ctx, "Generating tokens")
-	resolvedTenantID := s.resolveLoginTenantID(ctx, user)
-	accessToken, refreshToken, err := s.generateTokensForTenant(ctx, user, resolvedTenantID)
+	resp, err := s.mintSessionResponse(ctx, user)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to generate tokens: %v", err)
 		return &types.LoginResponse{
@@ -402,6 +460,22 @@ func (s *userService) Login(ctx context.Context, req *types.LoginRequest) (*type
 		}, nil
 	}
 	logger.Info(ctx, "Tokens generated successfully")
+	logger.Info(ctx, "User logged in successfully")
+	return resp, nil
+}
+
+// mintSessionResponse mints a session for an authenticated user and
+// describes it exactly like Login does. Every completed credential path —
+// password plus any second factor — goes through here so the shapes cannot
+// drift apart.
+func (s *userService) mintSessionResponse(
+	ctx context.Context, user *types.User,
+) (*types.LoginResponse, error) {
+	resolvedTenantID := s.resolveLoginTenantID(ctx, user)
+	accessToken, refreshToken, err := s.generateTokensForTenant(ctx, user, resolvedTenantID)
+	if err != nil {
+		return nil, err
+	}
 
 	// Get tenant information. A zero resolved ID is a valid tenantless
 	// identity, not a failed tenant lookup.
@@ -417,7 +491,6 @@ func (s *userService) Login(ctx context.Context, req *types.LoginRequest) (*type
 
 	memberships := s.buildMembershipsForUser(ctx, user, tenant)
 
-	logger.Info(ctx, "User logged in successfully")
 	return &types.LoginResponse{
 		Success:      true,
 		Message:      "Login successful",
@@ -427,6 +500,27 @@ func (s *userService) Login(ctx context.Context, req *types.LoginRequest) (*type
 		Token:        accessToken,
 		RefreshToken: refreshToken,
 	}, nil
+}
+
+// LoginVerified completes a sign-in whose credential checks (and any second
+// factor, such as the new-device verification code) already passed: it mints
+// a fresh session and describes it exactly like Login does.
+func (s *userService) LoginVerified(ctx context.Context, userID string) (*types.LoginResponse, error) {
+	user, err := s.userRepo.GetUserByID(ctx, userID)
+	if err != nil || user == nil {
+		logger.Warn(ctx, "LoginVerified: user lookup failed")
+		return &types.LoginResponse{Success: false, Message: "Login failed"}, nil
+	}
+	if !user.IsActive {
+		logger.Warn(ctx, "LoginVerified: account is disabled")
+		return &types.LoginResponse{Success: false, Message: "Account is disabled"}, nil
+	}
+	resp, err := s.mintSessionResponse(ctx, user)
+	if err != nil {
+		logger.Errorf(ctx, "LoginVerified: token generation failed: %v", err)
+		return nil, err
+	}
+	return resp, nil
 }
 
 // buildMembershipsForUser returns the user's tenant memberships projected
@@ -663,6 +757,18 @@ func (s *userService) LoginWithOIDC(
 //     ErrOIDCEmailNotVerified;
 //     c. unbound account and email_verified=true → bind and log in.
 //  3. No account at all → provision a new one and bind it.
+//
+// LoginWithOIDCUserInfo implements interfaces.UserService. It completes a
+// login from claims another trusted flow (the CAS JWT exchange) has already
+// verified, reusing the OIDC account-binding policy unchanged.
+func (s *userService) LoginWithOIDCUserInfo(
+	ctx context.Context,
+	info *types.OIDCUserInfo,
+	provisioning types.TenantProvisioningMode,
+) (*types.OIDCCallbackResponse, error) {
+	return s.loginWithOIDCUserInfo(ctx, info, provisioning)
+}
+
 func (s *userService) loginWithOIDCUserInfo(
 	ctx context.Context,
 	userInfo *types.OIDCUserInfo,
@@ -1048,13 +1154,14 @@ func (s *userService) AdminResetPassword(ctx context.Context, userID, newPasswor
 		return err
 	}
 
+	// One transaction: new hash + revoke every session + bump the session
+	// generation. Splitting them leaves a half-state — a changed password
+	// with live sessions, or revoked sessions with the old password still
+	// active — and a rotation racing the revoke can only be caught by the
+	// generation bump (row revocation alone can miss a concurrent insert).
 	user.PasswordHash = string(hashedPassword)
 	user.UpdatedAt = time.Now()
-	if err := s.userRepo.UpdateUserPasswordHash(ctx, userID, user.PasswordHash); err != nil {
-		return err
-	}
-
-	return s.tokenRepo.RevokeTokensByUserID(ctx, userID)
+	return s.userRepo.ResetPasswordHashAndRevoke(ctx, userID, user.PasswordHash, user.UpdatedAt)
 }
 
 // AdminCreateUser provisions a new local user on behalf of a SystemAdmin.
@@ -1095,10 +1202,11 @@ func (s *userService) AdminCreateUser(
 	}
 
 	user, err := s.Register(ctx, &types.RegisterRequest{
-		Username:           strings.TrimSpace(req.Username),
-		Email:              strings.TrimSpace(req.Email),
-		Password:           password,
-		TenantProvisioning: provisioning,
+		Username:             strings.TrimSpace(req.Username),
+		Email:                strings.TrimSpace(req.Email),
+		Password:             password,
+		TenantProvisioning:   provisioning,
+		EmailAlreadyVerified: true,
 	})
 	// WARN: idempotency is sequential only. Two concurrent creates of the
 	// same identity can race past Register's check; the loser gets a 500,
@@ -1400,19 +1508,53 @@ func (s *userService) generateTokensForTenant(
 	user *types.User,
 	activeTenantID uint64,
 ) (accessToken, refreshToken string, err error) {
+	if user == nil {
+		return "", "", errors.New("user is required")
+	}
+	// A disabled account must never be minted a fresh pair, from any path.
+	// Disable bumps the generation in the same transaction, so a pair minted
+	// while disabled would carry the post-bump generation few seconds later —
+	// and re-enabling the account does not bump again, so that pair would
+	// become valid the moment the account comes back. Login and refresh check
+	// IsActive before calling here; the OIDC hand-off takeover path and any
+	// future caller get the same gate at the single mint point.
+	if !user.IsActive {
+		return "", "", errors.New("account is disabled")
+	}
+	// Session takeover: the client is signing in over a logout whose outcome
+	// it never observed, so that logout request may still be in flight. Move
+	// the generation on before minting: the old logout presents a token of
+	// the previous generation and its fenced teardown (Logout uses
+	// RevokeTokensByUserIDIfGeneration) becomes a no-op once the generation
+	// has advanced, while this pair below carries the new one. The caller's
+	// user value is refreshed in place so post-mint checks in Login see the
+	// generation the pair actually carries.
+	if types.SessionTakeoverFromContext(ctx) {
+		generation, terr := s.takeoverBumpGeneration(ctx, user.ID)
+		if terr != nil {
+			return "", "", terr
+		}
+		user.SessionsGeneration = generation
+	}
+	// Capture the generation this pair is minted under once, so the
+	// fail-closed re-read below compares against the value actually stamped
+	// into the claims and rows even if the caller's user value is mutated
+	// concurrently (tests mutate the shared pointer; production code re-reads).
+	mintedGeneration := user.SessionsGeneration
 	accessJTI, err := newTokenID()
 	if err != nil {
 		return "", "", fmt.Errorf("generate access token id: %w", err)
 	}
 	// Generate access token (expires in 24 hours)
 	accessClaims := jwt.MapClaims{
-		"user_id":   user.ID,
-		"email":     user.Email,
-		"tenant_id": activeTenantID,
-		"exp":       time.Now().Add(24 * time.Hour).Unix(),
-		"iat":       time.Now().Unix(),
-		"jti":       accessJTI,
-		"type":      "access",
+		"user_id":    user.ID,
+		"email":      user.Email,
+		"tenant_id":  activeTenantID,
+		"exp":        time.Now().Add(24 * time.Hour).Unix(),
+		"iat":        time.Now().Unix(),
+		"jti":        accessJTI,
+		"type":       "access",
+		"generation": mintedGeneration,
 	}
 
 	accessTokenObj := jwt.NewWithClaims(jwt.SigningMethodHS256, accessClaims)
@@ -1427,11 +1569,12 @@ func (s *userService) generateTokensForTenant(
 	}
 	// Generate refresh token (expires in 7 days)
 	refreshClaims := jwt.MapClaims{
-		"user_id": user.ID,
-		"exp":     time.Now().Add(7 * 24 * time.Hour).Unix(),
-		"iat":     time.Now().Unix(),
-		"jti":     refreshJTI,
-		"type":    "refresh",
+		"user_id":    user.ID,
+		"exp":        time.Now().Add(7 * 24 * time.Hour).Unix(),
+		"iat":        time.Now().Unix(),
+		"jti":        refreshJTI,
+		"type":       "refresh",
+		"generation": mintedGeneration,
 	}
 
 	refreshTokenObj := jwt.NewWithClaims(jwt.SigningMethodHS256, refreshClaims)
@@ -1442,23 +1585,25 @@ func (s *userService) generateTokensForTenant(
 
 	// Store tokens in database
 	accessTokenRecord := &types.AuthToken{
-		ID:        uuid.New().String(),
-		UserID:    user.ID,
-		Token:     accessToken,
-		TokenType: "access_token",
-		ExpiresAt: time.Now().Add(24 * time.Hour),
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
+		ID:         uuid.New().String(),
+		UserID:     user.ID,
+		Token:      accessToken,
+		TokenType:  "access_token",
+		ExpiresAt:  time.Now().Add(24 * time.Hour),
+		CreatedAt:  time.Now(),
+		UpdatedAt:  time.Now(),
+		Generation: mintedGeneration,
 	}
 
 	refreshTokenRecord := &types.AuthToken{
-		ID:        uuid.New().String(),
-		UserID:    user.ID,
-		Token:     refreshToken,
-		TokenType: "refresh_token",
-		ExpiresAt: time.Now().Add(7 * 24 * time.Hour),
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
+		ID:         uuid.New().String(),
+		UserID:     user.ID,
+		Token:      refreshToken,
+		TokenType:  "refresh_token",
+		ExpiresAt:  time.Now().Add(7 * 24 * time.Hour),
+		CreatedAt:  time.Now(),
+		UpdatedAt:  time.Now(),
+		Generation: mintedGeneration,
 	}
 
 	// Persist before returning the pair: a signed token the database has no row
@@ -1470,6 +1615,30 @@ func (s *userService) generateTokensForTenant(
 	}
 	if err := s.tokenRepo.CreateToken(ctx, refreshTokenRecord); err != nil {
 		return "", "", fmt.Errorf("persist refresh token: %w", err)
+	}
+
+	// Fail-closed generation re-read: a bulk revoke (password reset, account
+	// disable, logout) that committed between the caller's user snapshot and
+	// these inserts leaves the pair stamped with the pre-bump generation,
+	// which validation rejects on first use — but only the login caller used
+	// to check. Every mint path (password login, OIDC, CAS, invite
+	// registration, switch-tenant, auto-setup, refresh rotation) funnels
+	// through here, so the check lives here: on a changed or unreadable
+	// generation the freshly minted pair is torn down and the mint fails.
+	// A disabled account is checked too: disable bumps the generation, so a
+	// disable that landed before this read is already caught by the
+	// generation comparison, and the IsActive check covers any path that
+	// changed status without a bump.
+	refreshed, gerr := s.userRepo.GetUserByID(ctx, user.ID)
+	if gerr != nil || refreshed == nil || refreshed.SessionsGeneration != mintedGeneration || !refreshed.IsActive {
+		s.revokeMintedPair(ctx, accessToken, refreshToken)
+		logger.Warnf(ctx,
+			"session generation changed or unreadable during token mint for user %s; minted session revoked (%v)",
+			user.ID, gerr)
+		if gerr != nil {
+			return "", "", fmt.Errorf("session generation re-read: %w", gerr)
+		}
+		return "", "", errors.New("sessions were invalidated during token mint")
 	}
 
 	return accessToken, refreshToken, nil
@@ -1597,50 +1766,73 @@ func (s *userService) ValidateToken(ctx context.Context, tokenString string) (*t
 	}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
 
 	if err != nil || !token.Valid {
-		return nil, 0, errors.New("invalid token")
+		return nil, 0, rejectedSession(errors.New("invalid token"))
 	}
 
 	claims, ok := token.Claims.(jwt.MapClaims)
 	if !ok {
-		return nil, 0, errors.New("invalid token claims")
+		return nil, 0, rejectedSession(errors.New("invalid token claims"))
 	}
 
 	userID, ok := claims["user_id"].(string)
 	if !ok {
-		return nil, 0, errors.New("invalid user ID in token")
+		return nil, 0, rejectedSession(errors.New("invalid user ID in token"))
 	}
 
 	if isRefreshTokenClaims(claims) {
-		return nil, 0, errors.New("refresh token cannot be used as access token")
+		return nil, 0, rejectedSession(errors.New("refresh token cannot be used as access token"))
 	}
 	if isSandboxTerminalTicketClaims(claims) {
-		return nil, 0, errors.New("terminal ticket cannot be used as access token")
+		return nil, 0, rejectedSession(errors.New("terminal ticket cannot be used as access token"))
 	}
 
 	// Check if token is revoked. A failed lookup is an infrastructure error and
 	// is reported as such: collapsing it into "token is revoked" claims a
 	// revocation that never happened and sends operators down the wrong path.
+	// A missing row, on the other hand, is a definitive rejection — the row was
+	// deleted or never persisted, so the session cannot be live.
 	tokenRecord, err := s.tokenRepo.GetTokenByValue(ctx, tokenString)
 	if err != nil {
+		if errors.Is(err, apprepo.ErrTokenNotFound) {
+			// Keep the sentinel and the lookup context reachable through
+			// Unwrap while still classifying the session as definitively
+			// rejected; logs must keep saying "look up token".
+			return nil, 0, rejectedSession(fmt.Errorf("look up token: %w", err))
+		}
 		return nil, 0, fmt.Errorf("look up token: %w", err)
 	}
 	if tokenRecord == nil || tokenRecord.IsRevoked {
-		return nil, 0, errors.New("token is revoked")
+		return nil, 0, rejectedSession(errors.New("token is revoked"))
 	}
 	if tokenRecord.TokenType == "refresh_token" {
-		return nil, 0, errors.New("refresh token cannot be used as access token")
+		return nil, 0, rejectedSession(errors.New("refresh token cannot be used as access token"))
 	}
 
 	user, err := s.userRepo.GetUserByID(ctx, userID)
 	if err != nil {
+		if errors.Is(err, apprepo.ErrUserNotFound) {
+			// Preserve the sentinel and the original message for callers
+			// while classifying the session as definitively rejected.
+			return nil, 0, rejectedSession(err)
+		}
 		return nil, 0, err
+	}
+	if user == nil {
+		return nil, 0, rejectedSession(errors.New("user not found"))
 	}
 
 	// Defence in depth: a token minted before the account was disabled must
 	// stop working even if revocation missed it. Login also rejects disabled
 	// accounts, but long-lived access tokens are checked here per request.
 	if !user.IsActive {
-		return nil, 0, errors.New("account is disabled")
+		return nil, 0, rejectedSession(errors.New("account is disabled"))
+	}
+	// Credential generation: any token issued before a bulk revocation
+	// (password reset, disable, logout) is invalid even if the revoke
+	// statement's snapshot missed its row — e.g. a rotation that inserted
+	// its pair after the revoke UPDATE ran.
+	if tokenRecord.Generation < user.SessionsGeneration {
+		return nil, 0, rejectedSession(errors.New("token is revoked"))
 	}
 
 	// Extract active tenant from the JWT. Anything missing or unparseable
@@ -1697,7 +1889,48 @@ func isSandboxTerminalTicketClaims(claims jwt.MapClaims) bool {
 	return ok && tokenType == sandboxTerminalTicketType
 }
 
+// ErrInvalidAuthToken marks a presented session token that cannot be parsed
+// as one of ours at all (bad signature, missing expiry, missing user id).
+// Logout callers treat it as "nothing to revoke" rather than a revocation
+// failure: there is no session a garbage token could stand for.
+var ErrInvalidAuthToken = errors.New("invalid token")
+
+// ErrSessionRejected marks a ValidateToken failure that definitively rejects
+// the presented session — malformed token, revoked row, stale generation,
+// disabled account, deleted user — as opposed to an infrastructure failure
+// where the session may still be live. Handlers that must choose between
+// "tell the client to sign in again" (401) and "try again shortly" (503)
+// classify with errors.Is(err, ErrSessionRejected).
+var ErrSessionRejected = errors.New("session rejected")
+
+// sessionRejectedError marks a definitive session rejection as
+// ErrSessionRejected while keeping the original message byte-identical for
+// existing logs and callers.
+type sessionRejectedError struct{ err error }
+
+func (e *sessionRejectedError) Error() string        { return e.err.Error() }
+func (e *sessionRejectedError) Unwrap() error        { return e.err }
+func (e *sessionRejectedError) Is(target error) bool { return target == ErrSessionRejected }
+
+func rejectedSession(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &sessionRejectedError{err: err}
+}
+
 func userIDFromSignedToken(tokenString string) (string, error) {
+	userID, _, _, err := userIDAndGenerationFromSignedToken(tokenString)
+	return userID, err
+}
+
+// userIDAndGenerationFromSignedToken extracts the user id plus the session
+// generation the token was minted under. The bool reports whether the
+// generation claim was present. Tokens minted before the generation claim
+// existed carry no claim and report 0 with hasClaim=false; callers fence on
+// the persisted token row's generation instead (see service Logout), so a
+// legacy-claim token is never mistaken for one minted at generation 0.
+func userIDAndGenerationFromSignedToken(tokenString string) (string, int64, bool, error) {
 	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
@@ -1705,25 +1938,31 @@ func userIDFromSignedToken(tokenString string) (string, error) {
 		return []byte(getJwtSecret()), nil
 	}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithoutClaimsValidation())
 	if err != nil || token == nil || !token.Valid {
-		return "", errors.New("invalid token")
+		return "", 0, false, ErrInvalidAuthToken
 	}
 
 	claims, ok := token.Claims.(jwt.MapClaims)
 	if !ok {
-		return "", errors.New("invalid token claims")
+		return "", 0, false, fmt.Errorf("%w: invalid token claims", ErrInvalidAuthToken)
 	}
 	// Claims validation is intentionally disabled so logout still works
 	// after the access token expired, but a token with no exp claim at
 	// all is never acceptable: it would be replayable forever.
 	if _, ok := claims["exp"]; !ok {
-		return "", errors.New("invalid token")
+		return "", 0, false, ErrInvalidAuthToken
 	}
 
 	userID, ok := claims["user_id"].(string)
 	if !ok || strings.TrimSpace(userID) == "" {
-		return "", errors.New("invalid user ID in token")
+		return "", 0, false, fmt.Errorf("%w: invalid user ID in token", ErrInvalidAuthToken)
 	}
-	return userID, nil
+	generation := int64(0)
+	hasClaim := false
+	if g, ok := claims["generation"].(float64); ok && g >= 0 {
+		generation = int64(g)
+		hasClaim = true
+	}
+	return userID, generation, hasClaim, nil
 }
 
 // tenantIDFromClaims pulls the active tenant ID out of a parsed JWT
@@ -1794,15 +2033,23 @@ func (s *userService) RefreshToken(
 		return "", "", fmt.Errorf("look up refresh token: %w", err)
 	}
 	if tokenRecord == nil || tokenRecord.IsRevoked {
-		// A revoked token presented again is the replay signal, not a plain
-		// rejection: the first holder already rotated it (or a rotation is
-		// racing this attempt), and the session those rotations minted must
-		// not outlive the leak. Mark first, then tear everything down: a
-		// rotation that already minted its pair re-reads the mark below and
-		// tears its own session down if the bulk revoke ran too early.
+		// A revoked token presented again is usually the replay signal, but
+		// a bulk revocation (password reset, disable, logout) revokes every
+		// row of the account and is not replay evidence. Distinguish by
+		// generation: a token older than the user's current generation was
+		// swept by that bulk revoke, and tearing down again would also kill
+		// sessions established legitimately after it. Only a same-generation
+		// recurrence is treated as replay. The pre-check is an optimization
+		// only; when the generation cannot be read the teardown still runs,
+		// and its conditional update re-checks the generation atomically, so
+		// a transient read failure cannot keep a replayed token alive.
 		if tokenRecord != nil {
+			stale, gone := s.refreshTokenPredatesGeneration(ctx, userID, tokenRecord.Generation)
+			if stale || gone {
+				return "", "", errors.New("refresh token is revoked")
+			}
 			s.markRefreshTokenReuse(ctx, refreshTokenString, userID)
-			s.revokeAllSessionsForReuse(ctx, userID)
+			s.revokeAllSessionsForReuse(ctx, userID, tokenRecord.Generation)
 		}
 		return "", "", errors.New("refresh token is revoked")
 	}
@@ -1821,6 +2068,13 @@ func (s *userService) RefreshToken(
 	if user == nil || !user.IsActive {
 		return "", "", errors.New("account is disabled")
 	}
+	// Credential generation: a bulk revoke (password reset, disable,
+	// logout) that ran after this token was minted invalidates it even if
+	// the revoke statement's snapshot missed its row.
+	if tokenRecord.Generation < user.SessionsGeneration {
+		return "", "", errors.New("refresh token is revoked")
+	}
+	issuedGeneration := user.SessionsGeneration
 
 	// Revoke the old refresh token with a conditional update: exactly one
 	// concurrent rotation can flip is_revoked from false to true. If our
@@ -1831,8 +2085,15 @@ func (s *userService) RefreshToken(
 		return "", "", fmt.Errorf("revoke refresh token: %w", err)
 	}
 	if !rotated {
+		// The token was active when read, so a zero-row CAS means another
+		// request consumed it — or a bulk revoke swept it after our read.
+		// The conditional teardown tells the two apart: it writes only while
+		// the generation is still the one this token belongs to. A bulk
+		// revoke that committed in between advanced the generation and
+		// already invalidated the leaked family; the sessions it left are
+		// legitimate and survive.
 		s.markRefreshTokenReuse(ctx, refreshTokenString, userID)
-		s.revokeAllSessionsForReuse(ctx, userID)
+		s.revokeAllSessionsForReuse(ctx, userID, issuedGeneration)
 		logger.Warnf(ctx, "Refresh token reuse detected for user %s; all sessions revoked", userID)
 		return "", "", errors.New("refresh token reuse detected")
 	}
@@ -1848,22 +2109,100 @@ func (s *userService) RefreshToken(
 	// session down.
 	marked, markErr := s.tokenRepo.RefreshTokenReuseMarked(ctx, refreshTokenString)
 	if markErr != nil {
-		s.revokeAllSessionsForReuse(ctx, userID)
+		// The replay state is unknown: fail closed on this pair and tear the
+		// account down only if it is still in this rotation's generation.
+		s.revokeMintedPair(ctx, accessToken, newRefreshToken)
+		s.revokeAllSessionsForReuse(ctx, userID, issuedGeneration)
 		return "", "", fmt.Errorf("check refresh token reuse: %w", markErr)
 	}
 	if marked {
-		s.revokeAllSessionsForReuse(ctx, userID)
+		// The rotation that detected the replay already tore the account
+		// down; this pair may have been inserted after that revoke's
+		// snapshot, so it must not survive. Tear the account down again only
+		// while the generation still matches — a bulk revoke that moved it
+		// on has already invalidated this pair, and its newer sessions are
+		// legitimate.
+		s.revokeMintedPair(ctx, accessToken, newRefreshToken)
+		s.revokeAllSessionsForReuse(ctx, userID, issuedGeneration)
 		logger.Warnf(ctx, "Refresh token reuse detected for user %s during rotation; minted session revoked", userID)
 		return "", "", errors.New("refresh token reuse detected")
+	}
+	// Close the generation race the same way: a bulk revoke that ran while
+	// this rotation was minting bumps the generation. The pair just minted
+	// carries the pre-bump generation, so validation would reject it; catch
+	// it here so the caller gets an error instead of a dead pair. Only the
+	// pair minted by THIS call is revoked — sessions established after the
+	// bulk revocation are legitimate and must survive.
+	currentUser, genErr := s.userRepo.GetUserByID(ctx, userID)
+	if genErr != nil {
+		s.revokeMintedPair(ctx, accessToken, newRefreshToken)
+		return "", "", fmt.Errorf("check session generation: %w", genErr)
+	}
+	if currentUser == nil || currentUser.SessionsGeneration != issuedGeneration {
+		s.revokeMintedPair(ctx, accessToken, newRefreshToken)
+		logger.Warnf(ctx, "session generation changed for user %s during rotation; minted session revoked", userID)
+		return "", "", errors.New("sessions were invalidated during refresh")
 	}
 	return accessToken, newRefreshToken, nil
 }
 
+// refreshTokenPredatesGeneration reports whether the token was minted
+// before the user's current session generation, i.e. it was swept by a
+// bulk revoke rather than replayed within the live generation. A failed
+// generation read reports false: the conditional teardown that follows
+// re-checks the generation atomically inside its transaction, so proceeding
+// is safe and a transient read failure cannot be exploited to keep a
+// replayed token in circulation. gone=true reports that the account itself
+// no longer exists: there is no live session to tear down and the
+// conditional update would be a guaranteed no-op, so the caller rejects
+// without the replay bookkeeping (and without error-log noise on every
+// presentation of a deleted account's token).
+func (s *userService) refreshTokenPredatesGeneration(
+	ctx context.Context, userID string, tokenGeneration int64,
+) (stale, gone bool) {
+	user, err := s.userRepo.GetUserByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			return false, true
+		}
+		logger.Errorf(ctx, "refresh token generation check failed for user %s: %v", userID, err)
+		return false, false
+	}
+	if user == nil {
+		return false, true
+	}
+	return tokenGeneration < user.SessionsGeneration, false
+}
+
+// revokeMintedPair tears down the tokens a racing rotation just minted
+// without touching the rest of the account's sessions. Best-effort: the rows
+// carry the stale generation, so validation rejects them even when the
+// revocation write fails. The detached, bounded context keeps the cleanup
+// off the caller's cancellation while still capping a stalled write.
+func (s *userService) revokeMintedPair(ctx context.Context, tokens ...string) {
+	revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionCleanupTimeout)
+	defer cancel()
+	for _, token := range tokens {
+		if token == "" {
+			continue
+		}
+		if _, err := s.tokenRepo.RevokeTokenIfActive(revokeCtx, token); err != nil {
+			logger.Errorf(ctx, "failed to revoke a minted token during rotation cleanup: %v", err)
+		}
+	}
+}
+
 // markRefreshTokenReuse flags a replayed token before the bulk revoke. A
 // failure is logged rather than surfaced: the caller is rejected either way
-// and the bulk revoke still runs.
+// and the bulk revoke still runs. The detached, bounded context keeps the
+// cleanup off the caller's cancellation while still capping a stalled
+// write — this mark is the first write of the teardown sequence, so an
+// unbounded write here would block the request goroutine on a dead
+// connection before the revoke even starts.
 func (s *userService) markRefreshTokenReuse(ctx context.Context, tokenValue, userID string) {
-	if err := s.tokenRepo.MarkRefreshTokenReuse(context.WithoutCancel(ctx), tokenValue); err != nil {
+	markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionCleanupTimeout)
+	defer cancel()
+	if err := s.tokenRepo.MarkRefreshTokenReuse(markCtx, tokenValue); err != nil {
 		logger.Errorf(ctx,
 			"refresh token reuse detected for user %s but the reuse mark could not be written: %v",
 			userID, err)
@@ -1871,27 +2210,102 @@ func (s *userService) markRefreshTokenReuse(ctx context.Context, tokenValue, use
 }
 
 // revokeAllSessionsForReuse tears down every session of a user whose refresh
-// token was replayed. A failure is logged rather than surfaced: the caller is
-// already being rejected, and the rejection must not turn into a retryable
-// error that keeps the leaked token in circulation.
-func (s *userService) revokeAllSessionsForReuse(ctx context.Context, userID string) {
-	if err := s.tokenRepo.RevokeTokensByUserID(context.WithoutCancel(ctx), userID); err != nil {
+// token was replayed, but only while the account is still in the generation
+// the replay belongs to: the check and the bump share one transaction, so a
+// concurrent bulk revoke that already advanced the generation makes this a
+// no-op. That bulk revoke invalidated the whole leaked family on its own,
+// and the sessions established after it carry the newer generation and must
+// survive. A failure is logged rather than surfaced: the caller is already
+// being rejected, and the rejection must not turn into a retryable error
+// that keeps the leaked token in circulation.
+func (s *userService) revokeAllSessionsForReuse(ctx context.Context, userID string, expectedGeneration int64) {
+	revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionCleanupTimeout)
+	defer cancel()
+	revoked, err := s.tokenRepo.RevokeTokensByUserIDIfGeneration(revokeCtx, userID, expectedGeneration)
+	if err != nil {
 		logger.Errorf(ctx,
 			"Refresh token reuse detected for user %s and session revocation failed: %v",
 			userID, err)
+		return
 	}
+	if !revoked {
+		logger.Warnf(ctx,
+			"Refresh token reuse detected for user %s but the session generation had moved on; teardown skipped",
+			userID)
+	}
+}
+
+// takeoverBumpGeneration advances the user's session generation by one
+// (revoking all outstanding tokens in the same transaction) and returns the
+// new generation. Used by session-takeover sign-ins: the client is signing in
+// over a logout whose outcome it never observed, so that logout request may
+// still be in flight. Moving the generation on makes the late logout — fenced
+// on the generation it was issued under — a no-op, while the pair minted
+// afterwards carries the new generation and survives it. A failed bump fails
+// the sign-in: minting over a live revoke would hand out a pair the racing
+// logout can still destroy.
+func (s *userService) takeoverBumpGeneration(ctx context.Context, userID string) (int64, error) {
+	if err := s.tokenRepo.RevokeTokensByUserID(ctx, userID); err != nil {
+		return 0, fmt.Errorf("session takeover generation bump: %w", err)
+	}
+	// The bumped value lives in the database; a failed re-read fails closed.
+	user, err := s.userRepo.GetUserByID(ctx, userID)
+	if err != nil || user == nil {
+		return 0, fmt.Errorf("session takeover generation re-read: %v", err)
+	}
+	return user.SessionsGeneration, nil
 }
 
 // Logout invalidates every outstanding session for the user identified by
 // the presented JWT. Access and refresh tokens are both accepted so clients
 // can end the session without refreshing first; expired tokens are allowed
 // so logout still works after the access token TTL.
-func (s *userService) Logout(ctx context.Context, tokenString string) error {
-	userID, err := userIDFromSignedToken(tokenString)
+//
+// The returned bool reports whether a revocation actually happened: the
+// handler uses it to keep trying remaining credentials when one is a fenced
+// no-op. An infra failure is returned as the error; nil error with
+// revoked=false means "this credential had nothing to revoke".
+//
+// The revocation is fenced on the presented token's session generation: it
+// bumps and revokes only while the account is still in the generation the
+// token was minted under. A logout request that arrives after the generation
+// moved on — because a takeover sign-in advanced it (see
+// takeoverBumpGeneration), or because another bulk revoke already ended that
+// family — must not tear down the sessions established since; those belong
+// to a newer family and the old logout has nothing left to revoke.
+//
+// A token without the generation claim (minted before migration 000144) is
+// fenced on the generation persisted on its token row, not on 0: the claim
+// default of 0 would make a valid family look like the legacy one and turn
+// a revocable logout into a silent no-op. A missing row means the value is
+// not a live token of ours, so it is reported as invalid.
+func (s *userService) Logout(ctx context.Context, tokenString string) (bool, error) {
+	userID, generation, hasClaim, err := userIDAndGenerationFromSignedToken(tokenString)
 	if err != nil {
-		return err
+		// ErrInvalidAuthToken means the value is not a token of ours at all;
+		// the handler treats it as "nothing to revoke", not as a failure.
+		return false, err
 	}
-	return s.tokenRepo.RevokeTokensByUserID(ctx, userID)
+	if !hasClaim {
+		row, rowErr := s.tokenRepo.GetTokenByValue(ctx, tokenString)
+		if rowErr != nil {
+			if errors.Is(rowErr, apprepo.ErrTokenNotFound) {
+				return false, fmt.Errorf("%w: token row not found", ErrInvalidAuthToken)
+			}
+			return false, rowErr
+		}
+		generation = row.Generation
+	}
+	revoked, err := s.tokenRepo.RevokeTokensByUserIDIfGeneration(ctx, userID, generation)
+	if err != nil {
+		return false, err
+	}
+	if !revoked {
+		logger.Infof(ctx,
+			"logout for user %s presented a token from session generation %d that has since moved on; nothing to revoke",
+			userID, generation)
+	}
+	return revoked, nil
 }
 
 // RevokeToken revokes a token

@@ -143,6 +143,20 @@ var contextCloneAcrossDetach = map[ContextKey]bool{
 	// The authenticated MCP endpoint. Read only by the MCP tool handlers on
 	// the request context that authenticated it.
 	MCPEndpointContextKey: false,
+	// How the session credential arrived on this request (bearer vs cookie).
+	// Only read by handlers that decide whether to echo tokens in a response
+	// body; detached work never writes a login response.
+	AuthTransportContextKey: false,
+	// One sign-in request's takeover mark. Consumed synchronously by the
+	// token-minting call it decorates; detached work never mints a session,
+	// and inheriting it would let background work bump the user's session
+	// generation (signing the user out everywhere).
+	SessionTakeoverContextKey: false,
+	// One upload's idempotency key. Consumed synchronously by the knowledge
+	// create path (the replay lookup); the parse job it enqueues must not
+	// inherit it, or a detached retry could mistake itself for a replay of
+	// the request that queued it.
+	UploadOperationIDContextKey: false,
 }
 
 // ContextKeysClonedAcrossDetach returns the keys logger.CloneContext carries

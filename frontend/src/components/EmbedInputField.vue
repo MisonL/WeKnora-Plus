@@ -323,7 +323,7 @@ onUnmounted(() => {
       box-shadow: none;
       background: transparent;
       padding: 14px 16px 52px;
-      font-size: var(--app-text-base);
+      font-size: var(--app-text-xl);
       line-height: 1.5;
       resize: none;
     }

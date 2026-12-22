@@ -20,7 +20,7 @@ func TestGenerateTokensSameSecondAreUnique(t *testing.T) {
 		}},
 		tokenRepo: tokenRepo,
 	}
-	user := &types.User{ID: "user-1", Email: "alice@example.com", TenantID: 1}
+	user := &types.User{ID: "user-1", Email: "alice@example.com", TenantID: 1, IsActive: true}
 
 	access1, refresh1, err := svc.generateTokensForTenant(context.Background(), user, 1)
 	if err != nil {

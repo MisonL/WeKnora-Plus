@@ -142,6 +142,8 @@ function showBadge(item: SettingsModalNavItem): boolean {
     max-width: 1080px;
     height: 780px;
     max-height: calc(100vh - 40px);
+    /* Mobile address bars shrink the usable height; dvh wins where supported */
+    max-height: calc(100dvh - 40px);
     background: var(--td-bg-color-container);
     border-radius: var(--app-radius-xl);
     box-shadow: var(--td-shadow-3);

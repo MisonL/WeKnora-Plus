@@ -478,3 +478,18 @@ func LanguageLocaleName(locale string) string {
 		return locale
 	}
 }
+
+// mailTestContextKey marks a request as an operator-triggered test so mails
+// produced from it carry a test marker in the subject.
+type mailTestContextKey struct{}
+
+// WithMailTest marks ctx as an operator-triggered test mail request.
+func WithMailTest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, mailTestContextKey{}, true)
+}
+
+// MailTestFromContext reports whether ctx was marked as a test mail request.
+func MailTestFromContext(ctx context.Context) bool {
+	v, ok := ctx.Value(mailTestContextKey{}).(bool)
+	return ok && v
+}

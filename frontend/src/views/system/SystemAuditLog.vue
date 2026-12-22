@@ -317,10 +317,10 @@ function auditTargetKey(row: AuditLog): string {
     || row.action === 'system.user_password_reset'
   ) {
     if (!details) return row.target_user_id ? row.target_user_id.slice(0, 8) : ''
+    // The audit trail identifies the account by user id and username; an
+    // address is personal data and is never stored in the details payload.
     const name = typeof details.target_username === 'string' ? details.target_username : ''
-    const mail = typeof details.target_email === 'string' ? details.target_email : ''
-    if (name && mail) return `${name} (${mail})`
-    return name || mail || (row.target_user_id ? row.target_user_id.slice(0, 8) : '')
+    return name || (row.target_user_id ? row.target_user_id.slice(0, 8) : '')
   }
   if (
     row.action === 'system.queue_task_retried'

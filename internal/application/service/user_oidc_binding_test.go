@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -102,9 +103,14 @@ func (r *oidcBindingRepo) UpdateUserPreferencesOnly(
 	return nil
 }
 
-func (r *oidcBindingRepo) UpdateUserTenantID(context.Context, string, uint64) error     { return nil }
+func (r *oidcBindingRepo) UpdateUserTenantID(context.Context, string, uint64) error { return nil }
+
 func (r *oidcBindingRepo) UpdateUserPasswordHash(context.Context, string, string) error { return nil }
-func (r *oidcBindingRepo) UpdateUserSystemAdmin(context.Context, string, bool) error    { return nil }
+
+func (r *oidcBindingRepo) ResetPasswordHashAndRevoke(context.Context, string, string, time.Time) error {
+	return nil
+}
+func (r *oidcBindingRepo) UpdateUserSystemAdmin(context.Context, string, bool) error { return nil }
 
 func (r *oidcBindingRepo) DeleteUser(context.Context, string) error { return nil }
 

@@ -3,6 +3,8 @@ package repository
 import (
 	"context"
 	"errors"
+	"math"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -38,12 +40,54 @@ func (r *tenantAPIKeyRepository) GetAPIKeyByHash(ctx context.Context, hash strin
 	return &key, nil
 }
 
+func (r *tenantAPIKeyRepository) GetAPIKeyByID(
+	ctx context.Context, tenantID uint64, id uint64,
+) (*types.TenantAPIKey, error) {
+	var key types.TenantAPIKey
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ? AND revoked_at IS NULL", id, tenantID).
+		First(&key).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrTenantAPIKeyNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &key, nil
+}
+
 func (r *tenantAPIKeyRepository) ListAPIKeys(ctx context.Context, tenantID uint64) ([]*types.TenantAPIKey, error) {
 	var keys []*types.TenantAPIKey
 	err := r.db.WithContext(ctx).
 		Where("tenant_id = ? AND revoked_at IS NULL", tenantID).
 		Order("created_at DESC").
 		Find(&keys).Error
+	return keys, err
+}
+
+// ListAPIKeysPage returns up to limit live workspace-scoped keys with an id
+// below afterID (0 starts from the newest), ordered by id descending. The
+// primary key is immutable and unique, so walking with the last returned id as
+// the next cursor is a keyset page: a key inserted or revoked between two page
+// requests can neither repeat a row the operator already saw nor shift a
+// still-live row out of the next page, which offset paging cannot guarantee on
+// a mutable table.
+func (r *tenantAPIKeyRepository) ListAPIKeysPage(
+	ctx context.Context, afterID uint64, limit int,
+) ([]*types.TenantAPIKey, error) {
+	// Ids are signed BIGINT columns: a cursor above that domain cannot name a
+	// row, and database/sql refuses to bind a uint64 with the high bit set, so
+	// treat it as "start from the newest" rather than let the query fail.
+	if afterID > math.MaxInt64 {
+		afterID = 0
+	}
+	query := r.db.WithContext(ctx).
+		Where("scope_type = ? AND revoked_at IS NULL", types.APIKeyScopeTenant)
+	if afterID > 0 {
+		query = query.Where("id < ?", afterID)
+	}
+	var keys []*types.TenantAPIKey
+	err := query.Order("id DESC").Limit(limit).Find(&keys).Error
 	return keys, err
 }
 
@@ -66,11 +110,14 @@ func (r *tenantAPIKeyRepository) UpdateAPIKey(
 		Where("id = ? AND tenant_id = ? AND scope_type = ? AND revoked_at IS NULL",
 			id, tenantID, types.APIKeyScopeTenant).
 		Updates(map[string]any{
-			"name":               update.Name,
-			"full_access":        update.FullAccess,
-			"knowledge_base_ids": update.KnowledgeBaseIDs,
-			"capabilities":       update.Capabilities,
-			"expires_at":         update.ExpiresAt,
+			"name":                  update.Name,
+			"full_access":           update.FullAccess,
+			"knowledge_base_ids":    update.KnowledgeBaseIDs,
+			"capabilities":          update.Capabilities,
+			"agent_id":              strings.TrimSpace(update.AgentID),
+			"rate_limit_per_minute": update.RateLimitPerMinute,
+			"daily_quota":           update.DailyQuota,
+			"expires_at":            update.ExpiresAt,
 		})
 	if res.Error != nil {
 		return nil, res.Error
@@ -89,6 +136,32 @@ func (r *tenantAPIKeyRepository) UpdateAPIKey(
 		return nil, err
 	}
 	return &updatedKey, nil
+}
+
+// RotateAPIKey inserts the replacement row and revokes oldID in a single
+// transaction. Either both changes commit or neither does, so a process
+// crash or database error between the two writes cannot leave two live
+// secrets active.
+func (r *tenantAPIKeyRepository) RotateAPIKey(
+	ctx context.Context, tenantID uint64, oldID uint64, replacement *types.TenantAPIKey,
+) error {
+	now := time.Now().UTC()
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(replacement).Error; err != nil {
+			return err
+		}
+		res := tx.Model(&types.TenantAPIKey{}).
+			Where("id = ? AND tenant_id = ? AND scope_type = ? AND revoked_at IS NULL",
+				oldID, tenantID, types.APIKeyScopeTenant).
+			Update("revoked_at", &now)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrTenantAPIKeyNotFound
+		}
+		return nil
+	})
 }
 
 func (r *tenantAPIKeyRepository) RevokeAPIKey(ctx context.Context, tenantID uint64, id uint64) error {

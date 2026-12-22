@@ -112,6 +112,13 @@ func (c *AuthConfig) IsInviteOnly() bool {
 #### 密码注册 / 登录 {#_2-2-密码注册-登录}
 
 - `POST /auth/register`：`{username(2-50), email, password}`；按 `DefaultTenantMode` 决定是否自动创建个人租户（`TenantProvisioningCreatePersonal` / `TenantProvisioningTenantless`）。
+- 系统管理员可以在「系统设置 → 访问控制」启用 `auth.registration_otp`。启用后，自助注册与邀请注册都必须携带邮箱验证码 `otp`，有效邀请链接不会代替邮箱所有权证明；关闭时 `otp` 字段被忽略，注册行为保持原样。管理员创建账号、初始化首个管理员、OIDC/CAS 登录、密码重置和租户切换不受影响。
+- `POST /auth/registration-code` 接受 `{email}`。格式有效的地址始终收到相同 HTTP 200 响应；已注册邮箱、域名不在白名单、注册已关闭、邮件未配置或触发限额时不会发送邮件。每个地址至少间隔 60 秒，每滚动小时最多 5 次。
+- 验证码为 6 位数字，10 分钟有效，最多尝试 5 次且只能使用一次。再次发送会立即让前一码失效。系统通过现有 SMTP 或企业微信应用邮箱通道发送验证码，邮件不可用时注册仍会要求有效验证码。
+- 验证码注册成功会将账号邮箱标记为已验证，因此同时启用 `auth.require_email_verification` 时不会再要求点击验证链接。
+- 验证码发送接口允许匿名调用，与注册、邀请注册共用公共认证限流桶。三条路由的访问日志仅保留请求元数据。
+- 首管理员使用 `bootstrap_token` 时，服务端验证配置邮箱、共享凭据及当前系统管理员数量后可跳过 OTP。错误或缺失的凭据继续正常校验验证码。bootstrap 继续原有邮箱链接验证流程。
+- 邀请注册先校验 OTP，再查询邀请码状态。错误或缺失 OTP 一律返回相同 400。有效 OTP 搭配无效或已撤销邀请时返回 410，成功创建账号时才消费 OTP。
 - `POST /auth/login`：`{email, password}`，返回 `LoginResponse{user, active_tenant, memberships[], token, refresh_token}`；激活租户按 `Preferences.LastActiveTenantID` 恢复。
 - 注册、邀请注册、修改密码及管理员设置新密码均执行统一密码策略：默认 8–32 位，至少字母和数字。`GET /auth/config` 返回当前的 complex_password_enabled；开启后还要求大小写字母和特殊字符。
 - 系统管理员可用 `auth.complex_password_enabled` 调整，未落库时回退 `WEKNORA_AUTH_COMPLEX_PASSWORD_ENABLED`。改变策略只约束之后创建或修改的密码，不强迫已有账号立即改密。
@@ -128,6 +135,7 @@ type registerByInviteRequest struct {
     Email    string `binding:"required,email"` // 注册者自填，与 token 不绑定
     Username string `binding:"required"`
     Password string `binding:"required"`       // 另经统一密码策略校验（8–32 位，含字母和数字）
+    OTP      string `json:"otp,omitempty"`      // auth.registration_otp 开启时必填
 }
 ```
 
@@ -484,6 +492,8 @@ sequenceDiagram
 | 配置项 | 取值 | 默认 | 作用 |
 | --- | --- | --- | --- |
 | `auth.registration_mode` | `self_serve` / `invite_register` / `invite_only` | `self_serve` | 密码注册模式（DB system_settings 可热改） |
+| `auth.registration_otp` | `true` / `false` | `false` | 自助注册与邀请注册是否必须验证邮箱验证码（系统设置保存后即时生效） |
+| `auth.new_device_verification` | `true` / `false` | `false` | 未信任设备密码登录时是否先邮件验证 6 位验证码（r43 起；要求出站邮件可用，邮件不可用时拒绝未信任设备即 fail-closed；对 Web、桌面壳与 CLI/SDK 的 `POST /auth/login` 全部生效，OIDC/CAS/桌面自动初始化/嵌入聊天不受影响；CLI 与 SDK 无法完成验证码步骤） |
 | `auth.default_tenant_mode` | `create_personal` / `tenantless` | `create_personal` | 新用户是否自动建个人租户 |
 | `tenant.enable_rbac` | `true` / `false` | `true` | RBAC 强制执行 / 仅日志模式 |
 | `JWT_SECRET`（环境变量） | 任意字符串 | 随机 32 字节 | JWT HMAC 密钥 |

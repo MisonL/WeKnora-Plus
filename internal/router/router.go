@@ -43,6 +43,8 @@ type RouterParams struct {
 	EvaluationService            interfaces.EvaluationService
 	KBShareService               interfaces.KBShareService
 	AgentShareService            interfaces.AgentShareService
+	KBPermissionService          interfaces.KBPermissionService
+	KBGrantHandler               *handler.KBGrantHandler
 	KBHandler                    *handler.KnowledgeBaseHandler
 	GraphSearchHandler           *handler.GraphSearchHandler
 	KnowledgeHandler             *handler.KnowledgeHandler
@@ -57,6 +59,7 @@ type RouterParams struct {
 	ChunkHandler                 *handler.ChunkHandler
 	SessionHandler               *session.Handler
 	MessageHandler               *handler.MessageHandler
+	ChannelSessionHandler        *handler.ChannelSessionHandler
 	MessageSuggestionHandler     *handler.MessageSuggestionHandler
 	ModelHandler                 *handler.ModelHandler
 	ModelCredentialsHandler      *handler.ModelCredentialsHandler
@@ -66,6 +69,7 @@ type RouterParams struct {
 	CredentialVaultHandler       *handler.CredentialVaultHandler
 	EvaluationHandler            *handler.EvaluationHandler
 	AuthHandler                  *handler.AuthHandler
+	PasswordResetHandler         *handler.PasswordResetHandler
 	InitializationHandler        *handler.InitializationHandler
 	SystemHandler                *handler.SystemHandler
 	MCPServiceHandler            *handler.MCPServiceHandler
@@ -122,28 +126,18 @@ func NewRouter(params RouterParams) *gin.Engine {
 	}
 
 	// CORS 中间件应放在最前面。
-	// 注意：通配符 AllowOrigins 下浏览器会拒绝一切带凭据（cookie）的跨域
-	// 请求（CORS 规范禁止 "*" 与 credentials 组合），因此 AllowCredentials
-	// 实际只对未来改为回显具体 Origin 时才生效；当前认证全部走显式的
-	// Authorization / X-API-Key 头，不依赖 ambient 凭据。若引入 cookie
-	// 认证，必须先把 AllowOrigins 换成受控清单。
-	r.Use(cors.New(cors.Config{
-		AllowOrigins: []string{"*"},
-		AllowMethods: []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowHeaders: []string{
-			"Origin", "Content-Type", "Accept", "Authorization", "X-API-Key", "X-Request-ID", "X-Tenant-ID",
-			"X-Embed-Session", "X-External-User-ID", "X-External-User-Token", "X-WeKnora-Desktop-Token",
-			// Streamable HTTP MCP clients running in a browser send these on
-			// the /mcp/:endpoint_id surface.
-			"MCP-Protocol-Version", "Mcp-Method", "Mcp-Name", "Mcp-Session-Id", "Last-Event-ID",
-		},
-		// Retry-After lets a browser client (the FAQ JSON path in particular)
-		// read the back-off the server sent with a 429; without it the header is
-		// invisible to cross-origin JavaScript and the front end has to guess.
-		ExposeHeaders:    []string{"Content-Length", "Access-Control-Allow-Origin", "Mcp-Session-Id", "Retry-After"},
-		AllowCredentials: true,
-		MaxAge:           12 * time.Hour,
-	}))
+	//
+	// AllowOrigins 保持通配符：跨源浏览器客户端（浏览器内 MCP 客户端等）靠
+	// 显式请求头（Authorization / X-API-Key / X-Embed-Session）认证，不依赖
+	// ambient 凭据。浏览器 Cookie 会话只在同源下工作：cookie 是 host-only +
+	// SameSite=Lax，跨站请求不会携带，服务端对带 cookie 的跨源不安全请求也
+	// 一律 403（requireBrowserOrigin）。因此这里必须
+	// AllowCredentials=false：CORS 规范禁止通配符与凭据组合（浏览器会拒绝
+	// `Access-Control-Allow-Origin: *` 携带凭据的响应），打开只会让配置看着
+	// 像支持跨源 cookie 而实际不工作。若将来要把 SPA 部署到另一个源，应改为
+	// 从部署配置读取受控 origin 清单并回显匹配的 origin，而不是在此打开
+	// AllowCredentials。
+	r.Use(cors.New(corsConfig()))
 
 	// 基础中间件（不需要认证）
 	r.Use(middleware.RequestID())
@@ -156,6 +150,13 @@ func NewRouter(params RouterParams) *gin.Engine {
 	r.GET("/health", func(c *gin.Context) {
 		c.JSON(200, gin.H{"status": "ok"})
 	})
+
+	// Anonymous component versions for jump-host/monitoring checks. Answers
+	// 404 unless SYSTEM_COMPONENTS_ANONYMOUS=true; never carries credentials
+	// or commit hashes (issue #3).
+	if params.SystemHandler != nil {
+		r.GET("/health/components", params.SystemHandler.GetAnonymousComponents)
+	}
 
 	// Swagger API 文档（仅在非生产环境下启用）
 	// 通过 GIN_MODE 环境变量判断：release 模式下禁用 Swagger
@@ -219,7 +220,19 @@ func NewRouter(params RouterParams) *gin.Engine {
 	r.Use(middleware.Auth(params.TenantService, params.UserService, params.TenantMemberService, params.TenantAPIKeyService, params.Config))
 
 	// 文件服务：统一代理本地/MinIO/COS/TOS存储后端（需要认证）
-	serveFilesWithResources(r, params.FileService, params.StorageBackendResolver, params.ResourceCatalog)
+	// One limiter instance is shared with /api/v1 below so a key's minute and
+	// daily budgets cover both surfaces (and the local fallback stays coherent).
+	apiKeyLimiters := middleware.NewAPIKeyRateLimiters(params.RedisClient)
+	// The API key management UI reads and resets the same limiter instance the
+	// throttle enforces, so displayed usage and resets match actual budgets.
+	if params.TenantHandler != nil {
+		params.TenantHandler.BindAPIKeyUsage(apiKeyLimiters)
+	}
+	if params.SystemHandler != nil {
+		params.SystemHandler.BindAPIKeyUsage(apiKeyLimiters)
+	}
+	serveFilesWithRateLimiter(r, params.FileService, params.StorageBackendResolver,
+		params.ResourceCatalog, apiKeyLimiters, params.RedisClient)
 
 	// Presigned file access: no auth required, signature-verified.
 	servePresignedFiles(r, params.TenantService, params.StorageBackendResolver)
@@ -258,6 +271,7 @@ func NewRouter(params RouterParams) *gin.Engine {
 			params.ChunkService,
 			params.KBShareService,
 			params.AgentShareService,
+			params.KBPermissionService,
 		)
 
 		// API-key gate: single authority for X-API-Key principals. Runs
@@ -266,11 +280,15 @@ func NewRouter(params RouterParams) *gin.Engine {
 		// apiKeyGroup helpers. Must be attached BEFORE the Register* calls
 		// so that sub-groups inherit it.
 		v1.Use(rbacGuards.apiKeyAuthorizer.Middleware())
+		// Per-key throttle runs after the gate so an operation the key may
+		// not perform never consumes its budget.
+		v1.Use(apiKeyLimiters.Middleware())
 
-		RegisterAuthRoutes(v1, params.AuthHandler, rbacGuards)
+		RegisterAuthRoutes(v1, params.AuthHandler, params.PasswordResetHandler, rbacGuards)
 		RegisterTenantRoutes(v1, params.TenantHandler, params.TenantMemberHandler, params.TenantInvitationHandler, params.AuditLogHandler, rbacGuards)
 		RegisterMyInvitationRoutes(v1, params.TenantInvitationHandler)
 		RegisterKnowledgeBaseRoutes(v1, params.KBHandler, rbacGuards)
+		RegisterKnowledgeGrantRoutes(v1, params.KBGrantHandler, rbacGuards)
 		RegisterImageAttrRoutes(v1, params.KBHandler, rbacGuards)
 		RegisterKnowledgeBaseActivityRoutes(v1, params.AuditLogHandler, rbacGuards)
 		// KB-scoped image proxy: lets tenants render images embedded in
@@ -311,6 +329,7 @@ func NewRouter(params RouterParams) *gin.Engine {
 		RegisterSessionRoutes(v1, params.SessionHandler, params.MessageSuggestionHandler, rbacGuards)
 		RegisterChatRoutes(v1, params.SessionHandler, rbacGuards)
 		RegisterMessageRoutes(v1, params.MessageHandler, rbacGuards)
+		RegisterChannelSessionRoutes(v1, params.ChannelSessionHandler, rbacGuards)
 		RegisterModelRoutes(v1, params.ModelHandler, params.ModelCredentialsHandler, rbacGuards)
 		RegisterSandboxConfigRoutes(v1, params.SandboxConfigHandler, params.SandboxSkillHandler, rbacGuards)
 		RegisterMyEnvVarRoutes(v1, params.MeEnvVarHandler)
@@ -355,6 +374,42 @@ func NewRouter(params RouterParams) *gin.Engine {
 	}
 
 	return r
+}
+
+// corsConfig builds the CORS policy.
+//
+// Origins stay wildcard because every cross-origin browser client authenticates
+// with an explicit header (Authorization / X-API-Key / X-Embed-Session), never
+// with ambient credentials. AllowCredentials therefore stays false: the CORS
+// specification forbids combining a wildcard origin with credentials (browsers
+// reject an `Access-Control-Allow-Origin: *` response to a credentialed
+// request), so enabling it would only look like cross-origin cookie support
+// while never working. The browser session cookie is host-only and SameSite=Lax
+// and the server rejects cross-origin cookie writes outright, so cookie
+// sessions are same-origin by construction.
+//
+// Deployments that host the SPA on another origin must serve it from that
+// origin's own host and proxy the API through it, or front the API with a
+// same-origin reverse proxy; a cross-origin cookie session is not a supported
+// topology.
+func corsConfig() cors.Config {
+	return cors.Config{
+		AllowOrigins: []string{"*"},
+		AllowMethods: []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+		AllowHeaders: []string{
+			"Origin", "Content-Type", "Accept", "Authorization", "X-API-Key", "X-Request-ID", "X-Tenant-ID",
+			"X-Embed-Session", "X-External-User-ID", "X-External-User-Token", "X-WeKnora-Desktop-Token",
+			// Streamable HTTP MCP clients running in a browser send these on
+			// the /mcp/:endpoint_id surface.
+			"MCP-Protocol-Version", "Mcp-Method", "Mcp-Name", "Mcp-Session-Id", "Last-Event-ID",
+		},
+		// Retry-After lets a browser client (the FAQ JSON path in particular)
+		// read the back-off the server sent with a 429; without it the header is
+		// invisible to cross-origin JavaScript and the front end has to guess.
+		ExposeHeaders:    []string{"Content-Length", "Access-Control-Allow-Origin", "Mcp-Session-Id", "Retry-After"},
+		AllowCredentials: false,
+		MaxAge:           12 * time.Hour,
+	}
 }
 
 // trustedProxies returns the proxy CIDRs/IPs whose X-Forwarded-For headers

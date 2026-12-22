@@ -249,6 +249,9 @@ export default {
     invalidCredentials: 'Неверное имя пользователя или пароль',
     tokenRefreshFailed: 'Не удалось обновить токен',
     pleaseRelogin: 'Пожалуйста, войдите снова',
+    oidcLoginFailed: 'Единый вход не удался. Повторите попытку',
+    oidcSessionEnded: 'Сеанс входа завершён. Войдите снова',
+    oidcUserInfoFailed: 'Не удалось загрузить сведения о пользователе. Повторите попытку',
     fileSizeExceeded: 'Размер файла не может превышать {size}МБ!',
     unsupportedFileType: 'Неподдерживаемый тип файла!',
     invalidFileType: 'Неверный тип файла!',
@@ -635,6 +638,7 @@ export default {
     }
   },
   menu: {
+    channelSessions: 'Сессии каналов',
     sessionInProgress: 'Диалог выполняется',
     sessionUnread: 'Новый ответ',
     knowledgeBase: 'База знаний',

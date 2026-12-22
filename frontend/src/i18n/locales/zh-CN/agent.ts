@@ -208,6 +208,12 @@ export default {
         q2: '怎样创建一把只能访问某个空间的 Key？',
         q3: '密钥泄露后要怎么立刻作废？'
       },
+      'storage-credentials': {
+        description: '我可以帮你读懂存储凭据的模式与刷新诊断，说明每种认证方式的含义。',
+        q1: '现在用的是哪种存储凭据模式？',
+        q2: '凭据还能用多久？最近刷新成功了吗？',
+        q3: '刷新失败或出现错误码时该看什么？'
+      },
       'system-audit-log': {
         description: '我可以帮你筛选审计记录、找出高风险操作，并说明日志保留多久。',
         q1: '最近有哪些高风险操作？',
@@ -1433,7 +1439,8 @@ export default {
           list_members: '查询当前空间成员'
         },
         system: {
-          get_info: '查询版本与系统信息'
+          get_info: '查询版本与系统信息',
+          get_components: '查询各组件版本'
         },
         web_search_provider: {
           list: '获取网络搜索服务列表',

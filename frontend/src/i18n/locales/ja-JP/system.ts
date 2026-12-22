@@ -106,6 +106,9 @@ export default {
     vectorStoreEngineDescription: '現在使用中のベクトルストアエンジン',
     graphDatabaseEngineLabel: 'グラフデータベースエンジン',
     graphDatabaseEngineDescription: '現在使用中のグラフデータベースエンジン',
+    licensesLabel: 'サードパーティライセンス',
+    licensesDescription: '本デプロイに同梱されるオープンソースコンポーネントのライセンス文書と NOTICE',
+    licensesLink: 'ライセンスと NOTICE を表示',
     unknown: '不明',
     messages: {
       fetchFailed: 'システム情報の取得に失敗しました',
@@ -121,6 +124,19 @@ export default {
       saveAnnouncement: '{label}を保存しました',
       badgeRequiresRestart: '再起動が必要',
       badgeSecret: 'シークレット',
+      secretPlaceholder: '保存済み。空欄のままにすると変更しません',
+      mailTest: {
+        title: 'テストメールを送信',
+        description: '現在の送信チャネル（SMTP または WeCom アプリメールボックス）でテストメールを送信します。送信メールが無効のままでも動作するため、先に設定を検証できます。',
+        placeholder: '宛先アドレス',
+        send: 'テスト送信',
+        success: 'テストメールを送信しました',
+        failure: '送信に失敗しました（分類: {category}）',
+        enabledOn: '送信メール: 有効',
+        enabledOff: '送信メール: 無効',
+        lastSuccess: '最終成功 {value}',
+        lastFailure: '最終失敗 {value}（{category}）'
+      },
       badgeHighRisk: '高リスク',
       badgeOverride: '上書き済み',
       badgeOverrideTooltip: 'この値は管理者によってデータベースに保存されており、環境変数と組み込みのデフォルト値を上書きしています。',
@@ -133,6 +149,14 @@ export default {
         tier3: '項目を環境変数の管理下に戻すには、その行の「リセット」ボタンをクリックしてください。'
       },
       sections: {
+        contact: {
+          title: 'WeCom 連絡先',
+          description: '「チャネルセッション」ページで WeCom チャネルの暗号化された身元をメンバー名に解決します。連絡先 API のみを呼び、会話アーカイブは使いません。未設定時は「メンバー…末尾4桁」と表示します。'
+        },
+        mail: {
+          title: '送信メール',
+          description: '招待・認証コード・パスワード再設定メールの送信チャネル（SMTP または WeCom アプリメールボックス）を設定します。シークレットは暗号化して保存され、保存後は表示されません。'
+        },
         access: {
           title: '登録とアクセス',
           description: '登録方法、パスワード要件、ワークスペース作成のルールを管理します。'
@@ -363,8 +387,39 @@ export default {
         }
       },
       keyLabels: {
+        wecom: {
+          contact: {
+            corp_id: 'WeCom CorpID',
+            secret: '連絡先アプリ Secret',
+            timeout_seconds: '連絡先解決タイムアウト（秒）'
+          }
+        },
+        mail: {
+          transport: '送信チャネル',
+          wecom: {
+            corp_id: 'WeCom CorpID',
+            agent_secret: 'WeCom アプリ Secret',
+            timeout_seconds: 'WeCom タイムアウト（秒）'
+          },
+          enabled: '送信メールを有効化',
+          rate_limit_per_domain_hour: '宛先ドメインごとの1時間あたり送信上限',
+          smtp: {
+            host: 'SMTP ホスト',
+            port: 'SMTP ポート',
+            security: '接続セキュリティモード',
+            username: 'SMTP ユーザー名',
+            password: 'SMTP パスワード',
+            from: '送信元アドレス',
+            from_name: '送信元表示名',
+            timeout_seconds: '送信タイムアウト（秒）'
+          }
+        },
         auth: {
+          allowed_email_domains: '登録可能なメールドメイン',
+          require_email_verification: 'メール確認を必須にする',
+          registration_otp: '登録メールコードを必須にする',
           registration_mode: '登録モード',
+          new_device_verification: "新しい端末のログイン確認",
           default_tenant_mode: 'デフォルトのワークスペース作成方式',
           complex_password_enabled: '複雑なパスワードを必須にする'
         },
@@ -395,7 +450,39 @@ export default {
         }
       },
       keyDescriptions: {
+        wecom: {
+          contact: {
+            corp_id: 'WeCom の企業 ID。空欄の場合は送信メール設定の WeCom CorpID を使用します。',
+            secret: '連絡先の読み取り権限があり、メンバーがアプリの可視範囲内にある WeCom 自社アプリの Secret。空欄の場合はメール設定の WeCom Secret を使用します。暗号化して保存され、再表示されません。',
+            timeout_seconds: '1 回の身元解決（トークン + 一括変換 + メンバー詳細）の合計タイムアウト。1〜60 秒。'
+          }
+        },
+        mail: {
+          transport: '送信メールのチャネル。smtp は下の SMTP 設定で送信し、wecom は WeCom アプリメールボックス API で送信します（mail.wecom.* の設定が必要。差出人はアプリのメールボックスアカウントで、SMTP は不要）。変更は即時反映されます。',
+          locale: '送信メールの言語。zh = 中国語、en = 英語（それ以外の値は英語として扱われます）。招待、パスワードリセット、メール認証、テストメールに適用されます。変更は新規送信メールにすぐ反映されます。',
+          wecom: {
+            corp_id: 'WeCom の企業 ID（マイ企業 → 企業情報の CorpID）。mail.transport=wecom のとき必須です。',
+            agent_secret: '自社アプリの secret（管理コンソール「コラボレーション → メール」で呼び出し可能なアプリに登録済みであること）。保存時に SYSTEM_AES_KEY で暗号化され、API・監査ログ・ログには表示されません。',
+            timeout_seconds: 'WeCom メール API の 1 回の送信（トークン更新を含む）の合計タイムアウト（秒、1〜120）。タイムアウトは timeout に分類されます。'
+          },
+          enabled: '招待・認証コード・パスワードリセットなどの非同期メールを有効にします。無効時は業務側が送信をスキップして理由を記録します。管理者のテスト送信はこのスイッチの影響を受けません。変更は即時反映されます。',
+          rate_limit_per_domain_hour: '同一宛先ドメインあたりの1時間の最大送信数。デプロイがスパム中継に悪用されるのを防ぎます。メモリ内カウントで、レプリカごとに集計します。',
+          smtp: {
+            host: 'SMTP サーバーのホスト名または IP。空欄は未設定を意味します。',
+            port: 'STARTTLS は通常 587、暗黙的 TLS（SSL）は 465、平文は 25 を使用します。',
+            security: 'starttls は平文接続を TLS に昇格（推奨）。ssl は接続時から TLS。plain は暗号化せず、信頼できる内部中継専用です。',
+            username: 'SMTP 認証のユーザー名。匿名中継の場合は空欄にします。',
+            password: 'SMTP 認証のパスワード。保存時に SYSTEM_AES_KEY で暗号化され、API・監査ログ・ログには表示されません。',
+            from: '送信元アドレス。SMTP エンベロープの MAIL FROM にも使用されます。多くのプロバイダーは認証アカウントと同一ドメインを要求します。',
+            from_name: '送信元の表示名（任意）。',
+            timeout_seconds: '1 回の SMTP 接続と送信の合計タイムアウト（秒、1〜120）。'
+          }
+        },
         auth: {
+          allowed_email_domains: '登録メールドメインの許可リスト。空の場合は制限なし。example.com を登録すると、そのドメインのメールだけがセルフ登録または招待リンク経由で登録できます。完全一致です（サブドメインは自動的に含まれないため、必要なものは個別に列挙してください。先頭の {\'@\'} は任意）。管理者によるユーザー作成と OIDC ログインには影響しません。保存後すぐに反映されます。',
+          require_email_verification: '登録後にメールアドレスの確認を完了しないとログインできないようにします。メールチャネル（mail.enabled）が有効な場合のみ機能します。管理者が作成したアカウントとアップグレード前に存在したアカウントは対象外です。保存後すぐに反映されます。 auth.registration_otp で確認済みのアカウントは、再度確認リンクをクリックする必要がありません。',
+          registration_otp: 'セルフ登録と招待登録で使い捨てメールコードを必須にします。送信にはメールチャネル（mail.enabled）の有効化と設定が必要です。メールを利用できない間も登録はブロックされます。管理者が作成したアカウント、初期設定の最初の管理者、OIDC/CAS ログインは対象外です。コードによる確認は auth.require_email_verification も満たします。保存後すぐに反映されます。',
+          new_device_verification: "有効にすると、このアカウントが信頼していない端末からのパスワードログイン時に、6 桁の確認コードをメールで送信します（有効期限 10 分、最大 5 回まで試行可）。コードが確認できて初めてセッションを作成し、その端末を信頼します。信頼済みの端末は通常どおりログインできます。送信メールチャネル（mail.enabled）が必要で、メールが使えない間は未信頼の端末からのパスワードログインが拒否されます（信頼済み端末は影響を受けません）。OIDC/CAS ログインとデスクトップの自動初期化は対象外です。初めて有効にした時点では信頼済みの端末はないため、各ブラウザで一度ずつ確認が必要です。デスクトップシェルは端末を永続的に記憶できないため、パスワードログインのたびに確認コードが必要です。コマンドラインと SDK クライアントは確認コードの手順を完了できません。保存後すぐに反映されます。",
           registration_mode: '登録モード。公開登録では誰でもアカウントを作成できます。招待登録には有効な招待リンクが必要です。登録禁止でも既存アカウントは招待を承諾できます。保存後すぐに反映されます。',
           default_tenant_mode: '公開登録後のワークスペース作成方式です。create_personalはオーナー権限のワークスペースを作成し、tenantlessはアカウントのみを作成して、ユーザが招待を承諾するかワークスペースを作成するまで待ちます。新規ユーザにのみ適用されます。',
           complex_password_enabled: '複雑なパスワードを必須にするかどうかです。有効にすると、パスワードに大文字・小文字・数字・特殊文字を含める必要があります。変更はすぐに反映され、新規登録ユーザおよび新たなパスワード変更・リセットにのみ適用されます。特殊文字は{specialChars}です'
@@ -427,6 +514,23 @@ export default {
         }
       },
       enumLabels: {
+        mail: {
+          transport: {
+            smtp: 'SMTP',
+            wecom: 'WeCom アプリメールボックス'
+          },
+          locale: {
+            zh: '中文',
+            en: 'English'
+          },
+          smtp: {
+            security: {
+              starttls: 'STARTTLS（推奨）',
+              ssl: '暗黙的 TLS（SSL）',
+              plain: '平文（信頼できる中継のみ）'
+            }
+          }
+        },
         auth: {
           registration_mode: {
             self_serve: 'セルフサービス（誰でも登録可能）',

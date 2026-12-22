@@ -10,6 +10,7 @@ import { MessagePlugin } from 'tdesign-vue-next'
 import i18n from '@/i18n'
 import { normalizeSettingsSection } from '@/config/settingsRoute'
 import { isToolboxSection, toolboxLocation } from '@/config/toolbox'
+import { extractCASJWTFromHash } from '@/utils/casHash'
 
 /** Lite /桌面 WebView 硬刷新时可能只打开 `/`，用 session 记住上次页面以便恢复 */
 const LITE_LAST_PATH_KEY = 'weknora_lite_last_path'
@@ -42,6 +43,15 @@ function hasPendingOIDCCallback() {
   return hash.includes('oidc_result=') || hash.includes('oidc_error=')
 }
 
+// A CAS JWT rides in the /login fragment and is consumed by the login view.
+// A signed-in visitor following an SSO link must still reach that view: the
+// "already logged in, leave /login" shortcut would otherwise discard the
+// ticket before it is exchanged.
+function hasPendingCASFragment(hash: string | undefined) {
+  if (!hash) return false
+  return extractCASJWTFromHash(hash) !== null && extractCASJWTFromHash(hash) !== ''
+}
+
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
@@ -65,6 +75,30 @@ const router = createRouter({
       // that would duplicate the OIDC / language-switch / styling
       // surface for one extra field.
       component: () => import("../views/auth/Login.vue"),
+      meta: { requiresAuth: false, requiresInit: false }
+    },
+    {
+      // Self-service password reset. The request page is always reachable;
+      // the reset page requires ?token=, which the backend validates and
+      // consumes single-use. Both stay anonymous.
+      path: "/forgot-password",
+      name: "forgotPassword",
+      component: () => import("../views/auth/ForgotPassword.vue"),
+      meta: { requiresAuth: false, requiresInit: false }
+    },
+    {
+      path: "/reset-password",
+      name: "resetPassword",
+      component: () => import("../views/auth/ResetPassword.vue"),
+      meta: { requiresAuth: false, requiresInit: false }
+    },
+    {
+      // Email-ownership confirmation landing page. The backend redeems the
+      // single-use token carried in ?token=; the page itself requires no
+      // session.
+      path: "/verify-email",
+      name: "verifyEmail",
+      component: () => import("../views/auth/VerifyEmail.vue"),
       meta: { requiresAuth: false, requiresInit: false }
     },
     {
@@ -143,6 +177,12 @@ const router = createRouter({
           name: "toolbox",
           component: () => import("../views/toolbox/Toolbox.vue"),
           meta: { requiresInit: true, requiresAuth: true }
+        },
+        {
+          path: "channel-sessions",
+          name: "channelSessions",
+          component: () => import("../views/console/ChannelSessions.vue"),
+          meta: { requiresInit: true, requiresAuth: true },
         },
         {
           path: "automations/:automationId?",
@@ -239,13 +279,18 @@ const router = createRouter({
 // 持久化 auto-setup / login 返回的认证信息到 store
 function persistLoginResponse(authStore: ReturnType<typeof useAuthStore>, response: any) {
   const activeTenant = response.active_tenant || response.tenant
-  if (response.user && response.token) {
+  if (response.user) {
     const homeTenantId = response.user.tenant_id ?? activeTenant?.id ?? ''
     authStore.setUser(userInfoFromApi(response.user, homeTenantId))
-    authStore.setToken(response.token)
+    // Web login responses carry no tokens (the server wrote HttpOnly cookies);
+    // the desktop shell receives its Bearer pair in the body.
+    if (response.token) {
+      authStore.setToken(response.token)
+    }
     if (response.refresh_token) {
       authStore.setRefreshToken(response.refresh_token)
     }
+    authStore.activateSession()
     if (activeTenant) {
       authStore.setTenant({
         id: String(activeTenant.id) || '',
@@ -264,21 +309,10 @@ function persistLoginResponse(authStore: ReturnType<typeof useAuthStore>, respon
 }
 
 async function hydrateSessionFromToken(authStore: ReturnType<typeof useAuthStore>) {
-  const token = localStorage.getItem('weknora_token')
-  if (!token) return false
-
-  if (!authStore.token) {
-    authStore.setToken(token)
-  }
-
-  const storedRefreshToken = localStorage.getItem('weknora_refresh_token')
-  if (storedRefreshToken && !authStore.refreshToken) {
-    authStore.setRefreshToken(storedRefreshToken)
-  }
-
-  // /auth/me 的落库逻辑只在 auth store 里维护一份（user / tenant / memberships /
-  // capabilities），这里只负责先把 token 放进 store。请求本身与启动、侧栏共用去重。
-  return authStore.refreshFromAuthMe()
+  // Web sessions live in HttpOnly cookies; the store probes /auth/session
+  // (and upgrades any legacy localStorage session first) before loading
+  // /auth/me. Desktop Lite falls through to the auto-setup path below.
+  return authStore.hydrateSession()
 }
 
 let autoSetupAttempted = false
@@ -291,6 +325,13 @@ router.beforeEach(async (to, from, next) => {
   // OIDC 回跳登录结果依赖 App.vue 在挂载后消费 URL hash。
   // 如果这里先按“未登录”拦截到 /login，会导致回调结果没有机会落盘。
   if (hasPendingOIDCCallback()) {
+    next()
+    return
+  }
+
+  // Same rule for the CAS fragment: let the login view consume it before the
+  // signed-in redirect below can send the visitor away.
+  if (to.path === '/login' && hasPendingCASFragment(to.hash)) {
     next()
     return
   }
@@ -336,6 +377,15 @@ router.beforeEach(async (to, from, next) => {
 
   // 如果访问的是登录页面或初始化页面，直接放行
   if (to.meta.requiresAuth === false || to.meta.requiresInit === false) {
+    // 已持有 cookie 会话的用户打开登录页（刷新/书签）时直接送回平台；
+    // 带邀请 token 的落地页留给 Login.vue 自行兑换，不在这里跳走。
+    if (to.path === '/login' && !authStore.isLoggedIn && !to.query.token) {
+      const restored = await hydrateSessionFromToken(authStore)
+      if (restored) {
+        next(authStore.hasValidTenant ? '/platform/knowledge-bases' : '/onboarding/workspace')
+        return
+      }
+    }
     // 如果已登录用户访问登录页面，重定向到知识库列表页面
     if (to.path === '/login' && authStore.isLoggedIn) {
       next(authStore.hasValidTenant ? '/platform/knowledge-bases' : '/onboarding/workspace')

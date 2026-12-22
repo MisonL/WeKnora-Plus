@@ -17,6 +17,7 @@ import (
 //   - PUT   /:id          Owner+ (mutate tenant config)
 //   - DELETE /:id         Owner+ (also normally a CanAccessAllTenants op)
 //   - GET/POST/PUT/DELETE /:id/api-keys   Owner+ (scoped API key management)
+//   - POST   /:id/api-keys/:key_id/reset-usage  Owner+ (clear one key's rate-limit counters)
 //   - GET    /:id/members            Viewer+ (any member can see who else is in)
 //   - POST   /:id/members            Owner+ (only Owner can add new members)
 //   - PUT    /:id/members/:user_id   Owner+ (only Owner can change roles)
@@ -104,7 +105,9 @@ func RegisterTenantRoutes(
 			tenantByID.GET("/api-keys", g.Owner(), handler.ListAPIKeys)
 			tenantByID.POST("/api-keys", g.Owner(), handler.CreateAPIKey)
 			tenantByID.PUT("/api-keys/:key_id", g.Owner(), handler.UpdateAPIKey)
+			tenantByID.POST("/api-keys/:key_id/rotate", g.Owner(), handler.RotateAPIKey)
 			tenantByID.DELETE("/api-keys/:key_id", g.Owner(), handler.DeleteAPIKey)
+			tenantByID.POST("/api-keys/:key_id/reset-usage", g.Owner(), handler.ResetAPIKeyUsage)
 			tenantByID.GET("/api-principal-config", g.Owner(), handler.GetAPIPrincipalConfig)
 			tenantByID.PUT("/api-principal-config", g.Owner(), handler.UpdateAPIPrincipalConfig)
 			tenantByID.POST("/api-principal-test-token", g.Owner(), handler.CreateAPIPrincipalTestToken)
@@ -227,7 +230,12 @@ func RegisterMyCredentialVaultRoutes(r *gin.RouterGroup, h *handler.CredentialVa
 }
 
 // RegisterAuthRoutes registers authentication routes
-func RegisterAuthRoutes(r *gin.RouterGroup, handler *handler.AuthHandler, g *rbacGuards) {
+func RegisterAuthRoutes(
+	r *gin.RouterGroup,
+	handler *handler.AuthHandler,
+	resetHandler *handler.PasswordResetHandler,
+	g *rbacGuards,
+) {
 	// Share-link surfaces are unauthenticated and accept a plaintext
 	// token from the caller; rate-limit by IP to bound brute-force /
 	// enumeration / abuse traffic. Limiter is shared across these
@@ -237,12 +245,30 @@ func RegisterAuthRoutes(r *gin.RouterGroup, handler *handler.AuthHandler, g *rba
 	publicAuthRL := middleware.PublicAuthRateLimit()
 	r.POST("/auth/register", publicAuthRL, handler.Register)
 	r.POST("/auth/register-by-invite", publicAuthRL, handler.RegisterByInvite)
+	r.POST("/auth/registration-code", publicAuthRL, handler.RegistrationCode)
 	r.POST("/auth/invitations/lookup", publicAuthRL, handler.LookupInvitationByToken)
 	// /auth/login accepts a credential guess from an unauthenticated caller
 	// and is the classic password-spraying target. It has the same 30/min
 	// per-IP budget but an independent bucket: a flood of cheap invitation
 	// lookups must not lock legitimate users out of login.
 	r.POST("/auth/login", middleware.LoginRateLimit(), handler.Login)
+	// New-device secondary verification redeems the code issued by a password
+	// sign-in. It shares the login bucket: it is the same credential surface.
+	r.POST("/auth/login/verify", middleware.LoginRateLimit(), handler.VerifyLoginDevice)
+	// CAS JWT exchange: an external SSO presents a signed ticket instead of
+	// a password. Forged or replayed tickets are this endpoint's guess
+	// surface, so it shares the login bucket.
+	r.POST("/auth/cas/exchange", middleware.LoginRateLimit(), handler.ExchangeCASJWT)
+	// Self-service password reset. Both entries share the anonymous
+	// auth bucket; the service adds a per-address cap so the endpoint
+	// cannot be used to bombard one inbox.
+	r.POST("/auth/forgot-password", publicAuthRL, resetHandler.ForgotPassword)
+	r.POST("/auth/reset-password", publicAuthRL, resetHandler.ResetPassword)
+	// Email ownership verification (auth.require_email_verification). Both
+	// entries share the anonymous auth bucket; the service adds a
+	// per-address cap on resends and keeps every answer indistinguishable.
+	r.POST("/auth/verify-email", publicAuthRL, handler.VerifyEmail)
+	r.POST("/auth/resend-verification", publicAuthRL, handler.ResendVerification)
 	r.POST("/auth/auto-setup", handler.AutoSetup)
 	r.GET("/auth/config", handler.GetAuthConfig)
 	r.POST("/auth/switch-tenant", handler.SwitchTenant)
@@ -256,6 +282,10 @@ func RegisterAuthRoutes(r *gin.RouterGroup, handler *handler.AuthHandler, g *rba
 	// logout in the SPA -- i.e. a 429 there signs out every user behind it.
 	r.POST("/auth/refresh", middleware.RefreshRateLimit(), handler.RefreshToken)
 	r.GET("/auth/validate", handler.ValidateToken)
+	r.GET("/auth/session", handler.GetSessionStatus)
+	// Redeems the one-time id the OIDC redirect callback parks the session
+	// behind, so the SPA writes the cookies under its cross-tab lock.
+	r.POST("/auth/oidc/exchange", handler.ExchangeOIDCHandoff)
 	r.POST("/auth/logout", handler.Logout)
 	// auth/me returns only the caller's own identity/profile, so it is safe
 	// for any valid API key. Chat clients / MCP call it to discover "who am I";
@@ -267,13 +297,13 @@ func RegisterAuthRoutes(r *gin.RouterGroup, handler *handler.AuthHandler, g *rba
 
 // RegisterSystemRoutes registers system information routes
 //
-// Reads (GetSystemInfo / ListParserEngines / GetStorageEngineStatus)
-// are gated to Viewer+ — any tenant member can see "is the parser
-// reachable". The /*-check endpoints actively probe remote services with
-// tenant credentials without mutating process-global state, so they're
-// Admin+. ReconnectDocReader mutates the process-wide DocumentReader
-// singleton shared by all tenants, so it is restricted to SystemAdmin
-// JWT sessions and undeclared for API keys (default-deny).
+// Reads (GetSystemInfo / GetSystemComponents / ListParserEngines /
+// GetStorageEngineStatus) are gated to Viewer+ — any tenant member can see
+// "is the parser reachable". The /*-check endpoints actively probe remote
+// services with tenant credentials without mutating process-global state, so
+// they're Admin+. ReconnectDocReader mutates the process-wide DocumentReader
+// singleton shared by all tenants, so it is restricted to SystemAdmin JWT
+// sessions and undeclared for API keys (default-deny).
 func RegisterSystemRoutes(
 	r *gin.RouterGroup,
 	handler *handler.SystemHandler,
@@ -293,6 +323,7 @@ func RegisterSystemRoutes(
 	{
 		systemRoutes.With(apiKeyAny()).GET("/capabilities", g.Viewer(), handler.GetDeploymentCapabilities)
 		systemRoutes.GET("/info", g.Viewer(), handler.GetSystemInfo)
+		systemRoutes.GET("/components", g.Viewer(), handler.GetSystemComponents)
 		systemRoutes.GET("/parser-engines", g.Viewer(), handler.ListParserEngines)
 		systemRoutes.POST("/parser-engines/check", g.Admin(), handler.CheckParserEngines)
 		systemRoutes.GET("/storage-engine-status", g.Viewer(), handler.GetStorageEngineStatus)
@@ -344,6 +375,9 @@ func RegisterSystemAdminRoutes(
 		adminRoutes.GET("/api-keys", handler.ListPlatformAPIKeys)
 		adminRoutes.POST("/api-keys", handler.CreatePlatformAPIKey)
 		adminRoutes.DELETE("/api-keys/:key_id", handler.DeletePlatformAPIKey)
+		// Read-only cross-workspace overview of tenant API key limits and live
+		// usage. The mutating twin (reset) stays on the tenant Owner+ surface.
+		adminRoutes.GET("/api-key-usage", handler.ListTenantAPIKeyUsage)
 
 		adminRoutes.GET("/settings-summary", handler.ListSystemSettingSummaries)
 
@@ -367,6 +401,15 @@ func RegisterSystemAdminRoutes(
 			apiKeyPlatform(types.APIKeyCapabilitySystemSettingsManage), handler.UpdateSystemSetting)
 		g.apiKeyRoute(adminRoutes, http.MethodDelete, "/settings/:key",
 			apiKeyPlatform(types.APIKeyCapabilitySystemSettingsManage), handler.ResetSystemSetting)
+
+		// Outbound mail (issue #14): the test send runs synchronously so the
+		// operator gets the classified SMTP failure immediately; the status
+		// row feeds the settings page's "last result" line.
+		g.apiKeyRoute(adminRoutes, http.MethodPost, "/mail/test",
+			apiKeyPlatform(types.APIKeyCapabilitySystemSettingsManage), handler.SendTestMail)
+		g.apiKeyRoute(adminRoutes, http.MethodGet, "/mail/status",
+			apiKeyPlatform(types.APIKeyCapabilitySystemSettingsRead, types.APIKeyCapabilitySystemSettingsManage),
+			handler.GetMailStatus)
 
 		// Runtime operations: live asynq queue depths, safe task projections,
 		// and state-checked task actions for the SystemAdmin dashboard. Lite

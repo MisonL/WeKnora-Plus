@@ -231,6 +231,12 @@ export default {
         q2: 'How do I create a key that can only access one workspace?',
         q3: 'How do I revoke a leaked key immediately?'
       },
+      'storage-credentials': {
+        description: 'I can explain the storage credential mode and refresh diagnostics, and what each authentication mode means.',
+        q1: 'Which storage credential mode is in use?',
+        q2: 'How long until the credential expires, and did the last refresh succeed?',
+        q3: 'What should I check when a refresh fails or an error code appears?'
+      },
       'system-audit-log': {
         description: 'I can filter audit events, find risky actions, and say how long logs are kept.',
         q1: 'What high-risk actions happened recently?',
@@ -1435,7 +1441,8 @@ export default {
           list_members: 'List current workspace members'
         },
         system: {
-          get_info: 'Get version and system information'
+          get_info: 'Get version and system information',
+          get_components: 'Get component versions'
         },
         web_search_provider: {
           list: 'List web search providers',

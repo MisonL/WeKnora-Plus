@@ -457,6 +457,7 @@ func TestEmbedAuthHostAllowlist(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
 		name, method, target, origin, referer, fetchSite, forwardedProto string
+		remoteAddr                                                       string
 		sessionToken, emptyList                                          bool
 		want                                                             int
 	}{
@@ -499,6 +500,17 @@ func TestEmbedAuthHostAllowlist(t *testing.T) {
 			origin:         "https://b.example",
 			forwardedProto: "https",
 			want:           200,
+		},
+		{
+			// The app port may be published directly; a public peer must not
+			// be able to claim https through the header.
+			name:           "public peer cannot claim https via header",
+			method:         "POST",
+			target:         "http://b.example/api",
+			origin:         "https://b.example",
+			forwardedProto: "https",
+			remoteAddr:     "203.0.113.9:4444",
+			want:           403,
 		},
 		{
 			name:      "proxy rewrites authority",
@@ -586,6 +598,12 @@ func TestEmbedAuthHostAllowlist(t *testing.T) {
 			})
 			req := httptest.NewRequest(tc.method, tc.target, nil)
 			req.URL.Path = "/api/v1/embed/channel/config"
+			// Requests normally arrive through the host-level proxy on a
+			// private network hop; the public-peer case overrides this.
+			req.RemoteAddr = "10.0.0.5:34567"
+			if tc.remoteAddr != "" {
+				req.RemoteAddr = tc.remoteAddr
+			}
 			token := "em_test"
 			if tc.sessionToken {
 				token = "ems_test"

@@ -24,6 +24,42 @@ export async function deletePlatformAPIKey(keyId: number): Promise<{ success: bo
   return await del(`/api/v1/system/admin/api-keys/${keyId}`) as unknown as { success: boolean }
 }
 
+export interface TenantAPIKeyUsageOverviewItem {
+  tenant_id: number
+  tenant_name: string
+  id: number
+  name: string
+  rate_limit_per_minute: number
+  daily_quota: number
+  usage?: {
+    minute_used: number
+    daily_used: number
+  }
+  last_used_at?: string
+  expires_at?: string
+  created_at: string
+}
+
+export interface TenantAPIKeyUsageOverviewResponse {
+  success: boolean
+  data?: TenantAPIKeyUsageOverviewItem[]
+  has_more?: boolean
+  limit?: number
+  next_cursor?: number
+  message?: string
+}
+
+/** 跨空间只读查看各空间 API Key 的限额与当前窗口用量（SystemAdmin），按 id 游标分页（limit/after，继续翻页传上一页的 next_cursor）。 */
+export async function listTenantAPIKeyUsage(
+  params: { limit?: number; after?: number } = {},
+): Promise<TenantAPIKeyUsageOverviewResponse> {
+  const query = new URLSearchParams()
+  if (params.limit != null) query.set('limit', String(params.limit))
+  if (params.after != null) query.set('after', String(params.after))
+  const suffix = query.toString() ? `?${query.toString()}` : ''
+  return await get(`/api/v1/system/admin/api-key-usage${suffix}`) as unknown as TenantAPIKeyUsageOverviewResponse
+}
+
 export interface SystemInfo {
   version: string
   release_tag?: string
@@ -526,6 +562,38 @@ export async function updateSystemSetting(
  */
 export async function resetSystemSetting(key: string): Promise<void> {
   await del(`/api/v1/system/admin/settings/${encodeURIComponent(key)}`)
+}
+
+// ---- Outbound mail (issue #14) ----
+
+/** In-memory delivery state of this replica. */
+export interface MailStatus {
+  enabled: boolean
+  configured: boolean
+  last_success_at?: string
+  last_failure_at?: string
+  /** Classified failure category, not the server's raw reply. */
+  last_error?: string
+  sent_total: number
+  failed_total: number
+}
+
+export interface SendTestMailResult {
+  code: number
+  msg?: string
+  /** connect / tls / auth / protocol / timeout / config / rate_limited */
+  category?: string
+  error?: string
+}
+
+/** Send the localized SMTP test template synchronously. */
+export async function sendTestMail(to: string): Promise<SendTestMailResult> {
+  return await post('/api/v1/system/admin/mail/test', { to }) as unknown as SendTestMailResult
+}
+
+/** Latest delivery state of this replica (in-memory, resets on restart). */
+export async function getMailStatus(): Promise<MailStatus> {
+  return await get('/api/v1/system/admin/mail/status') as unknown as MailStatus
 }
 
 /**
@@ -1297,4 +1365,33 @@ export function steerConfigSkill(configId: string, skillId: string, payload: {
   expected_message_id: string; steer_id: string; content: string
 }) {
   return post(`/api/v1/sandbox-configs/${configId}/skills/${skillId}/guidance`, payload)
+}
+
+/** Non-sensitive scalars reported by GET /api/v1/system/admin/diagnostics/sts. */
+export interface STSDiagnosticsData {
+  now_unix: number
+  process_started_unix: number
+  auth_type: string
+  credential_mode: string
+  configured: boolean
+  last_success_unix: number
+  last_success_age_s: number
+  last_failure_unix: number
+  last_failure_age_s: number
+  refresh_success_total: number
+  refresh_failure_total: number
+  credential_expires_in_s: number
+  last_error_code: string
+  last_latency_ms: number
+}
+
+export interface STSDiagnosticsResponse {
+  code?: number
+  data?: STSDiagnosticsData
+  message?: string
+}
+
+/** 系统管理员查看存储凭据刷新诊断（只读，仅 SystemAdmin）。 */
+export async function getSTSDiagnostics(): Promise<STSDiagnosticsResponse> {
+  return await get('/api/v1/system/admin/diagnostics/sts') as unknown as STSDiagnosticsResponse
 }

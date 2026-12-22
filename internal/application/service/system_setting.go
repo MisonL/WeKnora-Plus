@@ -93,6 +93,11 @@ type settingSpec struct {
 	// (e.g. asynq worker pool size). The UI shows a restart badge; the
 	// service persists the flag on first write.
 	RequiresRestart bool
+	// Secret marks values that must never leave the process in plaintext:
+	// Update encrypts them with SYSTEM_AES_KEY before persisting, rows carry
+	// is_secret=true from the first write, Summarize hides them, and the
+	// audit trail records "***" instead of old/new values.
+	Secret bool
 }
 
 // registry pins the set of legal keys. Expanding it is a deliberate,
@@ -144,6 +149,178 @@ var registry = map[string]settingSpec{
 		Description: "注册模式。self_serve = 开放注册；invite_register = 仅持有效邀请链接的新用户可注册；" +
 			"invite_only = 禁止注册，邀请仅供已有账号加入空间。保存后立即生效。",
 	},
+	"auth.allowed_email_domains": {
+		Type:     "string_list",
+		EnvName:  "AUTH_ALLOWED_EMAIL_DOMAINS",
+		Default:  []string{},
+		Category: "auth",
+		Description: "注册邮箱域名白名单。为空表示不限制；填写 example.com 后，只有该域名的邮箱可以自助注册或通过邀请链接注册。" +
+			"精确匹配（不自动包含子域，需要时逐条列出；条目可带前导 @）。管理员创建用户与 OIDC 登录不受影响。保存后立即生效。",
+	},
+	"auth.registration_otp": {
+		Type:     "bool",
+		Default:  false,
+		Category: "auth",
+		Description: "是否要求自助注册与邀请注册先验证邮箱验证码。验证码只能在出站邮件通道（mail.enabled）已启用且配置可用时发送；" +
+			"启用后若邮件不可用，新注册仍会被拦截。管理员创建的账号、自动初始化的首个管理员及 OIDC/CAS 登录不受影响。" +
+			"通过验证码注册也会直接完成邮箱验证要求。保存后立即生效。",
+	},
+	"auth.new_device_verification": {
+		Type:     "bool",
+		EnvName:  "AUTH_NEW_DEVICE_VERIFICATION",
+		Default:  false,
+		Category: "auth",
+		Description: "新设备首次登录二次验证。开启后，密码登录来自本账号未信任的设备时，先向账号邮箱发送 6 位验证码" +
+			"（10 分钟有效、最多 5 次尝试），验证通过才签发会话并信任该设备；已信任设备与关闭开关时行为不变。" +
+			"要求出站邮件通道（mail.enabled）可用；邮件不可用时，未信任设备的密码登录会被拒绝（fail-closed），已信任设备不受影响。" +
+			"OIDC/CAS 与桌面自动初始化不走此检查。首次开启时尚无已信任设备，每个浏览器需各验证一次，桌面壳每次密码登录也需验证码（无法持久记住设备）；命令行与 SDK 客户端无法完成验证码步骤。保存后立即生效。",
+	},
+	// Outbound mail (issue #14). Values are read on every send, so edits
+	// take effect immediately. The password is a registry-declared secret:
+	// it is encrypted with SYSTEM_AES_KEY before it ever reaches the DB.
+	"mail.enabled": {
+		Type:        "bool",
+		EnvName:     "WEKNORA_MAIL_ENABLED",
+		Default:     false,
+		Category:    "mail",
+		Description: "是否启用出站邮件（邀请、验证码、密码重置等异步发送）。关闭时业务侧跳过发送并记录原因；管理员测试发送不受此开关限制，便于配置阶段自检。修改后立即生效。",
+	},
+	"mail.transport": {
+		Type:     "string",
+		EnvName:  "WEKNORA_MAIL_TRANSPORT",
+		Default:  "smtp",
+		Enum:     []string{"smtp", "wecom"},
+		Category: "mail",
+		Description: "出站邮件通道。smtp = 使用下方 SMTP 配置发送；" +
+			"wecom = 通过企业微信应用邮箱接口发送（需配置 mail.wecom.*，" +
+			"发件人为应用邮箱账号，无需 SMTP）。修改后立即生效。",
+	},
+	// mail.locale selects the language of outbound mail. The template
+	// catalog ships zh and en; anything that is not zh-prefixed renders
+	// English, so an operator typo can never produce a blank mail.
+	"mail.locale": {
+		Type:     "string",
+		EnvName:  "WEKNORA_MAIL_LOCALE",
+		Default:  "zh",
+		Enum:     []string{"zh", "en"},
+		Category: "mail",
+		Description: "出站邮件的语言。zh = 中文邮件；en = 英文邮件（其他值按英文处理）。" +
+			"适用于邀请、密码重置、邮箱验证与测试邮件。修改后对新发送的邮件立即生效。",
+	},
+	"mail.smtp.host": {
+		Type:        "string",
+		EnvName:     "WEKNORA_SMTP_HOST",
+		Default:     "",
+		Category:    "mail",
+		Description: "SMTP 服务器主机名或 IP。留空表示未配置，发送时会明确报错。",
+	},
+	"mail.smtp.port": {
+		Type:        "int",
+		EnvName:     "WEKNORA_SMTP_PORT",
+		Default:     int64(587),
+		Category:    "mail",
+		Description: "SMTP 端口。STARTTLS 常用 587，隐式 TLS(SSL) 常用 465，明文常用 25。范围 1-65535。",
+	},
+	"mail.smtp.security": {
+		Type:        "string",
+		EnvName:     "WEKNORA_SMTP_SECURITY",
+		Default:     "starttls",
+		Enum:        []string{"starttls", "ssl", "plain"},
+		Category:    "mail",
+		Description: "连接安全模式。starttls = 明文连接后升级 TLS（推荐）；ssl = 一连接即 TLS（隐式 TLS）；plain = 不加密，仅限可信内网自建中继。",
+	},
+	"mail.smtp.username": {
+		Type:        "string",
+		EnvName:     "WEKNORA_SMTP_USERNAME",
+		Default:     "",
+		Category:    "mail",
+		Description: "SMTP 认证用户名。留空表示不认证（仅适用于允许匿名投递的内网中继）。",
+	},
+	"mail.smtp.password": {
+		Type:        "string",
+		EnvName:     "WEKNORA_SMTP_PASSWORD",
+		Default:     "",
+		Category:    "mail",
+		Secret:      true,
+		Description: "SMTP 认证口令。保存时使用 SYSTEM_AES_KEY 加密存储；接口、审计与日志均不回显。未配置 SYSTEM_AES_KEY 时拒绝保存非空口令。",
+	},
+	"mail.smtp.from": {
+		Type:        "string",
+		EnvName:     "WEKNORA_SMTP_FROM",
+		Default:     "",
+		Category:    "mail",
+		Description: "发件人邮箱地址，同时用作 SMTP 信封 MAIL FROM。多数服务商要求与认证账号同域。",
+	},
+	"mail.smtp.from_name": {
+		Type:        "string",
+		EnvName:     "WEKNORA_SMTP_FROM_NAME",
+		Default:     "",
+		Category:    "mail",
+		Description: "发件人显示名称（可留空）。",
+	},
+	"mail.smtp.timeout_seconds": {
+		Type:        "int",
+		EnvName:     "WEKNORA_SMTP_TIMEOUT_SECONDS",
+		Default:     int64(15),
+		Category:    "mail",
+		Description: "单次 SMTP 连接与发送的总超时（秒），范围 1-120。超时会计入失败分类 timeout。",
+	},
+	"mail.rate_limit_per_domain_hour": {
+		Type:        "int",
+		EnvName:     "WEKNORA_MAIL_RATE_LIMIT_PER_DOMAIN_HOUR",
+		Default:     int64(60),
+		Category:    "mail",
+		Description: "同一收件域每小时最大发送量，防止部署被当作垃圾邮件中继。内存计数，多副本各自统计；每副本最多跟踪 4096 个不同收件域，超出后新域直接返回 rate_limited。范围 1-10000。",
+	},
+	// 企业微信应用邮箱通道（mail.transport=wecom）。发件人固定为应用
+	// 邮箱账号，由企业微信分配给应用；无需配置 From。
+	"mail.wecom.corp_id": {
+		Type:        "string",
+		EnvName:     "WEKNORA_WECOM_CORP_ID",
+		Default:     "",
+		Category:    "mail",
+		Description: "企业微信企业 ID（我的企业 → 企业信息中的 CorpID）。mail.transport=wecom 时必填。",
+	},
+	"mail.wecom.agent_secret": {
+		Type:        "string",
+		EnvName:     "WEKNORA_WECOM_AGENT_SECRET",
+		Default:     "",
+		Category:    "mail",
+		Secret:      true,
+		Description: "企微自建应用 secret（该应用须已在管理端「协作 → 邮件」加入可调用接口的应用）。保存时使用 SYSTEM_AES_KEY 加密存储；接口、审计与日志均不回显。",
+	},
+	"mail.wecom.timeout_seconds": {
+		Type:        "int",
+		EnvName:     "WEKNORA_WECOM_TIMEOUT_SECONDS",
+		Default:     int64(15),
+		Category:    "mail",
+		Description: "企微邮件接口单次发送（含 token 刷新）的总超时（秒），范围 1-120。超时会计入失败分类 timeout。",
+	},
+	// 企微通讯录解析（渠道会话记录台显示发送人姓名）。只调用通讯录
+	// 接口（gettoken / batch/openuserid_to_userid / user/get），不涉及
+	// 企微「会话存档」。
+	"wecom.contact.corp_id": {
+		Type:        "string",
+		EnvName:     "WECOM_CONTACT_CORP_ID",
+		Default:     "",
+		Category:    "integration",
+		Description: "企业微信企业 ID，用于把渠道会话里的加密 open_userid 解析成成员姓名。留空时回退使用 mail.wecom.corp_id。",
+	},
+	"wecom.contact.secret": {
+		Type:        "string",
+		EnvName:     "WECOM_CONTACT_SECRET",
+		Default:     "",
+		Category:    "integration",
+		Secret:      true,
+		Description: "企微自建应用 secret（需有通讯录读取权限，且成员在应用可见范围内）。留空时回退使用 mail.wecom.agent_secret。保存时加密存储，接口与日志不回显。",
+	},
+	"wecom.contact.timeout_seconds": {
+		Type:        "int",
+		EnvName:     "WECOM_CONTACT_TIMEOUT_SECONDS",
+		Default:     int64(10),
+		Category:    "integration",
+		Description: "通讯录解析单次请求（token + 批量转换 + 成员详情）的总超时（秒），范围 1-60。",
+	},
 	"auth.default_tenant_mode": {
 		Type:     "string",
 		EnvName:  "WEKNORA_AUTH_DEFAULT_TENANT_MODE",
@@ -160,6 +337,20 @@ var registry = map[string]settingSpec{
 		Category: "auth",
 		Description: "是否启用复杂密码。开启后密码必须包含大小写字母、数字和特殊字符。" +
 			"修改后立即生效，只影响新注册用户或新密码修改/重置操作。特殊字符包含：!@#$%^&*()_+-=[]{}|;:,.<>?",
+	},
+	// auth.require_email_verification gates local password accounts on email
+	// ownership. It only takes effect when the mail channel (mail.enabled)
+	// is usable: requiring verification while mail is down would strand
+	// every new registration. Accounts created by an administrator start
+	// verified, and the 000146 migration grandfathers accounts that
+	// predate the feature, so enabling this never locks anyone out.
+	"auth.require_email_verification": {
+		Type:     "bool",
+		EnvName:  "AUTH_REQUIRE_EMAIL_VERIFICATION",
+		Default:  false,
+		Category: "auth",
+		Description: "注册后是否必须通过邮件验证邮箱才能登录。仅在邮件通道已启用（mail.enabled）时生效；" +
+			"管理员创建的账号和升级前已存在的账号不受影响。通过 auth.registration_otp 注册的账号已完成邮箱验证，无需再次点击验证链接。保存后立即生效。",
 	},
 	// gallery.policy is the platform-wide image-gallery attribute policy:
 	// a JSON document (types.GalleryPolicyTier) that can toggle attribute
@@ -670,7 +861,7 @@ func (s *systemSettingService) GetInt(ctx context.Context, key string, envName s
 				return v
 			}
 		}
-		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as int, falling back", key, string(raw))
+		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as int, falling back", key, rawForLog(key, raw))
 	}
 	if envName != "" {
 		if v := os.Getenv(envName); v != "" {
@@ -682,6 +873,16 @@ func (s *systemSettingService) GetInt(ctx context.Context, key string, envName s
 	return def
 }
 
+// rawForLog redacts a raw setting value whose key the registry declares
+// secret. Parse-failure warnings must not echo credentials (plaintext or
+// ciphertext) into the log sink when a row is malformed.
+func rawForLog(key string, raw types.JSON) string {
+	if spec, ok := registry[key]; ok && spec.Secret {
+		return "<redacted>"
+	}
+	return string(raw)
+}
+
 // GetString resolves a string setting. Same priority + degradation as GetInt.
 func (s *systemSettingService) GetString(ctx context.Context, key string, envName string, def string) string {
 	if raw, ok := s.resolveRaw(ctx, key); ok {
@@ -689,7 +890,7 @@ func (s *systemSettingService) GetString(ctx context.Context, key string, envNam
 		if err := json.Unmarshal(raw, &v); err == nil {
 			return v
 		}
-		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as string, falling back", key, string(raw))
+		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as string, falling back", key, rawForLog(key, raw))
 	}
 	if envName != "" {
 		if v := os.Getenv(envName); v != "" {
@@ -707,7 +908,7 @@ func (s *systemSettingService) GetBool(ctx context.Context, key string, envName 
 		if err := json.Unmarshal(raw, &v); err == nil {
 			return v
 		}
-		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as bool, falling back", key, string(raw))
+		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as bool, falling back", key, rawForLog(key, raw))
 	}
 	if envName != "" {
 		if v := os.Getenv(envName); v != "" {
@@ -717,6 +918,27 @@ func (s *systemSettingService) GetBool(ctx context.Context, key string, envName 
 		}
 	}
 	return def
+}
+
+// GetBoolStrict is the fail-closed resolver for security gates that cannot
+// degrade to a disabled default after a settings-store failure. Get reads the
+// saved value directly and applies the same registry fallback for absent rows.
+func (s *systemSettingService) GetBoolStrict(ctx context.Context, key string) (bool, error) {
+	row, err := s.Get(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	var value *bool
+	if row == nil {
+		return false, errors.New("system setting is unavailable")
+	}
+	if err := json.Unmarshal(row.Value, &value); err != nil {
+		return false, err
+	}
+	if value == nil {
+		return false, errors.New("system setting must be a boolean")
+	}
+	return *value, nil
 }
 
 // GetStringList resolves a []string setting. Priority: DB > ENV > def.
@@ -739,7 +961,8 @@ func (s *systemSettingService) GetStringList(ctx context.Context, key string, en
 			}
 			return v
 		}
-		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as string_list, falling back", key, string(raw))
+		safeRaw := rawForLog(key, raw)
+		logger.Warnf(ctx, "[system_settings] %q: cannot parse %s as string_list, falling back", key, safeRaw)
 	}
 	if envName != "" {
 		if raw := os.Getenv(envName); raw != "" {
@@ -831,6 +1054,7 @@ func (s *systemSettingService) List(ctx context.Context) ([]*types.SystemSetting
 		spec := registry[key]
 		if row := byKey[key]; row != nil {
 			row.Enum = spec.Enum
+			row.IsSecret = row.IsSecret || spec.Secret
 			if isBootstrapDefaultRow(row, spec) {
 				row.Value = s.fallbackJSONForSpec(key, spec)
 			}
@@ -871,6 +1095,7 @@ func (s *systemSettingService) Get(ctx context.Context, key string) (*types.Syst
 	}
 	if row != nil {
 		row.Enum = spec.Enum
+		row.IsSecret = row.IsSecret || spec.Secret
 		if isBootstrapDefaultRow(row, spec) {
 			row.Value = s.fallbackJSONForSpec(key, spec)
 		}
@@ -885,12 +1110,15 @@ func (s *systemSettingService) virtualSetting(key string, spec settingSpec) *typ
 		category = "general"
 	}
 	return &types.SystemSetting{
-		Key:             key,
-		Value:           s.fallbackJSONForSpec(key, spec),
-		ValueType:       spec.Type,
-		Category:        category,
-		Description:     spec.Description,
-		IsSecret:        false,
+		Key:         key,
+		Value:       s.fallbackJSONForSpec(key, spec),
+		ValueType:   spec.Type,
+		Category:    category,
+		Description: spec.Description,
+		// Env/default-backed rows carry the registry's secret flag too;
+		// otherwise a value supplied through WEKNORA_SMTP_PASSWORD would be
+		// listed to the management UI in plaintext.
+		IsSecret:        spec.Secret,
 		RequiresRestart: spec.RequiresRestart,
 		LastModifiedBy:  "",
 		Enum:            spec.Enum,
@@ -1031,6 +1259,33 @@ func (s *systemSettingService) Update(ctx context.Context, key string, rawValue 
 		return nil, fmt.Errorf("invalid value for %q: %w", key, err)
 	}
 
+	// Secret settings are encrypted before they touch the DB. Fail closed
+	// when a non-empty plaintext arrives without SYSTEM_AES_KEY: storing it
+	// verbatim would silently downgrade the deployment's secret handling.
+	// Values that already carry the enc:v1: prefix pass through unchanged so
+	// resubmitting a stored ciphertext cannot double-encrypt it.
+	if spec.Secret {
+		plain, ok := rawValue.(string)
+		if !ok {
+			return nil, fmt.Errorf("invalid value for %q (expected string)", key)
+		}
+		if plain != "" && !strings.HasPrefix(plain, utils.EncPrefix) {
+			aesKey := utils.GetAESKey()
+			if aesKey == nil {
+				return nil, fmt.Errorf(
+					"cannot store secret setting %q: SYSTEM_AES_KEY is not configured", key)
+			}
+			encrypted, err := utils.EncryptAESGCM(plain, aesKey)
+			if err != nil {
+				return nil, fmt.Errorf("encrypt secret setting %q: %w", key, err)
+			}
+			encoded, err = encodeForType(spec.Type, encrypted)
+			if err != nil {
+				return nil, fmt.Errorf("invalid value for %q (expected %s): %w", key, spec.Type, err)
+			}
+		}
+	}
+
 	// Capture pre-image for the audit log — pulled fresh, not from
 	// any cache, so concurrent admin edits race-fairly (last writer
 	// wins, audit reflects what was actually replaced).
@@ -1042,7 +1297,11 @@ func (s *systemSettingService) Update(ctx context.Context, key string, rawValue 
 		oldValue = prev.Value
 		category = prev.Category
 		description = prev.Description
-		isSecret = prev.IsSecret
+		// Merge rather than inherit: a row written before the registry
+		// declared the key secret (hand-inserted or pre-registry) must pick
+		// the flag up on its next Update, or the post-Update response would
+		// hand back the new ciphertext.
+		isSecret = prev.IsSecret || spec.Secret
 		requiresRestart = prev.RequiresRestart
 	} else {
 		// First-write path: derive category/description from registry
@@ -1054,6 +1313,10 @@ func (s *systemSettingService) Update(ctx context.Context, key string, rawValue 
 		}
 		description = spec.Description
 		requiresRestart = spec.RequiresRestart
+		// Registry-declared secrets must be is_secret from the very first
+		// write; waiting for a seeded row would expose the value through
+		// the management API until someone noticed.
+		isSecret = spec.Secret
 	}
 
 	row := &types.SystemSetting{
@@ -1098,7 +1361,13 @@ func (s *systemSettingService) Update(ctx context.Context, key string, rawValue 
 	s.dispatchSideEffects(ctx, key)
 
 	s.publishChange(ctx, key)
-	s.emitChangeAudit(ctx, key, spec.Type, oldValue, encoded)
+	auditOldValue, auditNewValue := oldValue, encoded
+	if spec.Secret {
+		// Never let a secret's plaintext or ciphertext reach the audit trail.
+		auditOldValue = types.JSON(`"***"`)
+		auditNewValue = types.JSON(`"***"`)
+	}
+	s.emitChangeAudit(ctx, key, spec.Type, auditOldValue, auditNewValue)
 	return persisted, nil
 }
 
@@ -1143,7 +1412,11 @@ func (s *systemSettingService) Reset(ctx context.Context, key string) error {
 	// is intentionally null to flag this as a reset (vs an Update
 	// which always writes a concrete new_value).
 	if deleted && prev != nil {
-		s.emitChangeAudit(ctx, key, spec.Type, prev.Value, nil)
+		auditOldValue := prev.Value
+		if spec.Secret {
+			auditOldValue = types.JSON(`"***"`)
+		}
+		s.emitChangeAudit(ctx, key, spec.Type, auditOldValue, nil)
 	}
 	return nil
 }
@@ -1389,6 +1662,38 @@ func validateRegistryEntry(key string, rawValue any) error {
 		if n < 1 {
 			return errors.New("concurrency must be at least 1")
 		}
+	case "mail.smtp.port":
+		n, err := coerceToPositiveInt64(rawValue)
+		if err != nil {
+			return err
+		}
+		if n < 1 || n > 65535 {
+			return errors.New("SMTP port must be between 1 and 65535")
+		}
+	case "mail.smtp.timeout_seconds":
+		n, err := coerceToPositiveInt64(rawValue)
+		if err != nil {
+			return err
+		}
+		if n < 1 || n > 120 {
+			return errors.New("SMTP timeout must be between 1 and 120 seconds")
+		}
+	case "mail.wecom.timeout_seconds":
+		n, err := coerceToPositiveInt64(rawValue)
+		if err != nil {
+			return err
+		}
+		if n < 1 || n > 120 {
+			return errors.New("WeCom timeout must be between 1 and 120 seconds")
+		}
+	case "mail.rate_limit_per_domain_hour":
+		n, err := coerceToPositiveInt64(rawValue)
+		if err != nil {
+			return err
+		}
+		if n < 1 || n > 10000 {
+			return errors.New("mail rate limit must be between 1 and 10000 per hour")
+		}
 	case "ssrf.whitelist":
 		// Coerce into the same shape encodeForType produced. We don't
 		// look at the encoded JSON because that's already canonicalised
@@ -1398,8 +1703,60 @@ func validateRegistryEntry(key string, rawValue any) error {
 			return err
 		}
 		return utils.ValidateSSRFWhitelistEntries(entries)
+	case "auth.allowed_email_domains":
+		// Reject malformed domains at write time: a trailing dot, a
+		// scheme or a path would silently never match any email, which
+		// reads as "the allowlist is broken". The matcher tolerates a
+		// leading "@" and case, so validation does too.
+		entries, err := coerceToStringSlice(rawValue)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if !isPlausibleEmailDomain(entry) {
+				return fmt.Errorf("invalid email domain %q: expected a domain name like example.com", entry)
+			}
+		}
+	case "auth.registration_otp":
+		if _, ok := rawValue.(bool); !ok {
+			return fmt.Errorf("expected bool, got %T", rawValue)
+		}
+	case "auth.new_device_verification":
+		if _, ok := rawValue.(bool); !ok {
+			return fmt.Errorf("expected bool, got %T", rawValue)
+		}
 	}
 	return nil
+}
+
+// isPlausibleEmailDomain is the write-time shape check for
+// auth.allowed_email_domains entries. It accepts an optional leading
+// "@" and any case (the matcher normalises both), requires at least one
+// dot, and rejects whitespace, schemes and paths. Deliberately lax about
+// RFC 5321 edge cases: this gate exists to catch typos, not to
+// adjudicate DNS.
+func isPlausibleEmailDomain(entry string) bool {
+	d := strings.ToLower(strings.TrimSpace(entry))
+	d = strings.TrimPrefix(d, "@")
+	if d == "" || len(d) > 253 {
+		return false
+	}
+	if strings.ContainsAny(d, " @/\\:*?#\"'<>()[]{}") {
+		return false
+	}
+	dot := strings.Index(d, ".")
+	if dot <= 0 || dot == len(d)-1 {
+		return false
+	}
+	for _, label := range strings.Split(d, ".") {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		if strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return false
+		}
+	}
+	return true
 }
 
 // coerceToPositiveInt64 accepts int / int64 / float64 from JSON decoding.

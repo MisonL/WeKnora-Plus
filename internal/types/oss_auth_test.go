@@ -34,7 +34,7 @@ func TestValidateOSSRoleAuth(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := ValidateOSSRoleAuth(tc.roleARN, tc.session, tc.stsHost, tc.policy, tc.expiration)
+			err := ValidateOSSRoleAuth(OSSAuthTypeRAMRoleARN, tc.roleARN, tc.session, tc.stsHost, tc.policy, tc.expiration)
 			if tc.wantErr {
 				require.Error(t, err)
 				return
@@ -42,12 +42,17 @@ func TestValidateOSSRoleAuth(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+
+	err := ValidateOSSRoleAuth(OSSAuthTypeECSRAMRole, "", "", "", "", 0)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "auth_type=ecs_ram_role")
 }
 
 func TestOSSEngineConfigValidateForTenantWrite(t *testing.T) {
 	require.NoError(t, (*OSSEngineConfig)(nil).ValidateForTenantWrite())
 	require.NoError(t, (&OSSEngineConfig{AuthType: "access_key", AccessKey: "ak"}).ValidateForTenantWrite())
 	require.Error(t, (&OSSEngineConfig{AuthType: "ram_role_arn"}).ValidateForTenantWrite())
+	require.Error(t, (&OSSEngineConfig{AuthType: OSSAuthTypeECSRAMRole}).ValidateForTenantWrite())
 	require.Error(t, (&OSSEngineConfig{RoleARN: "acs:ram::1:role/x"}).ValidateForTenantWrite())
 	require.Error(t, (&OSSEngineConfig{STSEndpoint: "sts.cn-hangzhou.aliyuncs.com"}).ValidateForTenantWrite())
 }
@@ -69,6 +74,16 @@ func TestStorageBackendConfigValidateForProviderOSS(t *testing.T) {
 	roleNoCaller.AccessKeyID = ""
 	require.Error(t, roleNoCaller.ValidateForProvider("oss"))
 
+	ecsRole := StorageBackendConfig{
+		Endpoint: "oss-cn-hangzhou.aliyuncs.com", Region: "cn-hangzhou", BucketName: "b",
+		AuthType: OSSAuthTypeECSRAMRole,
+	}
+	require.NoError(t, ecsRole.ValidateForProvider("oss"))
+	ecsRole.RoleARN = "acs:ram::1234567890123456:role/weknora-readonly"
+	require.NoError(t, ecsRole.ValidateForProvider("oss"))
+	ecsRole.AccessKeyID = "unexpected"
+	require.Error(t, ecsRole.ValidateForProvider("oss"), "static credentials must be rejected with ECS role auth")
+
 	unknown := base
 	unknown.AuthType = "something-else"
 	require.Error(t, unknown.ValidateForProvider("oss"))
@@ -78,8 +93,25 @@ func TestStorageBackendConfigValidateForProviderOSS(t *testing.T) {
 	require.Error(t, noBucket.ValidateForProvider("oss"))
 }
 
+func TestStorageBackendRejectsECSRoleOnUserSource(t *testing.T) {
+	backend := StorageBackend{
+		TenantID: 1,
+		Name:     "workspace OSS",
+		Provider: "oss",
+		Source:   StorageBackendSourceUser,
+		Config: StorageBackendConfig{
+			Endpoint: "oss-cn-hangzhou.aliyuncs.com", Region: "cn-hangzhou", BucketName: "b",
+			AuthType: OSSAuthTypeECSRAMRole,
+		},
+	}
+	require.Error(t, backend.Validate())
+	backend.Source = StorageBackendSourceEnv
+	require.NoError(t, backend.Validate())
+}
+
 func TestNormalizeOSSAuthType(t *testing.T) {
 	assert.Equal(t, OSSAuthTypeAccessKey, NormalizeOSSAuthType(""))
 	assert.Equal(t, OSSAuthTypeRAMRoleARN, NormalizeOSSAuthType(" RAM_ROLE_ARN "))
+	assert.Equal(t, OSSAuthTypeECSRAMRole, NormalizeOSSAuthType(" ECS_RAM_ROLE "))
 	assert.Equal(t, strings.ToLower("Custom"), NormalizeOSSAuthType("Custom"))
 }

@@ -12,6 +12,18 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 )
 
+// spaContentSecurityPolicy is the policy of the main SPA shell.
+const spaContentSecurityPolicy = "script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'"
+
+// embedContentSecurityPolicy is the SPA policy with the channel's own
+// frame-ancestors allowlist replacing the shell's. embed.html is served from
+// the same assets directory and its inline theme script was externalised too,
+// so it can share the script restriction. 'wasm-unsafe-eval' only allows
+// WebAssembly compilation (pdf.js); inline and eval scripts stay blocked.
+func embedContentSecurityPolicy(frameAncestors string) string {
+	return "script-src 'self' 'wasm-unsafe-eval'; " + frameAncestors + "; object-src 'none'; base-uri 'self'"
+}
+
 // serveFrontendStatic registers a middleware that serves the frontend SPA
 // from the ./web directory if it exists. Must be called BEFORE auth middleware
 // so static files are served without authentication.
@@ -54,8 +66,15 @@ func serveFrontendStatic(r *gin.Engine) {
 			c.Abort()
 			return
 		}
+		// Match the container image's baseline security headers; embed pages
+		// keep their per-channel CSP from embedFrameAncestorsMiddleware.
+		// script-src 'self' is safe here because index.html has no inline
+		// scripts (all externalised under public/); 'wasm-unsafe-eval' only
+		// allows WebAssembly compilation (pdf.js).
 		c.Header("X-Frame-Options", "SAMEORIGIN")
-		c.Header("Content-Security-Policy", "frame-ancestors 'self'")
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("Referrer-Policy", "strict-origin-when-cross-origin")
+		c.Header("Content-Security-Policy", spaContentSecurityPolicy)
 		fullPath := filepath.Join(absDir, path)
 		if info, err := os.Stat(fullPath); err == nil && !info.IsDir() {
 			setFrontendCacheHeaders(c.Writer, path)

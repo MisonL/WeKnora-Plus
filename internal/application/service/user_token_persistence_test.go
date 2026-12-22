@@ -148,3 +148,29 @@ func TestValidateTokenStillReportsRevokedTokens(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "token is revoked")
 }
+
+// A reset that commits between the password check and the mint must fail the
+// login: the freshly minted pair carries the old generation and would be
+// rejected on first use. A failing re-read is treated the same way (fail
+// closed), not as success.
+func TestLoginFailsWhenGenerationRecheckErrors(t *testing.T) {
+	ctx := context.Background()
+	tokenRepo := &stubAuthTokenRepo{tokens: map[string]*types.AuthToken{}}
+	svc := newAuthTestUserService(tokenRepo)
+	user := persistedTestUser(t, 0, "user@example.com", "Secure9!")
+	stub := svc.userRepo.(*stubUserRepoForAuth)
+	stub.users["user-1"] = user
+	stub.getUserByIDErr = errors.New("database is locked")
+
+	resp, err := svc.Login(ctx, &types.LoginRequest{Email: user.Email, Password: "Secure9!"})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.False(t, resp.Success,
+		"login reported success although the generation could not be verified")
+	require.Empty(t, resp.Token)
+	require.Empty(t, resp.RefreshToken)
+	require.Equal(t, 2, tokenRepo.createCalls)
+	for value, tok := range tokenRepo.tokens {
+		require.True(t, tok.IsRevoked, "minted token %s must be revoked", value)
+	}
+}

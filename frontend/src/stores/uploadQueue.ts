@@ -154,7 +154,11 @@ export function createUploadQueue(items: UploadItem[], batches: UploadBatch[], d
   // cannot park a file for an hour.
   const clampBusyDelay = (ms: number) => Math.min(Math.max(ms, BUSY_RETRY_DELAY_MS), BUSY_MAX_RETRY_DELAY_MS)
   const scheduleBusyRetry = (delayMs = BUSY_RETRY_DELAY_MS) => {
-    const dueAt = now() + clampBusyDelay(delayMs)
+    // One clock read: a second now() for the armed duration can land a
+    // millisecond later, shortening the wait the server asked for.
+    const at = now()
+    const delay = clampBusyDelay(delayMs)
+    const dueAt = at + delay
     if (busyRetryTimer !== null) {
       if (dueAt <= busyRetryDueAt) return
       clearTimer(busyRetryTimer)
@@ -167,7 +171,7 @@ export function createUploadQueue(items: UploadItem[], batches: UploadBatch[], d
       // again and the attempt itself clears the mark.
       busyRetries.clear()
       pump()
-    }, Math.max(0, dueAt - now()))
+    }, delay)
   }
 
   // Files waiting out a 429 backoff are never eligible: starting one early is

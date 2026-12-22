@@ -1,7 +1,53 @@
 import { post, get, put } from '@/utils/request'
+import { withSessionMutation, type SessionMutationFacts } from '@/utils/authSessionCoordination'
+import { isDesktopShell } from '@/utils/authSession'
 import i18n from '@/i18n'
 
 const t = (key: string) => i18n.global.t(key)
+
+// Coordination refusals (another tab ended or replaced the session while this
+// one was signing in) carry English-only constants; surface the shared
+// localized message instead of leaking them into the view.
+function sessionCoordinationMessage(error: any): string | undefined {
+  const name = typeof error?.name === 'string' ? error.name : ''
+  if (name === 'AuthSessionChangedError' || name === 'AuthSessionCoordinationError') {
+    return t('error.pleaseRelogin')
+  }
+  return undefined
+}
+
+// A sign-in that takes over a stale `ending:` marker asks the server to
+// advance the session generation before minting, so the earlier logout (whose
+// outcome was never observed) is fenced out if it lands late.
+const takeoverRequestConfig = (facts: SessionMutationFacts) =>
+  facts.takeover ? { headers: { 'X-WeKnora-Session-Takeover': 'takeover' } } : undefined
+
+// Only the native shell can prove its bearer transport with the per-launch
+// capability token that the Wails bridge exposes. The server never trusts a
+// plain "bearer" header on these endpoints: the OIDC hand-off and CAS ticket
+// are readable from the URL fragment by any page script.
+async function nativeCapabilityHeader(): Promise<Record<string, string> | undefined> {
+  if (!isDesktopShell()) return undefined
+  const nativeApp = (window as any).go?.main?.App
+  if (!nativeApp?.GetAutoSetupToken) return undefined
+  try {
+    const token = await nativeApp.GetAutoSetupToken()
+    return token ? { 'X-WeKnora-Desktop-Token': token } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// Request config for endpoints that exchange a URL-visible credential (OIDC
+// hand-off, CAS ticket, invite token): takeover fencing plus, on the desktop
+// shell, the capability proof that lets the server deliver the pair in the
+// body instead of the cookies.
+async function sessionExchangeConfig(facts: SessionMutationFacts) {
+  const takeover = takeoverRequestConfig(facts)
+  const capability = await nativeCapabilityHeader()
+  if (!takeover && !capability) return undefined
+  return { headers: { ...(takeover?.headers ?? {}), ...(capability ?? {}) } }
+}
 
 // 用户登录接口
 export interface LoginRequest {
@@ -52,6 +98,26 @@ export interface LoginResponse {
   memberships?: MembershipInfo[]
   token?: string
   refresh_token?: string
+  // Machine-readable failure reason, e.g. "email_not_verified" when the
+  // account exists but its address was never proven.
+  code?: string
+  // Set when registration succeeded but sign-in must wait for the mailed
+  // verification link.
+  email_verification_required?: boolean
+  // Set when the password was accepted but this device must redeem a code
+  // mailed to the account before any session is issued.
+  device_verification_required?: boolean
+  // Identifies the pending new-device challenge; redeem it with
+  // verifyLoginDevice.
+  challenge_id?: string
+  // HTTP status of a failed call, so the view can map 400/503 to localized
+  // copy instead of showing the server's English-only message.
+  http_status?: number
+  // Server-provided Retry-After, in seconds, for a 429.
+  retry_after?: number
+  // Desktop (bearer transport) device proof returned with a challenge; the
+  // shell keeps no cookies, so verify echoes this instead.
+  device_token?: string
 }
 
 export interface OIDCAuthURLResponse {
@@ -73,11 +139,15 @@ export interface RegisterRequest {
   username: string
   email: string
   password: string
+  otp?: string
 }
 
 export interface RegisterResponse {
   success: boolean
   message?: string
+  // Top-level flag from the server: the account was created but signing
+  // in stays blocked until the emailed link is followed.
+  email_verification_required?: boolean
   data?: {
     user: {
       id: string
@@ -216,12 +286,52 @@ export interface ModelInfo {
  */
 export async function login(data: LoginRequest): Promise<LoginResponse> {
   try {
-    const response = await post('/api/v1/auth/login', data)
+    // A login sets fresh session cookies; it must wait for any refresh that is
+    // still applying its rotated cookies in this tab or another one.
+    const response = await withSessionMutation(
+      'replace',
+      (facts) => post('/api/v1/auth/login', data, takeoverRequestConfig(facts)),
+    )
     return response as unknown as LoginResponse
   } catch (error: any) {
     return {
       success: false,
-      message: error.message || t('error.auth.loginFailed')
+      message: sessionCoordinationMessage(error) || error.message || t('error.auth.loginFailed'),
+      // Preserve the server's machine-readable reason (published by the
+      // request layer for public auth endpoints) so the view can offer a
+      // resend instead of a generic failure toast.
+      code: typeof error?.code === 'string' ? error.code : undefined,
+      // This wrapper never throws, so the status has to ride along for the
+      // view to map 429/503 onto localized copy.
+      http_status: typeof error?.status === 'number' ? error.status : undefined,
+      retry_after: typeof error?.retryAfter === 'number' ? error.retryAfter : undefined,
+    }
+  }
+}
+
+export interface LoginDeviceVerifyRequest {
+  challenge_id: string
+  code: string
+  device_token?: string
+}
+
+/**
+ * 新设备登录二次验证：用邮件验证码换取会话。
+ */
+export async function verifyLoginDevice(data: LoginDeviceVerifyRequest): Promise<LoginResponse> {
+  try {
+    const response = await withSessionMutation(
+      'replace',
+      (facts) => post('/api/v1/auth/login/verify', data, takeoverRequestConfig(facts)),
+    )
+    return response as unknown as LoginResponse
+  } catch (error: any) {
+    return {
+      success: false,
+      message: sessionCoordinationMessage(error) || error.message || t('error.auth.loginFailed'),
+      code: typeof error?.code === 'string' ? error.code : undefined,
+      http_status: typeof error?.status === 'number' ? error.status : undefined,
+      retry_after: typeof error?.retryAfter === 'number' ? error.retryAfter : undefined,
     }
   }
 }
@@ -271,6 +381,16 @@ export interface AuthConfigResponse {
   success: boolean
   registration_mode: 'self_serve' | 'invite_register' | 'invite_only' | string
   complex_password_enabled: boolean
+  registration_otp?: boolean
+  // mail_enabled reports whether the deployment can deliver email at all.
+  // The forgot-password page uses it only to add a warning to the
+  // already-sent panel; it must not gate the request (the endpoint stays
+  // indistinguishable for known/unknown addresses).
+  mail_enabled?: boolean
+  // allowed_email_domains is the operator's registration allowlist. An empty
+  // list admits every domain; the register form shows the permitted domains
+  // and refuses others before submitting (the server enforces the same list).
+  allowed_email_domains?: string[]
 }
 
 export async function getAuthConfig(): Promise<AuthConfigResponse> {
@@ -398,29 +518,35 @@ export async function getCurrentTenant(): Promise<{ success: boolean; data?: Ten
 
 export type TokenRefreshResult = {
   success: boolean
+  /** Empty strings mean the server rotated the HttpOnly cookies instead. */
   data?: { token: string; refreshToken: string }
   message?: string
   /** True for 429 and other transient failures — the session is still valid. */
   retryable?: boolean
   /** Server-provided Retry-After, in seconds, for a retryable failure. */
   retryAfterSeconds?: number
+  /** HTTP status when the server answered; undefined on network failure. */
+  status?: number
 }
 
 /**
  * 刷新Token
+ *
+ * Web sessions hold the refresh token in an HttpOnly cookie: call without an
+ * argument and the server rotates the cookies, answering without token fields.
+ * Desktop/CLI callers pass the token they hold and keep receiving it in the body.
  */
-export async function refreshToken(refreshToken: string): Promise<TokenRefreshResult> {
+export async function refreshToken(refreshToken?: string): Promise<TokenRefreshResult> {
   try {
-    const response: any = await post('/api/v1/auth/refresh', { refreshToken })
+    const body = refreshToken ? { refreshToken } : {}
+    const response: any = await post('/api/v1/auth/refresh', body)
     if (response && response.success) {
-      if (response.access_token || response.refresh_token) {
-        return {
-          success: true,
-          data: {
-            token: response.access_token,
-            refreshToken: response.refresh_token,
-          }
-        }
+      return {
+        success: true,
+        data: {
+          token: response.access_token || '',
+          refreshToken: response.refresh_token || '',
+        },
       }
     }
 
@@ -429,6 +555,7 @@ export async function refreshToken(refreshToken: string): Promise<TokenRefreshRe
       success: false,
       message: response?.message || t('error.auth.refreshTokenFailed'),
       retryable: response?.$httpStatus === 429,
+      status: response?.$httpStatus,
     }
   } catch (error: any) {
     const status = error?.$httpStatus ?? error?.response?.status
@@ -437,8 +564,29 @@ export async function refreshToken(refreshToken: string): Promise<TokenRefreshRe
       success: false,
       message: error.message || t('error.auth.refreshTokenFailed'),
       retryable: status === 429,
+      status,
       ...(typeof retryAfter === 'number' && retryAfter > 0 ? { retryAfterSeconds: retryAfter } : {}),
     }
+  }
+}
+
+export interface SessionStatusResponse {
+  success: boolean
+  authenticated: boolean
+  refreshable: boolean
+}
+
+/**
+ * Anonymous session probe: always answers 200 so boot-time hydration can tell
+ * "logged out" from "access cookie expired, refresh cookie present" without
+ * triggering the 401-refresh path or spending the refresh rate-limit bucket.
+ */
+export async function getSessionStatus(): Promise<SessionStatusResponse> {
+  try {
+    const response = await get('/api/v1/auth/session')
+    return response as unknown as SessionStatusResponse
+  } catch {
+    return { success: false, authenticated: false, refreshable: false }
   }
 }
 
@@ -447,7 +595,10 @@ export async function refreshToken(refreshToken: string): Promise<TokenRefreshRe
  */
 export async function logout(): Promise<{ success: boolean; message?: string }> {
   try {
-    await post('/api/v1/auth/logout', {})
+    // Mark the session ended before the request leaves, so an in-flight
+    // refresh in any tab cannot resurrect it, and hold the session lock until
+    // the expiring Set-Cookie has been applied.
+    await withSessionMutation('logout', () => post('/api/v1/auth/logout', {}))
     return {
       success: true
     }
@@ -546,6 +697,7 @@ export interface RegisterByInviteRequest {
   email: string
   username: string
   password: string
+  otp?: string
 }
 
 /**
@@ -572,9 +724,119 @@ export async function getInvitationByToken(token: string): Promise<InviteLookupR
  */
 export async function registerByInvite(data: RegisterByInviteRequest): Promise<LoginResponse> {
   try {
-    const response = await post('/api/v1/auth/register-by-invite', data)
+    const response = await withSessionMutation(
+      'replace',
+      async (facts) => post('/api/v1/auth/register-by-invite', data, await sessionExchangeConfig(facts)),
+    )
     return response as unknown as LoginResponse
   } catch (error: any) {
     return { success: false, message: error.message || t('error.auth.registerFailed') }
+  }
+}
+
+/** Request an enumeration-safe registration email code. */
+export async function requestRegistrationCode(email: string): Promise<void> {
+  await post('/api/v1/auth/registration-code', { email })
+}
+
+/**
+ * Redeem the one-time hand-off id the OIDC redirect callback put in the URL
+ * fragment. The server writes the session cookies in this response, so the
+ * call runs inside the cross-tab session lock.
+ */
+export async function exchangeOIDCHandoff(handoff: string): Promise<LoginResponse> {
+  try {
+    const response = await withSessionMutation(
+      'replace',
+      async (facts) => post('/api/v1/auth/oidc/exchange', { handoff }, await sessionExchangeConfig(facts)),
+    )
+    return response as unknown as LoginResponse
+  } catch (error: any) {
+    return { success: false, message: error.message || t('error.auth.loginFailed') }
+  }
+}
+
+/**
+ * Request a password-reset email. The backend answers 200 for every
+ * well-formed input whether or not the address exists, so a non-2xx
+ * response is operational (rate limit, gateway failure), never an
+ * account-existence signal; it is surfaced instead of being folded into
+ * the success panel.
+ */
+export async function requestPasswordReset(email: string): Promise<void> {
+  await post('/api/v1/auth/forgot-password', { email })
+}
+
+/**
+ * Redeem a single-use reset link and set a new password. Failures carry
+ * the HTTP status and the server's error details so the page can map
+ * them to localized messages (policy violation vs. dead link vs. other).
+ */
+export async function resetPassword(
+  token: string,
+  newPassword: string,
+): Promise<{ success: boolean; message: string; details?: string; status?: number }> {
+  try {
+    await post('/api/v1/auth/reset-password', { token, new_password: newPassword })
+    return { success: true, message: '' }
+  } catch (error: any) {
+    const details =
+      typeof error?.error?.details === 'string' ? error.error.details : undefined
+    return {
+      success: false,
+      message: error.message || t('auth.resetFailed'),
+      details,
+      status: typeof error?.status === 'number' ? error.status : undefined,
+    }
+  }
+}
+
+/**
+ * Redeem a single-use email-verification link. Failures carry the HTTP
+ * status so the page can distinguish a dead link (400) from an
+ * operational problem.
+ */
+export async function verifyEmail(
+  token: string,
+): Promise<{ success: boolean; message: string; status?: number }> {
+  try {
+    await post('/api/v1/auth/verify-email', { token })
+    return { success: true, message: '' }
+  } catch (error: any) {
+    return {
+      success: false,
+      message: error.message || t('auth.emailVerificationFailed'),
+      status: typeof error?.status === 'number' ? error.status : undefined,
+    }
+  }
+}
+
+/**
+ * Ask for a fresh verification email. The backend answers 200 for every
+ * well-formed input whether or not the address exists, so a rejection is
+ * operational (rate limit, gateway), never an account-existence signal.
+ */
+export async function resendVerificationEmail(email: string): Promise<void> {
+  await post('/api/v1/auth/resend-verification', { email })
+}
+
+/**
+ * Exchange an externally signed SSO ticket (CAS JWT) for a session. The
+ * backend verifies the signature and claims and applies the OIDC account
+ * policy; the response matches the login shape. The ticket is a bearer
+ * credential — never log it or place it in a query string.
+ */
+export async function exchangeCASJWT(jwt: string): Promise<LoginResponse> {
+  try {
+    const response = await withSessionMutation(
+      'replace',
+      async (facts) => post('/api/v1/auth/cas/exchange', { jwt }, await sessionExchangeConfig(facts)),
+    )
+    return response as unknown as LoginResponse
+  } catch (error: any) {
+    return {
+      success: false,
+      message: error.message || t('auth.casLoginFailed'),
+    }
   }
 }

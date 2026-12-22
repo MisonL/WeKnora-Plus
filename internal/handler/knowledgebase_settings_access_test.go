@@ -83,9 +83,14 @@ func TestKnowledgeBaseUpdateSettingsAccess(t *testing.T) {
 					r.ServeHTTP(w, req)
 
 					want := http.StatusOK
-					if caller.owner != 1 && setting.field != "name" &&
-						(caller.permission != types.OrgRoleAdmin || setting.rebind) {
-						want = http.StatusForbidden
+					if caller.owner != 1 {
+						// KB administration stays in the owning workspace: another
+						// workspace reaches it only as share admin (OrgRoleAdmin),
+						// and even then storage re-binding stays forbidden.
+						if caller.permission != types.OrgRoleAdmin ||
+							(setting.field != "name" && setting.rebind) {
+							want = http.StatusForbidden
+						}
 					}
 					require.Equal(t, want, w.Code, w.Body.String())
 					require.Equal(t, want == http.StatusOK, svc.updated)

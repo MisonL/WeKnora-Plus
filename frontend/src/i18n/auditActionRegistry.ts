@@ -27,6 +27,10 @@ export const TENANT_MEMBER_AUDIT_ACTIONS = [
   'rbac.invitation_declined',
   'rbac.invitation_revoked',
   'rbac.invitation_expired',
+  'channel.label_set',
+  'channel.label_cleared',
+  'channel.messages_searched',
+  'channel.exported',
 ] as const
 
 /** Platform control-plane audit events (system settings → audit tab). */
@@ -77,6 +81,10 @@ export const KB_ACTIVITY_ACTIONS = [
   'kb.share_added',
   'kb.share_permission_changed',
   'kb.share_removed',
+  'kb.access_mode_changed',
+  'kb.grant_added',
+  'kb.grant_permission_changed',
+  'kb.grant_removed',
   'wiki.content_changed',
   'faq.import_started',
   'faq.import_completed',

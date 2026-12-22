@@ -56,6 +56,7 @@ import (
 	chatpipeline "github.com/Tencent/WeKnora/internal/application/service/chat_pipeline"
 	"github.com/Tencent/WeKnora/internal/application/service/credential"
 	"github.com/Tencent/WeKnora/internal/application/service/file"
+	"github.com/Tencent/WeKnora/internal/application/service/mail"
 	"github.com/Tencent/WeKnora/internal/application/service/memory"
 	"github.com/Tencent/WeKnora/internal/application/service/retriever"
 	"github.com/Tencent/WeKnora/internal/application/service/sandboxalloc"
@@ -92,6 +93,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/im/yunzhijia"
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	infra_web_search "github.com/Tencent/WeKnora/internal/infrastructure/web_search"
+	"github.com/Tencent/WeKnora/internal/infrastructure/wecomcontact"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/mcp"
 	"github.com/Tencent/WeKnora/internal/mcpserver"
@@ -181,6 +183,10 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(repository.NewModelRepository))
 	must(container.Provide(repository.NewUserRepository))
 	must(container.Provide(repository.NewAuthTokenRepository))
+	must(container.Provide(repository.NewPasswordResetRepository))
+	must(container.Provide(repository.NewEmailVerificationRepository))
+	must(container.Provide(repository.NewRegistrationEmailOTPRepository))
+	must(container.Provide(repository.NewLoginVerificationRepository))
 	must(container.Provide(repository.NewSystemSettingRepository))
 	must(container.Provide(repository.NewModelCatalogRepository))
 	must(container.Provide(neo4jRepo.NewNeo4jRepository))
@@ -198,6 +204,8 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(repository.NewCustomAgentRepository))
 	must(container.Provide(repository.NewOrganizationRepository))
 	must(container.Provide(repository.NewKBShareRepository))
+	must(container.Provide(repository.NewKBGrantRepository))
+	must(container.Provide(repository.NewIMContactLabelRepository))
 	must(container.Provide(repository.NewAgentShareRepository))
 	must(container.Provide(repository.NewEmbedChannelRepository))
 	must(container.Provide(repository.NewMCPEndpointRepository))
@@ -272,6 +280,13 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(
 		container.Provide(service.NewKBShareService),
 	) // KBShareService must be registered before KnowledgeService and KnowledgeTagService
+	must(container.Provide(func(kbRepo interfaces.KnowledgeBaseRepository) interfaces.KBGrantKBUpdater {
+		return kbRepo
+	}))
+	must(container.Provide(func(users interfaces.UserRepository) interfaces.KBGrantUserLookup {
+		return users
+	}))
+	must(container.Provide(service.NewKBPermissionService))
 	must(container.Provide(service.NewAgentShareService))
 	must(container.Provide(service.NewKnowledgeService))
 	// The tombstone refund retry needs the knowledge service's engine
@@ -289,6 +304,46 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(service.NewEvaluationService))
 	must(container.Provide(service.NewUserService))
 	must(container.Provide(service.NewSystemSettingService))
+	must(container.Provide(func(
+		repo interfaces.PasswordResetRepository,
+		users interfaces.UserService,
+		mailSvc interfaces.MailService,
+		settings interfaces.SystemSettingService,
+		cfg *config.Config,
+	) interfaces.PasswordResetService {
+		return service.NewPasswordResetService(repo, users, mailSvc, settings, cfg)
+	}))
+	must(container.Provide(func(
+		repo interfaces.EmailVerificationRepository,
+		users interfaces.UserService,
+		mailSvc interfaces.MailService,
+		settings interfaces.SystemSettingService,
+		redisClient *redis.Client,
+	) interfaces.EmailVerificationService {
+		return service.NewEmailVerificationService(repo, users, mailSvc, settings, redisClient)
+	}))
+	must(container.Provide(func(
+		repo interfaces.RegistrationEmailOTPRepository,
+		users interfaces.UserService,
+		mailSvc interfaces.MailService,
+		settings interfaces.SystemSettingService,
+		cfg *config.Config,
+	) interfaces.RegistrationEmailOTPService {
+		return service.NewRegistrationEmailOTPService(repo, users, mailSvc, settings, cfg)
+	}))
+	must(container.Provide(func(
+		repo interfaces.LoginVerificationRepository,
+		mailSvc interfaces.MailService,
+		settings interfaces.SystemSettingService,
+	) interfaces.LoginVerificationService {
+		return service.NewLoginVerificationService(repo, mailSvc, settings)
+	}))
+	must(container.Provide(func(
+		settings interfaces.SystemSettingService,
+		enqueuer interfaces.TaskEnqueuer,
+	) interfaces.MailService {
+		return mail.NewService(settings, enqueuer)
+	}))
 	must(container.Provide(service.NewModelCatalogService))
 	must(container.Provide(func(
 		repo repository.TenantSandboxConfigRepository,
@@ -702,6 +757,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(handler.NewTenantInvitationHandler))
 	must(container.Provide(handler.NewAuditLogHandler))
 	must(container.Provide(handler.NewKnowledgeBaseHandler))
+	must(container.Provide(handler.NewKBGrantHandler))
 	must(container.Provide(handler.NewGraphSearchHandler))
 	must(container.Provide(handler.NewKnowledgeHandler))
 	must(container.Provide(handler.NewChunkHandler))
@@ -710,6 +766,9 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(session.NewHandler))
 	must(container.Provide(handler.NewMessageHandler))
 	must(container.Provide(handler.NewMessageSuggestionHandler))
+	must(container.Provide(wecomcontact.NewResolver))
+	must(container.Provide(service.NewChannelIdentityService))
+	must(container.Provide(handler.NewChannelSessionHandler))
 	must(container.Provide(handler.NewModelHandler))
 	must(container.Provide(handler.NewSandboxConfigHandler))
 	must(container.Provide(func(
@@ -720,7 +779,27 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(handler.NewMeEnvVarHandler))
 	must(container.Provide(handler.NewEvaluationHandler))
 	must(container.Provide(handler.NewInitializationHandler))
-	must(container.Provide(handler.NewAuthHandler))
+	must(container.Provide(func(
+		cfg *config.Config,
+		users interfaces.UserService,
+		tenants interfaces.TenantService,
+		settings interfaces.SystemSettingService,
+		invitations interfaces.TenantInvitationService,
+		verification interfaces.EmailVerificationService,
+		registrationOTP interfaces.RegistrationEmailOTPService,
+		loginVerification interfaces.LoginVerificationService,
+		redisClient *redis.Client,
+	) *handler.AuthHandler {
+		// Builder-style attachment: NewAuthHandler's signature stays stable
+		// for the many existing call sites, and the gate lives behind the
+		// optional verification service.
+		return handler.NewAuthHandler(cfg, users, tenants, settings, invitations).
+			WithEmailVerification(verification).
+			WithRegistrationEmailOTP(registrationOTP).
+			WithLoginVerification(loginVerification).
+			WithCASReplay(redisClient)
+	}))
+	must(container.Provide(handler.NewPasswordResetHandler))
 	must(container.Provide(service.NewDocumentProgressService))
 	must(container.Provide(handler.NewSystemHandler))
 	// Dig resolves exact types; adapt the registered service to the handler's
@@ -820,6 +899,20 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(handler.NewMCPEndpointHandler))
 	must(container.Provide(handler.NewWeKnoraCloudHandler))
 	logger.Debugf(ctx, "[Container] HTTP handlers registered")
+	// Per-KB member grants are enforced from the handler-level access helper
+	// as well as the route guard, so wire the service into both handlers.
+	must(container.Invoke(func(
+		kbHandler *handler.KnowledgeBaseHandler,
+		knowledgeHandler *handler.KnowledgeHandler,
+		sessionHandler *session.Handler,
+		permissions interfaces.KBPermissionService,
+		knowledgeService interfaces.KnowledgeService,
+	) {
+		kbHandler.WithKBPermissionService(permissions)
+		knowledgeHandler.WithKBPermissionService(permissions)
+		sessionHandler.WithKBPermissionService(permissions)
+		sessionHandler.WithKnowledgeLookup(knowledgeService)
+	}))
 
 	// Wire the chat package's local image resolver so multimodal chat can read
 	// local:// images that live under a tenant's configured storage PathPrefix
@@ -1304,7 +1397,7 @@ func migrateLegacyStorageBackends(db *gorm.DB) {
 					// workspace legacy config win here would silently downgrade the
 					// row to static credentials and drop the STS identity.
 					var desired *types.StorageBackend
-					if types.NormalizeOSSAuthType(existing.Config.AuthType) == types.OSSAuthTypeRAMRoleARN {
+					if types.IsOSSRoleAuthType(existing.Config.AuthType) {
 						desired = types.StorageBackendFromEnvironment(tenant.ID)
 					} else {
 						desired = types.StorageBackendFromLegacy(tenant.ID, provider, legacy)
@@ -1313,7 +1406,7 @@ func migrateLegacyStorageBackends(db *gorm.DB) {
 						}
 					}
 					if desired != nil && desired.Provider == provider {
-						_ = db.Model(&types.StorageBackend{}).
+						if err := db.Model(&types.StorageBackend{}).
 							Where("id = ?", existing.ID).
 							Updates(map[string]interface{}{
 								"name":       desired.Name,
@@ -1322,7 +1415,17 @@ func migrateLegacyStorageBackends(db *gorm.DB) {
 								"status":     desired.Status,
 								"updated_at": time.Now(),
 							}).
-							Error
+							Error; err != nil {
+							// A silently failing refresh leaves the alias on
+							// stale credentials; surface it instead.
+							logger.Warnf(
+								context.Background(),
+								"Failed to refresh %s storage alias for workspace %d: %v",
+								provider,
+								tenant.ID,
+								err,
+							)
+						}
 					}
 				}
 				backendIDs[provider] = existing.ID
@@ -1360,21 +1463,53 @@ func migrateLegacyStorageBackends(db *gorm.DB) {
 			}
 		}
 
+		// For a KB whose backend binding is unset, the per-row provider is a
+		// hint, not truth: a partial-update bug (#5204 class) can rewrite it
+		// to "local" while the data actually lives elsewhere, and trusting
+		// it here would bind the row to the wrong backend permanently.
+		// Prefer the workspace's explicit default backend — the admin's
+		// intent — and fall back to the provider mapping only when the
+		// default is unusable. The default is re-validated first so a
+		// dangling or cross-tenant id can never redirect this workspace's
+		// data into foreign storage.
+		kbDefaultBackendID := ""
+		if tenant.DefaultStorageBackendID != nil && *tenant.DefaultStorageBackendID != "" {
+			var def types.StorageBackend
+			err := db.Where("id = ? AND tenant_id = ? AND status = ?",
+				*tenant.DefaultStorageBackendID, tenant.ID, types.StorageBackendStatusActive).
+				First(&def).Error
+			if err == nil {
+				kbDefaultBackendID = def.ID
+			} else {
+				logger.Warnf(context.Background(),
+					"Default storage backend %s for workspace %d is not usable; falling back to provider mapping: %v",
+					*tenant.DefaultStorageBackendID, tenant.ID, err)
+			}
+		}
+		if kbDefaultBackendID == "" {
+			kbDefaultBackendID = backendIDs[defaultProvider]
+		}
+
 		var kbs []*types.KnowledgeBase
 		if err := db.Where("tenant_id = ? AND storage_backend_id IS NULL", tenant.ID).Find(&kbs).Error; err != nil {
 			continue
 		}
 		for _, kb := range kbs {
-			provider := kb.GetStorageProvider()
-			if provider == "" {
-				provider = defaultProvider
+			target := kbDefaultBackendID
+			if target == "" {
+				provider := kb.GetStorageProvider()
+				if provider == "" {
+					provider = defaultProvider
+				}
+				target = backendIDs[provider]
 			}
-			if id := backendIDs[provider]; id != "" {
-				_ = db.Model(&types.KnowledgeBase{}).
-					Where("id = ? AND storage_backend_id IS NULL", kb.ID).
-					Update("storage_backend_id", id).
-					Error
+			if target == "" {
+				continue
 			}
+			_ = db.Model(&types.KnowledgeBase{}).
+				Where("id = ? AND storage_backend_id IS NULL", kb.ID).
+				Update("storage_backend_id", target).
+				Error
 		}
 	}
 }
@@ -1528,6 +1663,9 @@ func initRawFileService(_ *config.Config) (interfaces.FileService, error) {
 		}
 		if authType == types.OSSAuthTypeAccessKey && (os.Getenv("OSS_ACCESS_KEY") == "" || os.Getenv("OSS_SECRET_KEY") == "") {
 			return nil, fmt.Errorf("missing OSS configuration")
+		}
+		if authType == types.OSSAuthTypeECSRAMRole && (os.Getenv("OSS_ACCESS_KEY") != "" || os.Getenv("OSS_SECRET_KEY") != "") {
+			return nil, fmt.Errorf("OSS_ACCESS_KEY and OSS_SECRET_KEY must be empty when OSS_AUTH_TYPE=ecs_ram_role")
 		}
 		pathPrefix := os.Getenv("OSS_PATH_PREFIX")
 		if pathPrefix == "" {

@@ -458,6 +458,16 @@ func (r *chunkRepository) UpdateChunk(ctx context.Context, chunk *types.Chunk) e
 	return r.db.WithContext(ctx).Omit("SeqID", "DeletedAt", "VectorRefundedAt").Save(chunk).Error
 }
 
+// UpdateChunkStatus writes only the status column. Indexing flips the status
+// of every chunk it stored; a full-row Save would rewrite the content and
+// metadata columns (the largest ones) and their indexes for a one-integer
+// change, which on a slow disk is a whole-row rewrite per chunk.
+func (r *chunkRepository) UpdateChunkStatus(ctx context.Context, id string, status int) error {
+	return r.db.WithContext(ctx).Model(&types.Chunk{}).
+		Where("id = ?", id).
+		Update("status", status).Error
+}
+
 // UpdateChunkMetadataCAS writes only the metadata column, and only while the
 // row still carries expectedRevision. Metadata editors (generated questions)
 // build their change on a snapshot that can be seconds old by the time their
@@ -1580,46 +1590,76 @@ func (r *chunkRepository) ListAllFAQChunksByKnowledgeID(
 	return allChunks, nil
 }
 
-// ListAllFAQChunksWithMetadataByKnowledgeBaseID lists all FAQ chunks for a knowledge base ID
-// Returns ID and Metadata fields for duplicate question checking
-// Uses batch query to handle large datasets
-func (r *chunkRepository) ListAllFAQChunksWithMetadataByKnowledgeBaseID(
-	ctx context.Context,
-	tenantID uint64,
-	kbID string,
-) ([]*types.Chunk, error) {
-	const batchSize = 1000 // 每批查询1000条
-	var allChunks []*types.Chunk
-	offset := 0
+// faqTrimSpaceCharset is the character set strings.TrimSpace strips. The
+// in-memory FAQ loader used to trim stored questions on read before comparing
+// them, so the SQL comparison trims the same set to keep legacy padded rows
+// matchable.
+const faqTrimSpaceCharset = " \t\n\r\v\f\u0085                 　"
 
-	for {
-		var batchChunks []*types.Chunk
-		if err := r.db.WithContext(ctx).
-			Select("id, metadata").
-			Where("tenant_id = ? AND knowledge_base_id = ? AND chunk_type = ? AND status = ?",
-				tenantID, kbID, types.ChunkTypeFAQ, types.ChunkStatusIndexed).
-			Offset(offset).
-			Limit(batchSize).
-			Find(&batchChunks).Error; err != nil {
-			return nil, err
+// applyFAQQuestionOverlapFilter narrows db to FAQ chunks whose
+// standard_question or similar_questions overlap the given question list.
+// Callers own the base scope (tenant, knowledge base, chunk type, status).
+func applyFAQQuestionOverlapFilter(db *gorm.DB, questions []string) *gorm.DB {
+	switch db.Name() {
+	case "mysql":
+		// MySQL 5.7+: JSON_EXTRACT for standard_question, JSON_CONTAINS for
+		// similar_questions. The stored side is compared verbatim: MySQL has no
+		// character-set trim (TRIM removes spaces or one whole remstr) and
+		// JSON_CONTAINS cannot normalize array elements, so padded legacy rows
+		// only match on PostgreSQL/SQLite. The write path sanitizes metadata,
+		// so this only misses rows edited outside the application.
+		parts := []string{
+			"JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.standard_question')) IN ?",
 		}
-
-		// 如果没有查询到数据，说明已经查询完毕
-		if len(batchChunks) == 0 {
-			break
+		args := []interface{}{questions}
+		for _, q := range questions {
+			parts = append(parts,
+				"JSON_CONTAINS(metadata, ?, '$.similar_questions')")
+			jsonVal, _ := json.Marshal(q)
+			args = append(args, string(jsonVal))
 		}
-
-		allChunks = append(allChunks, batchChunks...)
-
-		// 如果返回的数据少于批次大小，说明已经是最后一批
-		if len(batchChunks) < batchSize {
-			break
-		}
-
-		offset += batchSize
+		return db.Where(strings.Join(parts, " OR "), args...)
+	case "postgres":
+		// jsonb_typeof guards similar_questions: COALESCE treats a JSON null
+		// as present and jsonb_array_elements_text then fails on the scalar,
+		// which used to abort the whole lookup for one legacy row.
+		return db.Where(
+			"(btrim(metadata->>'standard_question', ?) IN ? OR EXISTS ("+
+				"SELECT 1 FROM jsonb_array_elements_text("+
+				"CASE WHEN jsonb_typeof(metadata->'similar_questions') = 'array' "+
+				"THEN metadata->'similar_questions' ELSE '[]'::jsonb END) elem "+
+				"WHERE btrim(elem.value, ?) IN ?))",
+			faqTrimSpaceCharset, questions, faqTrimSpaceCharset, questions)
+	default: // sqlite
+		// json_type/json_each.type guard the text casts: trim() would coerce a
+		// malformed numeric/boolean element ("similar_questions":[42]) into
+		// text and match a "42" question, which the previous untyped IN
+		// comparison never did.
+		return db.Where(
+			"((json_type(metadata, '$.standard_question') = 'text' AND "+
+				"trim(json_extract(metadata, '$.standard_question'), ?) IN ?) OR EXISTS ("+
+				"SELECT 1 FROM json_each("+
+				"CASE WHEN json_type(metadata, '$.similar_questions') = 'array' "+
+				"THEN json_extract(metadata, '$.similar_questions') ELSE '[]' END) "+
+				"WHERE json_each.type = 'text' AND trim(value, ?) IN ?))",
+			faqTrimSpaceCharset, questions, faqTrimSpaceCharset, questions)
 	}
+}
 
-	return allChunks, nil
+// applyFAQStandardQuestionFilter narrows db to FAQ chunks whose stored
+// standard_question equals one of the given values.
+func applyFAQStandardQuestionFilter(db *gorm.DB, standards []string) *gorm.DB {
+	switch db.Name() {
+	case "mysql":
+		return db.Where("JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.standard_question')) IN ?", standards)
+	case "postgres":
+		return db.Where("btrim(metadata->>'standard_question', ?) IN ?", faqTrimSpaceCharset, standards)
+	default: // sqlite
+		return db.Where(
+			"json_type(metadata, '$.standard_question') = 'text' AND "+
+				"trim(json_extract(metadata, '$.standard_question'), ?) IN ?",
+			faqTrimSpaceCharset, standards)
+	}
 }
 
 // FindFAQChunkWithDuplicateQuestion finds a single FAQ chunk whose standard_question or
@@ -1650,37 +1690,7 @@ func (r *chunkRepository) FindFAQChunkWithDuplicateQuestion(
 				int(types.ChunkStatusIndexed),
 			},
 			excludeChunkID)
-
-	switch r.db.Name() {
-	case "mysql":
-		// MySQL 5.7+: JSON_EXTRACT for standard_question, JSON_CONTAINS for similar_questions
-		parts := []string{
-			"JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.standard_question')) IN ?",
-		}
-		args := []interface{}{questions}
-		for _, q := range questions {
-			parts = append(parts,
-				"JSON_CONTAINS(metadata, ?, '$.similar_questions')")
-			jsonVal, _ := json.Marshal(q)
-			args = append(args, string(jsonVal))
-		}
-		db = db.Where(strings.Join(parts, " OR "), args...)
-	case "postgres":
-		db = db.Where(
-			"(metadata->>'standard_question' IN ? OR EXISTS ("+
-				"SELECT 1 FROM jsonb_array_elements_text("+
-				"COALESCE(metadata->'similar_questions', '[]'::jsonb)) elem "+
-				"WHERE elem.value IN ?))",
-			questions, questions)
-	default: // sqlite
-		db = db.Where(
-			"(json_extract(metadata, '$.standard_question') IN ? OR EXISTS ("+
-				"SELECT 1 FROM json_each("+
-				"CASE WHEN json_extract(metadata, '$.similar_questions') IS NOT NULL "+
-				"THEN json_extract(metadata, '$.similar_questions') ELSE '[]' END) "+
-				"WHERE value IN ?))",
-			questions, questions)
-	}
+	db = applyFAQQuestionOverlapFilter(db, questions)
 
 	var chunk types.Chunk
 	if err := db.Limit(1).Find(&chunk).Error; err != nil {
@@ -1690,6 +1700,120 @@ func (r *chunkRepository) FindFAQChunkWithDuplicateQuestion(
 		return nil, nil
 	}
 	return &chunk, nil
+}
+
+// faqQuestionLookupBatchSQLite bounds how many questions one statement binds
+// on SQLite: the overlap predicate binds the list twice and the classic
+// variable limit is 999.
+const faqQuestionLookupBatchSQLite = 400
+
+// faqQuestionLookupBatchServer is the batch bound for PostgreSQL and MySQL,
+// whose placeholder limits (65535) allow fewer, larger statements.
+const faqQuestionLookupBatchServer = 2000
+
+func (r *chunkRepository) faqQuestionLookupBatchSize() int {
+	if r.db.Name() == "sqlite" {
+		return faqQuestionLookupBatchSQLite
+	}
+	return faqQuestionLookupBatchServer
+}
+
+// normalizeFAQQuestionLookup trims, drops empties and dedupes lookup keys so
+// callers can pass raw payload questions without skewing the batch count.
+func normalizeFAQQuestionLookup(questions []string) []string {
+	out := make([]string, 0, len(questions))
+	seen := make(map[string]struct{}, len(questions))
+	for _, q := range questions {
+		q = strings.TrimSpace(q)
+		if q == "" {
+			continue
+		}
+		if _, ok := seen[q]; ok {
+			continue
+		}
+		seen[q] = struct{}{}
+		out = append(out, q)
+	}
+	return out
+}
+
+// FindFAQChunksByStandardQuestions returns the indexed FAQ chunks whose stored
+// standard_question equals one of the given values, projected to the columns
+// the append planner reads (metadata plus the operational fields the merge
+// skip check compares). Import validation and planning use it so a large
+// knowledge base is filtered by the batch's own questions instead of loading
+// every chunk's metadata.
+func (r *chunkRepository) FindFAQChunksByStandardQuestions(
+	ctx context.Context,
+	tenantID uint64,
+	kbID string,
+	standards []string,
+) ([]*types.Chunk, error) {
+	standards = normalizeFAQQuestionLookup(standards)
+	batchSize := r.faqQuestionLookupBatchSize()
+	var allChunks []*types.Chunk
+	seen := make(map[string]struct{})
+	for start := 0; start < len(standards); start += batchSize {
+		end := start + batchSize
+		if end > len(standards) {
+			end = len(standards)
+		}
+		db := r.db.WithContext(ctx).
+			Select("id, tag_id, content_hash, is_enabled, flags, chunk_type, metadata").
+			Where("tenant_id = ? AND knowledge_base_id = ? AND chunk_type = ? AND status = ?",
+				tenantID, kbID, types.ChunkTypeFAQ, types.ChunkStatusIndexed)
+		db = applyFAQStandardQuestionFilter(db, standards[start:end])
+		var batchChunks []*types.Chunk
+		if err := db.Find(&batchChunks).Error; err != nil {
+			return nil, err
+		}
+		for _, chunk := range batchChunks {
+			if _, ok := seen[chunk.ID]; ok {
+				continue
+			}
+			seen[chunk.ID] = struct{}{}
+			allChunks = append(allChunks, chunk)
+		}
+	}
+	return allChunks, nil
+}
+
+// FindFAQChunksByAnyQuestions returns the indexed FAQ chunks whose standard or
+// similar questions overlap the given list, projected to id + metadata.
+// Chunks matching several batches are returned once.
+func (r *chunkRepository) FindFAQChunksByAnyQuestions(
+	ctx context.Context,
+	tenantID uint64,
+	kbID string,
+	questions []string,
+) ([]*types.Chunk, error) {
+	questions = normalizeFAQQuestionLookup(questions)
+	batchSize := r.faqQuestionLookupBatchSize()
+	var allChunks []*types.Chunk
+	seen := make(map[string]struct{})
+	for start := 0; start < len(questions); start += batchSize {
+		end := start + batchSize
+		if end > len(questions) {
+			end = len(questions)
+		}
+		db := r.db.WithContext(ctx).
+			Select("id, metadata").
+			Where("tenant_id = ? AND knowledge_base_id = ? AND chunk_type = ? AND status = ?",
+				tenantID, kbID, types.ChunkTypeFAQ, types.ChunkStatusIndexed)
+		db = applyFAQQuestionOverlapFilter(db, questions[start:end])
+		var batchChunks []*types.Chunk
+		if err := db.Find(&batchChunks).Error; err != nil {
+			return nil, err
+		}
+		for _, chunk := range batchChunks {
+			if _, ok := seen[chunk.ID]; ok {
+				continue
+			}
+			seen[chunk.ID] = struct{}{}
+			allChunks = append(allChunks, chunk)
+		}
+	}
+	return allChunks, nil
 }
 
 // SeqIDsInUse reports which of the given chunk seq ids are already taken.

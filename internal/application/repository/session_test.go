@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"testing"
+	"time"
 
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -344,4 +345,80 @@ func TestSessionRepositoryQueryPagedHidesMaintenanceSessions(t *testing.T) {
 		require.EqualValues(t, 1, total,
 			"source=%q count must not include the maintenance session", source)
 	}
+}
+
+// The channel console lists the other askers of a group chat with
+// source=wecom&chat_id=<id>. The filter must only hit sessions whose IM
+// mapping carries that chat id, and keep the total consistent with the page.
+func TestSessionRepositoryQueryPagedFiltersByChatID(t *testing.T) {
+	repo, db := newSessionRepositoryForTest(t)
+	require.NoError(t, db.AutoMigrate(&testIMChannelSession{}))
+	ctx := context.Background()
+
+	first := createSessionForTest(t, db, 1, "wecom-open-1")
+	second := createSessionForTest(t, db, 1, "wecom-open-2")
+	otherChat := createSessionForTest(t, db, 1, "wecom-open-3")
+	web := createSessionForTest(t, db, 1, "alice")
+	for _, row := range []*testIMChannelSession{
+		{ID: "m-1", SessionID: first.ID, Platform: "wecom", ChatID: "chat-1", TenantID: 1},
+		{ID: "m-2", SessionID: second.ID, Platform: "wecom", ChatID: "chat-1", TenantID: 1},
+		{ID: "m-3", SessionID: otherChat.ID, Platform: "wecom", ChatID: "chat-2", TenantID: 1},
+	} {
+		require.NoError(t, db.Create(row).Error)
+	}
+
+	items, total, err := repo.QueryPaged(ctx, &types.SessionListQuery{
+		TenantID: 1, Source: "wecom", ChatID: "chat-1", Page: 1, PageSize: 50,
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 2, total)
+	require.ElementsMatch(t, []string{first.ID, second.ID}, listItemIDsForTest(items))
+
+	// A web caller cannot use chat_id to reach channel sessions it cannot see.
+	webItems, webTotal, err := repo.QueryPaged(ctx, &types.SessionListQuery{
+		TenantID: 1, UserID: "alice", ChatID: "chat-1", Page: 1, PageSize: 50,
+	})
+	require.NoError(t, err)
+	require.Zero(t, webTotal)
+	require.Empty(t, listItemIDsForTest(webItems))
+	require.NotContains(t, listItemIDsForTest(webItems), web.ID)
+}
+
+func TestSessionRepositoryQueryPagedFiltersChatKindAndUpdatedAfter(t *testing.T) {
+	repo, db := newSessionRepositoryForTest(t)
+	require.NoError(t, db.AutoMigrate(&testIMChannelSession{}))
+	ctx := context.Background()
+
+	direct := createSessionForTest(t, db, 1, "wecom-open-direct")
+	groupFresh := createSessionForTest(t, db, 1, "wecom-open-group")
+	groupStale := createSessionForTest(t, db, 1, "wecom-open-stale")
+	for _, row := range []*testIMChannelSession{
+		// WeCom user-mode 1:1 chats have neither a thread id nor a chat id.
+		{ID: "m-d", SessionID: direct.ID, Platform: "wecom", TenantID: 1},
+		// Groups may be identified by a thread, by the WeCom chat id, or both.
+		{ID: "m-g1", SessionID: groupFresh.ID, Platform: "wecom", ChatID: "chat-g", ThreadID: "thread-g", TenantID: 1},
+		{ID: "m-g2", SessionID: groupStale.ID, Platform: "wecom", ChatID: "chat-g", TenantID: 1},
+	} {
+		require.NoError(t, db.Create(row).Error)
+	}
+	require.NoError(t, db.Model(&types.Session{}).Where("id = ?", groupStale.ID).
+		UpdateColumn("updated_at", time.Now().AddDate(0, 0, -10)).Error)
+
+	groupItems, _, err := repo.QueryPaged(ctx, &types.SessionListQuery{
+		TenantID: 1, Source: "wecom", ChatKind: "group", Page: 1, PageSize: 50,
+	})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{groupFresh.ID, groupStale.ID}, listItemIDsForTest(groupItems))
+
+	directItems, _, err := repo.QueryPaged(ctx, &types.SessionListQuery{
+		TenantID: 1, Source: "wecom", ChatKind: "direct", Page: 1, PageSize: 50,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{direct.ID}, listItemIDsForTest(directItems))
+
+	recentItems, _, err := repo.QueryPaged(ctx, &types.SessionListQuery{
+		TenantID: 1, Source: "wecom", UpdatedAfter: time.Now().AddDate(0, 0, -5), Page: 1, PageSize: 50,
+	})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{direct.ID, groupFresh.ID}, listItemIDsForTest(recentItems))
 }

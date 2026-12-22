@@ -171,6 +171,13 @@ func (p *GRPCDocumentReader) Close() error {
 
 var errNotConnected = status.Error(codes.Unavailable, "docreader service not connected")
 
+// IsVersionProbeUnsupported reports whether err is the gRPC Unimplemented
+// status that docreader builds predating GetInfo answer with. Such a server
+// is alive; it simply cannot report a build identity.
+func IsVersionProbeUnsupported(err error) bool {
+	return status.Code(err) == codes.Unimplemented
+}
+
 func (p *GRPCDocumentReader) Read(ctx context.Context, req *types.ReadRequest) (*types.ReadResult, error) {
 	p.mu.RLock()
 	client := p.client

@@ -20,13 +20,15 @@ BASE=http://localhost:8080
 
 认证由 `internal/middleware/auth.go` 的 `Auth` 中间件统一处理，按以下顺序尝试：
 
-### JWT Bearer（Web 用户） {#_1-jwt-bearer-web-用户}
+### 会话令牌（Web 主站 cookie；桌面与 CLI 用 Bearer） {#_1-jwt-bearer-web-用户}
+
+r42 起 Web 主站的登录、刷新与 OIDC 兑换通过 Set-Cookie 下发 `weknora_access_token` / `weknora_refresh_token`（HttpOnly、SameSite=Lax，页面脚本读不到）；桌面 shell 与 CLI 仍按 Bearer 使用：
 
 ```
 Authorization: Bearer <access_token>
 ```
 
-- 通过 `POST /api/v1/auth/login`（或 register / OIDC；原生桌面应用使用 auto-setup）获得 `token` 与 `refresh_token`；`POST /api/v1/auth/refresh` 换发新 token。
+- 通过 `POST /api/v1/auth/login`（或 register / OIDC；原生桌面应用使用 auto-setup）获得会话。Web 主站声明 `X-WeKnora-Session-Transport: cookie` 时响应体不含令牌、只写 cookie；cookie 会话用 `POST /api/v1/auth/refresh` 续期（body 可空），启动时可用 `GET /api/v1/auth/session` 探测登录态。完整语义见[认证与用户](02-api-auth.md)的「会话传输」一节。
 - 可选请求头 `X-Tenant-ID: <tenant_id>`：在 JWT 指向的空间之外切换目标空间（须为该空间活跃成员，或具备 `CanAccessAllTenants` 跨空间超管属性）。畸形或 `0` 值直接返回 400。
 - 若 JWT 未解析出任何空间且接口非“无空间可用”白名单（如 `/auth/me`、`/me/invitations` 等），返回 409 `{"code":"TENANT_REQUIRED"}`。
 
@@ -343,6 +345,7 @@ rerank 模型加载失败或调用出错时，请求不会失败，而是按召�
 | --- | --- | --- |
 | 公开分享链接接口（`/auth/invitations/lookup`、`/auth/register-by-invite`） | 每 IP 30 次/分钟（两个端点共享额度），超限 429（code 1006） | `internal/middleware/auth_public_ratelimit.go` |
 | Embed 公开路由 | 每 (channel, IP) `rate_limit_per_minute`（默认 30）/分钟；channel 级 `rate_limit_per_minute*20`（下限 120）/分钟；channel 级 `rate_limit_per_day`（默认 10000）/天；超限 429 | `internal/middleware/embed_auth.go` |
+| 空间 API Key 调用限额 | 可选 `rate_limit_per_minute`（滑动 60 秒）/ `daily_quota`（滚动 24 小时），0 = 不限；`/api/v1` 与 `/files` 每次带 key 请求计 1 次，超限 429 + `Retry-After` | `internal/middleware/api_key_rate_limit.go` |
 | 反代信任 | 仅信任 `WEKNORA_TRUSTED_PROXIES`（默认回环+内网段）的 `X-Forwarded-For`，防止伪造 IP 绕过限流 | `router.go` `trustedProxies()` |
 
 其余业务接口无全局限流；自助创建空间等配额类拒绝同样使用 429（code 1006）。

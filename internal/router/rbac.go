@@ -5,6 +5,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/handler"
 	"github.com/Tencent/WeKnora/internal/middleware"
@@ -141,6 +142,8 @@ type rbacGuards struct {
 	chunkService      middleware.ChunkLookup
 	kbShareService    interfaces.KBShareService
 	agentShareService interfaces.AgentShareService
+	// kbPermissionService applies per-KB member grants to restricted KBs.
+	kbPermissionService access.KBGrantLookup
 
 	// apiKeyAuthorizer is the single source of truth for which routes an
 	// X-API-Key principal may call. Routes opt in via the apiKeyGroup
@@ -163,6 +166,7 @@ func newRBACGuards(
 	chunkService interfaces.ChunkService,
 	kbShareService interfaces.KBShareService,
 	agentShareService interfaces.AgentShareService,
+	kbPermissions ...interfaces.KBPermissionService,
 ) *rbacGuards {
 	g := &rbacGuards{cfg: cfg, apiKeyAuthorizer: middleware.NewAPIKeyRouteAuthorizer()}
 	if kbHandler != nil {
@@ -187,6 +191,9 @@ func newRBACGuards(
 	g.chunkService = chunkService
 	g.kbShareService = kbShareService
 	g.agentShareService = agentShareService
+	if len(kbPermissions) > 0 && kbPermissions[0] != nil {
+		g.kbPermissionService = kbPermissions[0]
+	}
 	return g
 }
 
@@ -459,6 +466,20 @@ func (g *rbacGuards) OwnedKBOrAdminFromKbIDParam() gin.HandlerFunc {
 	return middleware.RequireOwnershipOrRole(types.TenantRoleAdmin, g.kbCreatorFromKbIDParam, g.cfg)
 }
 
+// StrictKBAdmin: KB administration (rename, settings, re-initialization).
+// Same creator-or-Admin rule as OwnedKBOrAdmin, but a member grant or KB
+// share with editor rights does NOT satisfy it — grants delegate content
+// access, not control over the KB's configuration.
+func (g *rbacGuards) StrictKBAdmin() gin.HandlerFunc {
+	return middleware.RequireStrictOwnershipOrRole(types.TenantRoleAdmin, g.kbCreator, g.cfg)
+}
+
+// StrictKBAdminFromKbIDParam is StrictKBAdmin for routes addressing the KB
+// via :kbId (/initialization/*).
+func (g *rbacGuards) StrictKBAdminFromKbIDParam() gin.HandlerFunc {
+	return middleware.RequireStrictOwnershipOrRole(types.TenantRoleAdmin, g.kbCreatorFromKbIDParam, g.cfg)
+}
+
 // OwnedAgentOrAdmin: same shape as OwnedKBOrAdmin but for CustomAgent.
 // Built-in agents (IsBuiltin=true) are tenant-owned; their creator
 // lookup returns "" and only Admin+ may mutate them.
@@ -562,6 +583,7 @@ func (g *rbacGuards) KBAccessRead(param string) gin.HandlerFunc {
 		g.kbShareService,
 		g.agentShareService,
 		g.cfg,
+		g.kbPermissionService,
 	)
 }
 
@@ -576,6 +598,7 @@ func (g *rbacGuards) KBAccessWrite(param string) gin.HandlerFunc {
 		g.kbShareService,
 		g.agentShareService,
 		g.cfg,
+		g.kbPermissionService,
 	)
 }
 
@@ -591,6 +614,7 @@ func (g *rbacGuards) KBAccessReadFromKnowledgeIDParam(param string) gin.HandlerF
 		g.kbShareService,
 		g.agentShareService,
 		g.cfg,
+		g.kbPermissionService,
 	)
 }
 
@@ -604,6 +628,7 @@ func (g *rbacGuards) KBAccessWriteFromKnowledgeIDParam(param string) gin.Handler
 		g.kbShareService,
 		g.agentShareService,
 		g.cfg,
+		g.kbPermissionService,
 	)
 }
 
@@ -618,6 +643,7 @@ func (g *rbacGuards) KBAccessReadFromChunkIDParam(param string) gin.HandlerFunc 
 		g.kbShareService,
 		g.agentShareService,
 		g.cfg,
+		g.kbPermissionService,
 	)
 }
 
@@ -632,5 +658,6 @@ func (g *rbacGuards) KBAccessWriteFromChunkIDParam(param string) gin.HandlerFunc
 		g.kbShareService,
 		g.agentShareService,
 		g.cfg,
+		g.kbPermissionService,
 	)
 }

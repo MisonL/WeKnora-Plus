@@ -4,6 +4,8 @@ import (
 	"context"
 	stderrors "errors"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/hitl"
 	"github.com/Tencent/WeKnora/internal/application/service"
@@ -33,12 +35,18 @@ type Handler struct {
 	tenantService        interfaces.TenantService        // Service for loading tenant (shared agent context)
 	agentShareService    interfaces.AgentShareService    // Service for resolving shared agents (KB scope in retrieval)
 	kbShareService       interfaces.KBShareService       // Service for resolving shared KB permissions
-	fileService          interfaces.FileService          // Service for file storage (image uploads)
-	resourceCatalog      interfaces.ResourceCatalog
-	storageResolver      interfaces.StorageBackendResolver
-	modelService         interfaces.ModelService // Service for model management (VLM access)
-	attachmentProcessor  *AttachmentProcessor    // Processor for file attachments
-	temporaryDocuments   interfaces.TemporaryDocumentService
+	// kbPermissionService enforces per-KB member grants on restricted KBs for
+	// explicit chat/search targets. Nil disables the check (tests).
+	kbPermissionService interfaces.KBPermissionService
+	// knowledgeLookup resolves an explicit knowledge_id to its parent KB so the
+	// same restricted-access check covers document targets. May be nil in tests.
+	knowledgeLookup     KnowledgeKBResolver
+	fileService         interfaces.FileService // Service for file storage (image uploads)
+	resourceCatalog     interfaces.ResourceCatalog
+	storageResolver     interfaces.StorageBackendResolver
+	modelService        interfaces.ModelService // Service for model management (VLM access)
+	attachmentProcessor *AttachmentProcessor    // Processor for file attachments
+	temporaryDocuments  interfaces.TemporaryDocumentService
 	// artifactCollector drains skill-generated files from the session sandbox
 	// after an agent turn completes. May be nil when the sandbox backend does
 	// not support artifact collection; handlers must check before using.
@@ -312,6 +320,9 @@ func (h *Handler) GetSession(c *gin.Context) {
 // @Param        keyword    query     string  false  "标题模糊搜索"  extensions(x-agent)
 // @Param        source     query     string  false  "来源过滤：web / embed / api / feishu / wechat / slack / ...（api、embed、IM 渠道需 Admin+）"
 // @Param        agent_id   query     string  false  "按 Agent 过滤（仅对 IM 会话生效）"
+// @Param        chat_id    query     string  false  "按 IM 会话所在群/单聊 ID 过滤（渠道会话台同群提问人）"
+// @Param        chat_kind  query     string  false  "IM 会话类型过滤：direct 单聊 / group 群聊" Enums(direct, group)
+// @Param        days       query     int     false  "仅返回最近 N 天内活跃的会话（1-365）"  minimum(1)  maximum(365)
 // @Success      200        {object}  sessionListResponse  "会话列表"
 // @Failure      400        {object}  errors.AppError         "请求参数错误"
 // @Security     Bearer
@@ -338,13 +349,30 @@ func (h *Handler) GetSessionsByTenant(c *gin.Context) {
 	// Response items always include pin state and (when available) IM origin
 	// fields so the frontend can render pin icons / source badges without a
 	// second roundtrip. An omitted kind selects normal conversations.
+	chatKind := c.Query("chat_kind")
+	if chatKind != "" && chatKind != "direct" && chatKind != "group" {
+		_ = c.Error(errors.NewBadRequestError("chat_kind must be direct or group"))
+		return
+	}
+	var updatedAfter time.Time
+	if rawDays := c.Query("days"); rawDays != "" {
+		days, parseErr := strconv.Atoi(rawDays)
+		if parseErr != nil || days < 1 || days > 365 {
+			_ = c.Error(errors.NewBadRequestError("days must be between 1 and 365"))
+			return
+		}
+		updatedAfter = time.Now().AddDate(0, 0, -days)
+	}
 	result, err := h.sessionService.ListSessions(ctx, &types.SessionListQuery{
-		Kind:     kind,
-		Keyword:  c.Query("keyword"),
-		Source:   c.Query("source"),
-		AgentID:  c.Query("agent_id"),
-		Page:     pagination.Page,
-		PageSize: pagination.PageSize,
+		Kind:         kind,
+		Keyword:      c.Query("keyword"),
+		Source:       c.Query("source"),
+		AgentID:      c.Query("agent_id"),
+		ChatID:       c.Query("chat_id"),
+		ChatKind:     chatKind,
+		UpdatedAfter: updatedAfter,
+		Page:         pagination.Page,
+		PageSize:     pagination.PageSize,
 	})
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
@@ -695,4 +723,21 @@ func (h *Handler) setSessionPinned(c *gin.Context, pinned bool) {
 // SetCollaborationStopper persists stops independently of the live stream owner.
 func (h *Handler) SetCollaborationStopper(stop func(context.Context, string, string) error) {
 	h.stopCollaboration = stop
+}
+
+// WithKBPermissionService wires per-KB member access after construction.
+func (h *Handler) WithKBPermissionService(svc interfaces.KBPermissionService) *Handler {
+	h.kbPermissionService = svc
+	return h
+}
+
+// KnowledgeKBResolver resolves a knowledge document to its parent KB.
+type KnowledgeKBResolver interface {
+	GetKnowledgeByIDOnly(ctx context.Context, id string) (*types.Knowledge, error)
+}
+
+// WithKnowledgeLookup wires document-target resolution for restricted KBs.
+func (h *Handler) WithKnowledgeLookup(svc KnowledgeKBResolver) *Handler {
+	h.knowledgeLookup = svc
+	return h
 }

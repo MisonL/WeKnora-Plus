@@ -1,5 +1,6 @@
 import { get, post, put } from '../../utils/request';
 import { getApiBaseUrl } from '../../utils/api-base';
+import { getAccessToken } from '../../utils/authSession';
 import i18n from '@/i18n'
 import type { ModelCapabilities, ModelSpecOverride, ReasoningEffortLevel } from '../model'
 
@@ -466,8 +467,9 @@ export function testMultimodalFunction(testData: {
         formData.append('chunk_overlap', testData.chunk_overlap.toString());
         formData.append('separators', JSON.stringify(testData.separators));
 
-        // 获取鉴权Token
-        const token = localStorage.getItem('weknora_token');
+        // 获取鉴权Token（web 会话走 HttpOnly cookie，同源 fetch 自动携带；
+        // 仅桌面 shell 在内存中持有 Bearer）
+        const token = getAccessToken();
         const headers: Record<string, string> = {};
         if (token) {
             headers['Authorization'] = `Bearer ${token}`;

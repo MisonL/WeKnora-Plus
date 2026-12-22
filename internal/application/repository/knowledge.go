@@ -102,6 +102,28 @@ func (r *knowledgeRepository) GetKnowledgeByIDOnly(ctx context.Context, id strin
 	return &knowledge, nil
 }
 
+// GetKnowledgeByOperationID resolves an upload retry against the row its first
+// attempt recorded. Soft-deleted rows are invisible to this lookup: a document
+// deleted between attempts must not block a fresh upload under a reused id.
+func (r *knowledgeRepository) GetKnowledgeByOperationID(
+	ctx context.Context, tenantID uint64, operationID string,
+) (*types.Knowledge, error) {
+	if operationID == "" {
+		return nil, nil
+	}
+	var knowledge types.Knowledge
+	err := r.db.WithContext(ctx).
+		Where("tenant_id = ? AND operation_id = ?", tenantID, operationID).
+		First(&knowledge).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &knowledge, nil
+}
+
 // ListKnowledgeByKnowledgeBaseID lists all knowledge in a knowledge base
 func (r *knowledgeRepository) ListKnowledgeByKnowledgeBaseID(
 	ctx context.Context, tenantID uint64, kbID string,

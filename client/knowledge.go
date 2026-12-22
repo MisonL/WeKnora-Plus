@@ -178,6 +178,9 @@ func (c *Client) CreateKnowledgeFromFile(ctx context.Context,
 	req.GetBody = func() (io.ReadCloser, error) { return body.open() }
 	req.Header.Set("Content-Type", body.contentType())
 	c.applyAuthHeaders(ctx, req)
+	if opID := operationIDFromContext(ctx); opID != "" {
+		req.Header.Set("X-Operation-ID", opID)
+	}
 
 	// Send the request under the upload ceiling rather than the ordinary
 	// request timeout: the body is transferred at the link's rate, and the

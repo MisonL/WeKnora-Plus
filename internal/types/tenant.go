@@ -656,8 +656,8 @@ type OSSEngineConfig struct {
 }
 
 // ValidateForTenantWrite rejects OSS auth modes that must never be persisted
-// through workspace-level configuration: role credentials are allowed only on
-// the environment backend, because that path is not user-editable.
+// through workspace-level configuration. RAM role credentials are reserved
+// for the non-user-editable environment backend.
 func (c *OSSEngineConfig) ValidateForTenantWrite() error {
 	if c == nil {
 		return nil

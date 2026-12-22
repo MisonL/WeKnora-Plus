@@ -199,7 +199,47 @@
           </div>
 
           <div class="form-content">
-            <t-form ref="formRef" :data="formData" :rules="formRules" @submit="handleLogin" layout="vertical"
+            <!-- Second half of the password sign-in: the credentials were
+                 accepted, but the session waits for mailbox proof from this
+                 device. The form is replaced, not stacked, so a stale
+                 password cannot be resubmitted mid-challenge. -->
+            <div v-if="deviceChallengeId" class="device-verify">
+              <div class="device-verify__head">
+                <t-icon name="mobile" class="device-verify__icon" size="22px" />
+                <div>
+                  <div class="device-verify__title">{{ $t('auth.deviceVerifyTitle') }}</div>
+                  <p class="device-verify__hint">{{ $t('auth.deviceVerifyHint', { email: maskedLoginEmail }) }}</p>
+                </div>
+              </div>
+              <!-- A wrapping native label is the only form that reaches the
+                   inner <input>: TDesign forwards just a whitelist of attrs,
+                   so aria-label on the component would stay on its wrapper. -->
+              <label class="device-verify__field">
+                <span class="sr-only">{{ $t('auth.deviceCodeLabel') }}</span>
+                <t-input ref="deviceCodeInput" v-model="deviceCode" class="device-verify__code"
+                  :placeholder="$t('auth.deviceCodePlaceholder')"
+                  type="tel" autocomplete="one-time-code" :maxlength="6" size="large"
+                  :disabled="deviceVerifying" @enter="handleVerifyDevice" @input="deviceVerifyError = ''" />
+              </label>
+              <div v-if="deviceVerifyError" role="alert" aria-live="assertive">
+                <t-alert theme="error" :message="deviceVerifyError" class="device-verify__error" />
+              </div>
+              <t-button theme="primary" size="large" block class="submit-button" :loading="deviceVerifying"
+                @click="handleVerifyDevice">
+                {{ deviceVerifying ? $t('auth.deviceVerifying') : $t('auth.deviceVerifyButton') }}
+              </t-button>
+              <p class="device-verify__resend-hint">{{ $t('auth.deviceVerifyResendHint') }}</p>
+              <t-button theme="default" variant="text" size="large" block class="device-verify__back"
+                :disabled="deviceVerifying" @click="cancelDeviceVerification">
+                {{ $t('auth.deviceBackToSignIn') }}
+              </t-button>
+              <t-button v-if="registrationEnabled" theme="primary" variant="text" size="large" block
+                class="device-verify__register" :disabled="deviceVerifying" @click="toggleMode">
+                {{ $t('auth.firstTime') }} {{ $t('auth.createAccount') }}
+              </t-button>
+            </div>
+
+            <t-form v-else ref="formRef" :data="formData" :rules="formRules" @submit="handleLogin" layout="vertical"
               label-align="top">
               <t-form-item :label="$t('auth.email')" name="email">
                 <t-input v-model="formData.email" :placeholder="$t('auth.emailPlaceholder')" type="text"
@@ -210,6 +250,20 @@
                 <t-input v-model="formData.password" :placeholder="$t('auth.passwordPlaceholder')" type="password"
                   autocomplete="current-password" size="large" :disabled="loading" @enter="handleLogin" />
               </t-form-item>
+
+              <div class="forgot-password-row">
+                <router-link to="/forgot-password" class="forgot-password-link">
+                  {{ $t('auth.forgotPasswordLink') }}
+                </router-link>
+              </div>
+
+              <div v-if="emailNotVerified" class="email-verify-banner">
+                <t-alert theme="warning" :message="$t('auth.emailNotVerifiedHint')" />
+                <t-button theme="primary" variant="outline" size="small" class="email-verify-resend"
+                  :loading="resendLoading" :disabled="loading" @click="handleResendVerification">
+                  {{ $t('auth.resendVerification') }}
+                </t-button>
+              </div>
 
               <t-button type="submit" theme="primary" size="large" block :loading="loading" class="submit-button">
                 {{ loading ? $t('auth.loggingIn') : $t('auth.login') }}
@@ -289,6 +343,27 @@
               <t-form-item :label="$t('auth.email')" name="email">
                 <t-input v-model="registerData.email" :placeholder="$t('auth.emailPlaceholder')" type="text"
                   autocomplete="email" size="large" :disabled="loading" />
+                <p v-if="allowedEmailDomains.length" class="register-domain-hint">
+                  {{ $t('auth.emailDomainHint', { domains: allowedEmailDomains.join(', ') }) }}
+                </p>
+              </t-form-item>
+
+              <t-form-item v-if="registrationOTPRequired" :label="$t('auth.registrationCodeLabel')" name="otp">
+                <div class="registration-code-control">
+                  <t-input v-model="registerData.otp" :placeholder="$t('auth.registrationCodePlaceholder')"
+                    type="tel" autocomplete="one-time-code" :maxlength="6" size="large" :disabled="loading" />
+                  <t-button type="button" theme="primary" variant="outline" size="large"
+                    :loading="registrationCodeSending"
+                    :disabled="loading || registrationCodeSending || registrationCodeButtonCoolingDown"
+                    @click="handleSendRegistrationCode">
+                    {{ registrationCodeButtonCoolingDown
+                      ? $t('auth.registrationCodeCountdown', { seconds: registrationCodeCooldown })
+                      : registrationCodeSending ? $t('auth.sendingRegistrationCode') : $t('auth.sendRegistrationCode') }}
+                  </t-button>
+                </div>
+                <p class="registration-code-hint">{{ $t('auth.registrationCodeHint') }}</p>
+                <t-alert v-if="registrationCodeError" theme="error" :message="registrationCodeError"
+                  class="registration-code-error" />
               </t-form-item>
 
               <t-form-item :label="$t('auth.password')" name="password">
@@ -342,8 +417,10 @@ import { useRoute, useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { useRoleLabel } from '@/composables/useRoleLabel'
 import { notifyLoginSuccess } from '@/utils/loginNotify'
-import { canRegister } from './registrationPolicy'
+import { canRegister, emailDomainAllowed } from './registrationPolicy'
+import { isDeviceVerificationCode, maskEmailForHint, throttledMessageKey } from './deviceVerification'
 import { newPasswordRules } from '@/utils/passwordPolicy'
+import { registrationCodeCooldownSeconds } from '@/utils/registrationCodeCooldown'
 import { Swiper, SwiperSlide } from 'swiper/vue'
 import { Autoplay, EffectFade, Pagination } from 'swiper/modules'
 import 'swiper/css'
@@ -359,12 +436,17 @@ import {
   userInfoFromApi,
   getInvitationByToken,
   registerByInvite,
+  requestRegistrationCode,
+  resendVerificationEmail,
+  verifyLoginDevice,
+  exchangeCASJWT,
   type InviteLookup,
 } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 import { normalizeMainLocale, setI18nLanguage } from '@/i18n'
 import { useI18n } from 'vue-i18n'
 import { getApiBaseUrl } from '@/utils/api-base'
+import { extractCASJWTFromHash, stripHash } from '@/utils/casHash'
 
 // Import screenshot images
 import screenshot1 from '@/assets/img/screenshot-1.svg'
@@ -420,6 +502,33 @@ const oidcProviderName = ref('')
 const registrationMode = ref('')
 const registrationEnabled = computed(() => canRegister(registrationMode.value, !!inviteLookup.value))
 const complexPasswordEnabled = ref(false)
+// Registration allowlist (auth.allowed_email_domains) mirrored from
+// /auth/config. Empty means "no restriction"; the form refuses an address
+// outside the list before it is submitted or a mail code is requested.
+const allowedEmailDomains = ref<string[]>([])
+const registrationOTPRequired = ref(false)
+const registrationCodeSending = ref(false)
+const registrationCodeCooldown = ref(0)
+const registrationCodeCooldownEmail = ref('')
+const registrationCodeError = ref('')
+let registrationCodeTimer: ReturnType<typeof setInterval> | undefined
+let registrationCodeCooldownDeadline = 0
+
+// Set when login is refused with code "email_not_verified": renders the
+// inline resend panel instead of a one-off toast that would leave the user
+// without a next step.
+const emailNotVerified = ref(false)
+const resendLoading = ref(false)
+// Non-empty while a password sign-in waits for the new-device code. Holds the
+// challenge id the verify endpoint redeems; the device binding is the
+// HttpOnly cookie the login response set, or the device token returned in
+// the body for bearer transport (desktop shell).
+const deviceChallengeId = ref('')
+const deviceToken = ref('')
+const deviceCode = ref('')
+const deviceCodeInput = ref<{ focus?: () => void } | null>(null)
+const deviceVerifying = ref(false)
+const deviceVerifyError = ref('')
 
 // invite-link state. When the URL carries ?token=xxx we resolve it to
 // the originating tenant + role and switch the form into a "register
@@ -461,7 +570,8 @@ const registerData = reactive<{ [key: string]: any }>({
   username: '',
   email: '',
   password: '',
-  confirmPassword: ''
+  confirmPassword: '',
+  otp: ''
 })
 
 // Login form validation rules
@@ -491,7 +601,12 @@ const registerRules = computed(() => ({
   ],
   email: [
     { required: true, message: t('auth.emailRequired'), type: 'error' },
-    { email: true, message: t('auth.emailInvalid'), type: 'error' }
+    { email: true, message: t('auth.emailInvalid'), type: 'error' },
+    {
+      validator: (val: string) => emailDomainAllowed(val, allowedEmailDomains.value),
+      message: t('auth.emailDomainNotAllowed', { domains: allowedEmailDomains.value.join(', ') }),
+      type: 'error'
+    }
   ],
   password: newPasswordRules(t, complexPasswordEnabled.value),
   confirmPassword: [
@@ -501,12 +616,61 @@ const registerRules = computed(() => ({
       message: t('auth.passwordMismatch'),
       type: 'error'
     }
-  ]
+  ],
+  otp: registrationOTPRequired.value
+    ? [
+        { required: true, message: t('auth.registrationCodeLabel'), type: 'error' },
+        { pattern: /^\d{6}$/, message: t('auth.registrationCodeInvalid'), type: 'error' }
+      ]
+    : []
 }))
+
+const registrationCodeButtonCoolingDown = computed(() =>
+  registrationCodeCooldown.value > 0 &&
+  registerData.email.trim().toLowerCase() === registrationCodeCooldownEmail.value
+)
+
+const handleSendRegistrationCode = async () => {
+  const email = String(registerData.email || '').trim()
+  if (!email) {
+    registrationCodeError.value = t('auth.emailRequired')
+    return
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    registrationCodeError.value = t('auth.emailInvalid')
+    return
+  }
+  if (!emailDomainAllowed(email, allowedEmailDomains.value)) {
+    registrationCodeError.value = t('auth.emailDomainNotAllowed', { domains: allowedEmailDomains.value.join(', ') })
+    return
+  }
+  registrationCodeError.value = ''
+  registrationCodeSending.value = true
+  try {
+    await requestRegistrationCode(email)
+    registrationCodeCooldownEmail.value = email.toLowerCase()
+    registrationCodeCooldown.value = 60
+    registrationCodeCooldownDeadline = Date.now() + 60_000
+    if (registrationCodeTimer) clearInterval(registrationCodeTimer)
+    registrationCodeTimer = setInterval(() => {
+      registrationCodeCooldown.value = registrationCodeCooldownSeconds(registrationCodeCooldownDeadline)
+      if (registrationCodeCooldown.value === 0 && registrationCodeTimer) {
+        clearInterval(registrationCodeTimer)
+        registrationCodeTimer = undefined
+      }
+    }, 1000)
+    MessagePlugin.success(t('auth.registrationCodeSent'))
+  } catch (error: any) {
+    registrationCodeError.value = error?.message || t('auth.registrationCodeError')
+  } finally {
+    registrationCodeSending.value = false
+  }
+}
 
 // Toggle login/register mode
 const toggleMode = () => {
   isRegisterMode.value = !isRegisterMode.value && registrationEnabled.value
+  cancelDeviceVerification()
 
   Object.keys(registerData).forEach(key => {
     (registerData as any)[key] = ''
@@ -548,6 +712,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('click', handleClickOutside)
+  if (registrationCodeTimer) clearInterval(registrationCodeTimer)
 })
 
 const persistLoginResponse = async (response: any, skipRedirect = false) => {
@@ -556,7 +721,7 @@ const persistLoginResponse = async (response: any, skipRedirect = false) => {
   // identical — `active_tenant` is the tenant whose ID is encoded in the
   // JWT, defaulting to the user's home tenant on a fresh login.
   const activeTenant = response.active_tenant || response.tenant
-  if (response.user && response.token) {
+  if (response.user) {
     // user.tenant_id must be the user's HOME tenant (the immutable row
     // on the users table); useHomeTenant() and the home-badge logic both
     // assume so. The ACTIVE tenant (which can differ from home when the
@@ -564,10 +729,15 @@ const persistLoginResponse = async (response: any, skipRedirect = false) => {
     // expressed separately via setSelectedTenant below.
     const homeTenantIdRaw = response.user.tenant_id ?? activeTenant?.id ?? ''
     authStore.setUser(userInfoFromApi(response.user, homeTenantIdRaw))
-    authStore.setToken(response.token)
+    // Web login responses carry no tokens (HttpOnly cookies were set by the
+    // server); the desktop shell receives its Bearer pair in the body.
+    if (response.token) {
+      authStore.setToken(response.token)
+    }
     if (response.refresh_token) {
       authStore.setRefreshToken(response.refresh_token)
     }
+    authStore.activateSession()
     if (activeTenant) {
       authStore.setTenant({
         id: String(activeTenant.id) || '',
@@ -599,7 +769,18 @@ const persistLoginResponse = async (response: any, skipRedirect = false) => {
   // Pull runtime capabilities (including whether ordinary users may create
   // workspaces) before entering the main UI so create actions never flash
   // briefly when the deployment is invitation-only.
-  await authStore.refreshFromAuthMe()
+  //
+  // A false result means the controlled path refused the session — the
+  // shared marker says it was ended or replaced by another tab while this
+  // sign-in was completing, or the profile request failed. Reporting the
+  // login as successful and redirecting into the app would then run the UI
+  // on a session that is not the one just established; surface the failure
+  // instead. (The login response data was already applied above, so a
+  // transient profile failure keeps the tentatively loaded user.)
+  const applied = await authStore.refreshFromAuthMe()
+  if (!applied && (authStore.loggedOut || !authStore.user)) {
+    throw new Error(t('error.pleaseRelogin'))
+  }
   await nextTick()
   if (skipRedirect) return
   router.replace(authStore.hasValidTenant ? '/platform/knowledge-bases' : '/onboarding/workspace')
@@ -627,9 +808,15 @@ const loadAuthConfig = async () => {
     const response = await getAuthConfig()
     registrationMode.value = response.success ? response.registration_mode : ''
     complexPasswordEnabled.value = response.complex_password_enabled
+    registrationOTPRequired.value = !!response.registration_otp
+    allowedEmailDomains.value = Array.isArray(response.allowed_email_domains)
+      ? response.allowed_email_domains.filter((entry) => typeof entry === 'string' && entry.trim() !== '')
+      : []
   } catch {
     registrationMode.value = ''
     complexPasswordEnabled.value = false
+    registrationOTPRequired.value = false
+    allowedEmailDomains.value = []
   }
 }
 
@@ -676,6 +863,19 @@ const acceptAndEnter = async (token: string) => {
   }
 }
 
+// Shared tail of both sign-in paths: invitation redemption, session
+// persistence, redirect and the success notice.
+const finishLogin = async (response: any) => {
+  if (inviteToken.value) {
+    // 从邀请链接登录：持久化会话后兑换 token 并进入对应空间。
+    await persistLoginResponse(response, true)
+    await acceptAndEnter(inviteToken.value)
+    return
+  }
+  await persistLoginResponse(response)
+  notifyLoginSuccess(response, t, tm, formatRole, roleIcon)
+}
+
 // Handle login
 const handleLogin = async () => {
   try {
@@ -690,22 +890,135 @@ const handleLogin = async () => {
     })
 
     if (response.success) {
-      if (inviteToken.value) {
-        // 从邀请链接登录：持久化会话后兑换 token 并进入对应空间。
-        await persistLoginResponse(response, true)
-        await acceptAndEnter(inviteToken.value)
+      emailNotVerified.value = false
+      if (response.device_verification_required) {
+        // The password was right; the session waits for mailbox proof.
+        if (!response.challenge_id) {
+          deviceVerifyError.value = t('auth.deviceVerifyUnavailable')
+          MessagePlugin.error(t('auth.deviceVerifyUnavailable'))
+          return
+        }
+        deviceChallengeId.value = response.challenge_id
+        deviceToken.value = response.device_token || ''
+        deviceCode.value = ''
+        deviceVerifyError.value = ''
+        await nextTick()
+        deviceCodeInput.value?.focus?.()
         return
       }
-      await persistLoginResponse(response)
-      notifyLoginSuccess(response, t, tm, formatRole, roleIcon)
+      await finishLogin(response)
+    } else if (response.code === 'email_not_verified') {
+      // The credentials were right, the address was never proven. Keep the
+      // user on the form with a resend action instead of a dead-end toast.
+      emailNotVerified.value = true
+      MessagePlugin.warning(response.message || t('auth.emailNotVerified'))
+    } else if (response.http_status === 503) {
+      MessagePlugin.error(t('auth.serviceUnavailable'))
+    } else if (response.http_status === 429) {
+      MessagePlugin.error(t(throttledMessageKey(response.retry_after)))
     } else {
       MessagePlugin.error(response.message || t('auth.loginError'))
     }
   } catch (error: any) {
+    // Reached by persistLoginResponse / refresh failures, not by API errors:
+    // login() returns those as a response the branches above already mapped.
     console.error('登录错误:', error)
-    MessagePlugin.error(error.message || t('auth.loginErrorRetry'))
+    MessagePlugin.error(error?.message || t('auth.loginErrorRetry'))
   } finally {
     loading.value = false
+  }
+}
+
+const maskedLoginEmail = computed(() => maskEmailForHint(formData.email))
+
+// Redeem the mailed code for the pending sign-in. Success runs the same
+// persistence path as a plain login, so invite redemption and tenant
+// selection behave identically.
+const handleVerifyDevice = async () => {
+  if (deviceVerifying.value) return
+  const code = String(deviceCode.value || '').trim()
+  if (!isDeviceVerificationCode(code)) {
+    deviceVerifyError.value = t('auth.deviceVerifyInvalidFormat')
+    return
+  }
+  if (!deviceChallengeId.value) return
+  deviceVerifying.value = true
+  deviceVerifyError.value = ''
+  try {
+    const response = await verifyLoginDevice({
+      challenge_id: deviceChallengeId.value,
+      code,
+      ...(deviceToken.value ? { device_token: deviceToken.value } : {}),
+    })
+    if (!response.success) {
+      if (response.code === 'email_not_verified') {
+        // The deployment turned on the mailbox gate while the challenge was
+        // pending; fall back to the form with its resend banner.
+        cancelDeviceVerification()
+        emailNotVerified.value = true
+        MessagePlugin.warning(response.message || t('auth.emailNotVerified'))
+        return
+      }
+      // The server's own copy is English-only; the 400/503 branches use the
+      // localized text so the panel stays readable in every UI language.
+      if (response.http_status === 503) {
+        deviceVerifyError.value = t('auth.deviceVerifyUnavailable')
+      } else if (response.http_status === 429) {
+        deviceVerifyError.value = t(throttledMessageKey(response.retry_after))
+      } else if (typeof response.http_status === 'number' && response.http_status >= 500) {
+        deviceVerifyError.value = t('auth.deviceVerifyUnavailable')
+      } else if (typeof response.http_status === 'number') {
+        // 400 and other 4xx share the neutral copy; the server's own message
+        // is English-only.
+        deviceVerifyError.value = t('auth.deviceVerifyInvalid')
+      } else {
+        // No status means a coordination/network failure whose message the
+        // request layer already localized.
+        deviceVerifyError.value = response.message || t('auth.deviceVerifyInvalid')
+      }
+      return
+    }
+    // Keep the panel mounted until the session is actually applied; if
+    // persistence fails the user sees the error here instead of being
+    // dropped back to a password form with no explanation.
+    await finishLogin(response)
+    deviceChallengeId.value = ''
+    deviceToken.value = ''
+  } catch (error: any) {
+    deviceVerifyError.value = error?.status === 503
+      ? t('auth.deviceVerifyUnavailable')
+      : error.message || t('auth.deviceVerifyInvalid')
+  } finally {
+    deviceVerifying.value = false
+  }
+}
+
+// Abandon the challenge and return to the password form. The server-side
+// challenge stays live until it expires; the next sign-in retires it anyway.
+const cancelDeviceVerification = () => {
+  deviceChallengeId.value = ''
+  deviceToken.value = ''
+  deviceCode.value = ''
+  deviceVerifyError.value = ''
+}
+
+// Resend the verification mail for the address currently typed in the
+// login form. The endpoint answers 200 regardless of account state, so the
+// success toast is intentionally conditional in wording.
+const handleResendVerification = async () => {
+  const email = String(formData.email || '').trim()
+  if (!email) {
+    MessagePlugin.warning(t('auth.emailRequired'))
+    return
+  }
+  resendLoading.value = true
+  try {
+    await resendVerificationEmail(email)
+    MessagePlugin.success(t('auth.resendVerificationSent'))
+  } catch (error: any) {
+    MessagePlugin.error(error.message || t('auth.loginErrorRetry'))
+  } finally {
+    resendLoading.value = false
   }
 }
 
@@ -727,9 +1040,22 @@ const handleRegister = async () => {
         username: registerData.username,
         email: registerData.email,
         password: registerData.password,
+        otp: registerData.otp,
       })
       if (!response.success) {
         MessagePlugin.error(response.message || t('auth.registerFailed'))
+        return
+      }
+      if (response.email_verification_required) {
+        // No session was issued: the account exists but must verify the
+        // address first. Drop back to the login form with the email
+        // pre-filled so the eventual sign-in is one step away.
+        MessagePlugin.success(t('auth.registerVerifySent'))
+        isRegisterMode.value = false
+        formData.email = registerData.email
+        Object.keys(registerData).forEach(key => {
+          (registerData as any)[key] = ''
+        })
         return
       }
       MessagePlugin.success(t('auth.registerSuccess'))
@@ -743,11 +1069,16 @@ const handleRegister = async () => {
     const response = await register({
       username: registerData.username,
       email: registerData.email,
-      password: registerData.password
+      password: registerData.password,
+      otp: registerData.otp
     })
 
     if (response.success) {
-      MessagePlugin.success(t('auth.registerSuccess'))
+      MessagePlugin.success(
+        response.email_verification_required
+          ? t('auth.registerVerifySent')
+          : t('auth.registerSuccess')
+      )
 
       // Switch to login mode and fill in email
       isRegisterMode.value = false
@@ -770,6 +1101,43 @@ const handleRegister = async () => {
 
 // Check if already logged in; for lite edition, attempt transparent auto-setup
 onMounted(async () => {
+  // CAS SSO landing: the integrating portal redirects here with the ticket in
+  // the URL fragment (`/login#cas_jwt=...`). Fragments never leave the
+  // browser, so the ticket stays out of server logs; consume it and strip it
+  // from the address bar before any other auto-flow (logged-in redirect /
+  // auto-setup / OIDC / invite) can decide where the user goes.
+  const casTicket = extractCASJWTFromHash(window.location.hash || '')
+  if (casTicket) {
+    if (window.history && typeof window.history.replaceState === 'function') {
+      window.history.replaceState(null, '', stripHash(window.location.pathname, window.location.search))
+    }
+    loading.value = true
+    try {
+      const response = await exchangeCASJWT(casTicket)
+      if (response.success) {
+        try {
+          await persistLoginResponse(response)
+          return
+        } catch (error: any) {
+          // The CAS exchange succeeded but applying the session failed
+          // (profile fetch refused or errored, marker rejected). Falling
+          // through without catching would leave an unhandled rejection
+          // and silently skip the flows below — the page would look
+          // normal but never load the auth config or the invite form.
+          console.error('CAS 会话应用失败:', error)
+          MessagePlugin.error(error?.message || t('auth.casLoginFailed'))
+        }
+      } else {
+        MessagePlugin.error(response.message || t('auth.casLoginFailed'))
+      }
+    } catch (error: any) {
+      console.error('CAS 登录失败:', error)
+      MessagePlugin.error(error?.message || t('auth.casLoginFailed'))
+    } finally {
+      loading.value = false
+    }
+  }
+
   // Share-link landing: ?token=xxx switches the form into invite-
   // register mode before any other auto-flow (logged-in redirect /
   // auto-setup / OIDC) gets a chance to redirect. Resolution failure
@@ -803,6 +1171,10 @@ onMounted(async () => {
     }
 
     // 2. 已登录则直接兑换 token 进入空间（三种模式通用）。
+    // 页面刷新后 cookie 会话还没进 store，先探测一次再判断。
+    if (!authStore.isLoggedIn) {
+      await authStore.hydrateSession()
+    }
     if (authStore.isLoggedIn && (await authStore.refreshFromAuthMe())) {
       await acceptAndEnter(tokenFromQuery)
       return
@@ -1682,7 +2054,11 @@ onMounted(async () => {
 @media (max-width: 768px) {
   .login-layout {
     flex-direction: column;
+    /* 预留顶部安全区，iOS 独立 Web App 状态栏下内容不被遮挡；
+       用 calc 相加，保留原偏移而不是用安全区替换它 */
     padding-top: 64px;
+    padding-top: calc(env(safe-area-inset-top, 0px) + 64px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     box-sizing: border-box;
   }
 
@@ -1706,6 +2082,7 @@ onMounted(async () => {
 
   .header-logo {
     top: 22px;
+    top: calc(env(safe-area-inset-top, 0px) + 22px);
     left: 30px;
 
     .logo-image {
@@ -1734,6 +2111,7 @@ onMounted(async () => {
 
   .header-links {
     top: 18px;
+    top: calc(env(safe-area-inset-top, 0px) + 18px);
     right: 18px;
     gap: 8px;
 
@@ -1767,6 +2145,7 @@ onMounted(async () => {
 
   .header-logo {
     top: 18px;
+    top: calc(env(safe-area-inset-top, 0px) + 18px);
     left: 20px;
 
     .logo-image {
@@ -1789,6 +2168,7 @@ onMounted(async () => {
 
   .header-links {
     top: 14px;
+    top: calc(env(safe-area-inset-top, 0px) + 14px);
     right: 14px;
     gap: 6px;
     flex-wrap: wrap;
@@ -1798,6 +2178,11 @@ onMounted(async () => {
     }
 
     .header-link {
+      /* 触控目标下限 44px，避免图标在手机上难以点中 */
+      box-sizing: border-box;
+      min-width: 44px;
+      min-height: 44px;
+      justify-content: center;
       padding: 7px 10px;
       font-size: var(--app-text-xs);
     }
@@ -1823,6 +2208,146 @@ onMounted(async () => {
   .animated-bg {
     display: none;
   }
+}
+
+.forgot-password-row {
+  display: flex;
+  justify-content: flex-end;
+  margin: -8px 0 12px;
+}
+
+.email-verify-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.email-verify-resend {
+  align-self: flex-start;
+  min-height: 32px;
+}
+
+.device-verify {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.device-verify__head {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.device-verify__icon {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--td-brand-color);
+}
+
+.device-verify__title {
+  font-size: var(--app-text-lg);
+  font-weight: 600;
+  color: var(--td-text-color-primary);
+}
+
+.device-verify__hint {
+  margin: 4px 0 0;
+  color: var(--td-text-color-secondary);
+  font-size: var(--app-text-sm);
+  line-height: 1.5;
+}
+
+.device-verify__code :deep(.t-input) {
+  letter-spacing: 0.3em;
+  font-variant-numeric: tabular-nums;
+}
+
+.device-verify__field {
+  display: block;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.device-verify__resend-hint {
+  margin: 0;
+  color: var(--td-text-color-secondary);
+  font-size: var(--app-text-sm);
+  line-height: 1.5;
+}
+
+.device-verify__back {
+  color: var(--td-text-color-secondary);
+  min-height: 44px;
+}
+
+.device-verify__register {
+  min-height: 44px;
+}
+
+.registration-code-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.registration-code-control .t-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.registration-code-control .t-button {
+  flex: 0 0 auto;
+  min-height: 40px;
+}
+
+.registration-code-hint {
+  margin: 6px 0 0;
+  color: var(--td-text-color-secondary);
+  font-size: var(--app-text-sm);
+}
+
+.register-domain-hint {
+  margin: 6px 0 0;
+  color: var(--td-text-color-secondary);
+  font-size: var(--app-text-sm);
+}
+
+.registration-code-error {
+  margin-top: 8px;
+}
+
+@media (max-width: 480px) {
+  .registration-code-control {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .registration-code-control .t-button {
+    width: 100%;
+  }
+}
+
+.forgot-password-link {
+  font-size: var(--app-text-md);
+  color: var(--td-brand-color);
+  text-decoration: none;
+}
+
+.forgot-password-link:hover {
+  text-decoration: underline;
 }
 </style>
 

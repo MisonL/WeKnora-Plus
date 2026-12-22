@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -88,14 +89,24 @@ func TestSanitizeBody(t *testing.T) {
 			want: `{"password":"***","token":"***"}`,
 		},
 		{
+			name: "registration code is masked",
+			in:   `{"email":"applicant@example.com","otp":"123456"}`,
+			want: `{"email":"***","otp":"***"}`,
+		},
+		{
 			name: "sandbox terminal handshake ticket in JSON body",
 			in:   `{"success":true,"data":{"ticket":"eyJhbGciOiJIUzI1NiJ9.payload.signature","expires_in":120}}`,
 			want: `{"success":true,"data":{"ticket":"***","expires_in":120}}`,
 		},
 		{
+			name: "CAS JWT ticket field is masked",
+			in:   `{"jwt":"eyJhbGciOiJIUzI1NiJ9.payload.signature"}`,
+			want: `{"jwt":"***"}`,
+		},
+		{
 			name: "snake_case new_password and old_password",
 			in:   `{"email":"alice@example.com","new_password":"FreshPass9","old_password":"OldPass9"}`,
-			want: `{"email":"alice@example.com","new_password":"***","old_password":"***"}`,
+			want: `{"email":"***","new_password":"***","old_password":"***"}`,
 		},
 		{
 			name: "extra whitespace around colon",
@@ -404,6 +415,18 @@ func TestSkipsBodyLoggingForSecretRoutes(t *testing.T) {
 		"/api/v1/me/credential-vault/abc",
 		"/api/v1/local-browser/x",
 		"/api/v1/me/browser",
+		"/api/v1/auth/forgot-password",
+		"/api/v1/auth/reset-password",
+		"/api/v1/auth/resend-verification",
+		"/api/v1/auth/cas/exchange",
+		// The OIDC hand-off id is a one-time bearer credential.
+		"/api/v1/auth/oidc/exchange",
+		// Sign-in and registration bodies carry the account address.
+		"/api/v1/auth/login",
+		"/api/v1/auth/register",
+		"/api/v1/auth/register-by-invite",
+		// The admin mail test names its recipient under "to".
+		"/api/v1/system/admin/mail/test",
 	} {
 		if !skipsBodyLogging(p) {
 			t.Errorf("%s must not have its body logged", p)
@@ -412,6 +435,76 @@ func TestSkipsBodyLoggingForSecretRoutes(t *testing.T) {
 	for _, p := range []string{"/api/v1/agent/prompts/p1", "/api/v1/me/env-vars"} {
 		if skipsBodyLogging(p) {
 			t.Errorf("%s keeps its body log", p)
+		}
+	}
+}
+
+// Account addresses are personal data, and the auth and admin surfaces echo
+// them in bodies the access log records: a login or profile response carries
+// the user object, member lists carry the invited address, and system-admin
+// user management carries it in both directions. The key must therefore be
+// masked wherever it appears, at any depth and in any spelling, while the
+// neighbouring fields stay readable.
+func TestSanitizeBodyMasksAccountAddresses(t *testing.T) {
+	for _, body := range []string{
+		`{"email":"alice@example.com","username":"alice"}`,
+		`{"Email":"Alice@Example.com"}`,
+		`{"success":true,"data":{"user":{"email":"alice@example.com","id":"u-1"}}}`,
+		`{"members":[{"email":"alice@example.com","role":"editor"},{"email":"bob@example.com"}]}`,
+	} {
+		got := sanitizeBody(body)
+		if strings.Contains(got, "example.com") || strings.Contains(got, "@") {
+			t.Fatalf("address survived the redactor: %s", got)
+		}
+		if !json.Valid([]byte(got)) {
+			t.Fatalf("sanitizeBody produced invalid JSON: %s", got)
+		}
+	}
+	// Adjacent fields must keep their content, or the log stops being useful.
+	got := sanitizeBody(`{"email":"alice@example.com","username":"alice","id":"u-1"}`)
+	if !strings.Contains(got, `"username":"alice"`) {
+		t.Fatalf("non-address fields were dropped: %s", got)
+	}
+	if !strings.Contains(got, `"id":"u-1"`) {
+		t.Fatalf("id was dropped: %s", got)
+	}
+}
+
+// A truncated or non-JSON body still must not keep an address: the regex
+// fallback covers the JSON shapes the structured pass cannot parse, and the
+// form redactor covers urlencoded bodies.
+func TestSanitizeBodyMasksAddressInFallbackBodies(t *testing.T) {
+	if got := sanitizeBody(`{"email":"alice@example.com"`); strings.Contains(got, "alice@") {
+		t.Fatalf("address survived the truncated-body redactor: %s", got)
+	}
+	got := sanitizeFormBody(`email=alice%40example.com&password=x`, nil)
+	// url.Values.Encode escapes the mask ("%2A%2A%2A"); decode before checking.
+	decoded, err := url.QueryUnescape(got)
+	if err != nil {
+		t.Fatalf("sanitizeFormBody produced undecodable output %q: %v", got, err)
+	}
+	if strings.Contains(decoded, "example.com") || strings.Contains(decoded, "alice") {
+		t.Fatalf("address survived the form redactor: %s", got)
+	}
+	if !strings.Contains(decoded, "password=***") {
+		t.Fatalf("form redactor lost the password mask: %s", got)
+	}
+}
+
+// The OIDC hand-off id is a one-time bearer credential: redeeming it hands
+// over a live session pair. Even on a body that still gets logged, the field
+// must never survive in clear text.
+func TestSanitizeBodyMasksOIDCHandoff(t *testing.T) {
+	for _, body := range []string{
+		`{"handoff":"synthetic-handoff-id"}`,
+		`{"handoff":"synthetic-handoff-id","user":{"email":"u@example.com"}}`,
+	} {
+		got := sanitizeBody(body)
+		if strings.Contains(got, "synthetic-handoff-id") {
+			t.Fatalf("handoff id leaked: %s", got)
+		}
+		if !json.Valid([]byte(got)) {
+			t.Fatalf("sanitizeBody produced invalid JSON: %s", got)
 		}
 	}
 }
@@ -457,6 +550,52 @@ func TestLoggerRedactsResourceTokenAndPresignedSignature(t *testing.T) {
 	}
 	if !strings.Contains(out, "/r/***") {
 		t.Fatalf("access log lost the resource path: %s", out)
+	}
+}
+
+func TestLoggerOmitsRegistrationBodies(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, path := range []string{
+		"/api/v1/auth/registration-code",
+		"/api/v1/auth/register",
+		"/api/v1/auth/register-by-invite",
+	} {
+		t.Run(path, func(t *testing.T) {
+			var output bytes.Buffer
+			logger.SetOutput(&output)
+			t.Cleanup(func() { logger.SetOutput(os.Stdout) })
+			r := gin.New()
+			r.Use(Logger())
+			r.POST(path, func(c *gin.Context) {
+				var body map[string]string
+				if err := c.ShouldBindJSON(&body); err != nil {
+					t.Fatalf("request body was not preserved: %v", err)
+				}
+				if body["email"] != "applicant@example.com" || body["otp"] != "654321" {
+					t.Fatal("logger changed the registration request body")
+				}
+				// Registration responses also contain an address. Exercise the
+				// response capture along with the request preview.
+				c.JSON(http.StatusCreated, body)
+			})
+			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(
+				`{"email":"applicant@example.com","otp":"654321","password":"password123"}`))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			r.ServeHTTP(response, request)
+			if response.Code != http.StatusCreated {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+			line := output.String()
+			if !strings.Contains(line, path) {
+				t.Fatalf("access metadata was not logged: %s", line)
+			}
+			for _, secret := range []string{"applicant@example.com", "654321", "password123"} {
+				if strings.Contains(line, secret) {
+					t.Fatalf("registration access log leaked %q: %s", secret, line)
+				}
+			}
+		})
 	}
 }
 
@@ -607,5 +746,17 @@ func TestSanitizeBodyMasksCOSPresignedURLSignatures(t *testing.T) {
 	}
 	if !json.Valid([]byte(got)) {
 		t.Fatalf("sanitizeBody produced invalid JSON: %s", got)
+	}
+}
+
+// Access-log paths go through sanitizeQuery; a mailbox typed into the admin
+// or member search box must not land in the log line.
+func TestSanitizeQueryRedactsEmailSearchParameter(t *testing.T) {
+	got := sanitizeQuery("q=alice%40example.com&page=1")
+	if strings.Contains(got, "example.com") {
+		t.Fatalf("sanitizeQuery() leaked the search address: %q", got)
+	}
+	if !strings.Contains(got, "q=%2A%2A%2A") || !strings.Contains(got, "page=1") {
+		t.Fatalf("sanitizeQuery() = %q, want masked q and kept page", got)
 	}
 }

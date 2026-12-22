@@ -106,6 +106,10 @@ func (s *faqBindingChunkService) UpdateChunk(ctx context.Context, chunk *types.C
 	return s.repo.UpdateChunk(ctx, chunk)
 }
 
+func (s *faqBindingChunkService) GetRepository() interfaces.ChunkRepository {
+	return s.repo
+}
+
 func TestFAQWritesBindSameWorkspaceAnswerResourcesAndSkipCrossWorkspaceEditors(t *testing.T) {
 	f := newFAQAdmissionFixture(t)
 	require.NoError(t, f.db.AutoMigrate(&types.KnowledgeBase{}, &types.StoredResource{}, &types.ResourceBinding{}))

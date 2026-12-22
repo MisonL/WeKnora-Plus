@@ -126,7 +126,7 @@ build_app_image() {
     docker build \
         --platform $PLATFORM \
         --build-arg GOPRIVATE_ARG=${GOPRIVATE:-""} \
-        --build-arg GOPROXY_ARG=${GOPROXY:-"https://mirrors.aliyun.com/goproxy/,direct"} \
+        --build-arg GOPROXY_ARG=${GOPROXY:-"https://mirrors.aliyun.com/goproxy/|https://goproxy.cn,direct"} \
         --build-arg GOSUMDB_ARG=${GOSUMDB:-"off"} \
         --build-arg APK_MIRROR_ARG="${APK_MIRROR_ARG:-mirrors.aliyun.com}" \
         --build-arg VERSION_ARG="$RELEASE_VERSION" \
@@ -164,8 +164,8 @@ build_docreader_image() {
         --build-arg PLATFORM=$PLATFORM \
         --build-arg TARGETARCH=$TARGETARCH \
         --build-arg APT_MIRROR="${APT_MIRROR:-http://mirrors.aliyun.com}" \
-        --build-arg PLAYWRIGHT_DOWNLOAD_HOST="${PLAYWRIGHT_DOWNLOAD_HOST:-}" \
-        --build-arg PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST="${PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST:-}" \
+        --build-arg PLAYWRIGHT_DOWNLOAD_HOST="${PLAYWRIGHT_DOWNLOAD_HOST:-https://cdn.npmmirror.com/binaries/playwright}" \
+        --build-arg PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST="${PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST:-https://cdn.npmmirror.com/binaries/playwright}" \
         --build-arg VERSION_ARG="$RELEASE_VERSION" \
         --build-arg RELEASE_TAG_ARG="$RELEASE_TAG" \
         --build-arg UPSTREAM_VERSION_ARG="$UPSTREAM_VERSION" \
@@ -198,6 +198,7 @@ build_frontend_image() {
         --build-context root=. \
         --build-arg VITE_FRONTEND_VERSION="$RELEASE_VERSION" \
         --build-arg VITE_FRONTEND_COMMIT="$COMMIT_ID" \
+        --build-arg VITE_RELEASE_TAG="$RELEASE_TAG" \
         --build-arg RELEASE_TAG_ARG="$RELEASE_TAG" \
         --build-arg RELEASE_VERSION_ARG="$RELEASE_VERSION" \
         --build-arg UPSTREAM_VERSION_ARG="$UPSTREAM_VERSION" \

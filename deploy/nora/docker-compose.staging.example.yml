@@ -10,15 +10,17 @@
 # tree and fill them in. Nothing here identifies a particular environment.
 #
 # NOT auto-loaded. Staging reads the SAME secret file as production via a
-# symlink so no secret is ever duplicated on the host. The paths below assume
-# the production root is /opt/app (see deploy/nora/nora-up.sh); adjust them:
+# symlink so no secret is ever duplicated on the host. The commands below use
+# placeholders for the deployment directories: <prod-root> is the directory
+# that holds the running deployment's .env and config/, <staging-root> is a
+# sibling directory used only for the rehearsal. Adjust them to your own tree:
 #
-#   sudo install -d /opt/app-stg
-#   sudo ln -sfn /opt/app/.env /opt/app-stg/.env
-#   sudo cp -a /opt/app/config /opt/app-stg/config
+#   sudo install -d <staging-root>
+#   sudo ln -sfn <prod-root>/.env <staging-root>/.env
+#   sudo cp -a <prod-root>/config <staging-root>/config
 #   # copy docker-compose.yml and this file from the repo, then:
 #   sudo -E env APP_PORT=127.0.0.1:8001 FRONTEND_PORT=8002 \
-#        OSS_PATH_PREFIX=weknora-stg/ OSS_ROLE_SESSION_NAME=weknora-stg \
+#        OSS_PATH_PREFIX=staging/ \
 #     docker compose -p app-stg \
 #       -f docker-compose.yml \
 #       -f deploy/nora/docker-compose.staging.yml up -d
@@ -26,7 +28,7 @@
 #   # Rehearsal is finished with:
 #   docker compose -p app-stg -f docker-compose.yml \
 #     -f deploy/nora/docker-compose.staging.yml down -v   # volumes are app-stg_*
-#   sudo rm -rf /opt/app-stg
+#   # then remove the rehearsal directory <staging-root>
 #
 # Tear it down as soon as the rehearsal ends: on a 2C4G host it competes with
 # production for memory, and two docreader stacks have already driven the host
@@ -39,15 +41,21 @@
 #     cannot collide with the running production containers.
 #   - Volumes and the compose network are project-scoped (app-stg_*), so no
 #     shared state with the production project is possible.
-#   - OSS objects go under OSS_PATH_PREFIX with a distinct
-#     OSS_ROLE_SESSION_NAME so rehearsal artifacts are easy to find and clean.
+#   - OSS objects go under OSS_PATH_PREFIX so rehearsal artifacts are easy to
+#     find and clean.
 services:
   frontend:
-    image: weknora-ui:${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r35}
+    image: weknora-ui:${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r43}
     pull_policy: never
     container_name: AppStg-frontend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
   app:
-    image: weknora-app:${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r35}
+    image: weknora-app:${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r43}
     pull_policy: never
     container_name: AppStg-app
     volumes:
@@ -68,8 +76,8 @@ services:
       # the shared production .env. Leave empty when no relay is needed.
       - SSRF_WHITELIST=${SSRF_WHITELIST:-}
       # ---- OSS/STS rehearsal -------------------------------------------
-      # The base compose only forwards the eight legacy OSS_* variables, and
-      # staging shares production's .env through a symlink, so the role
+      # The base compose forwards OSS_* variables, and staging shares the
+      # production .env through a symlink, so the role
       # variables cannot come from the file without editing production. They
       # are set here instead; only the caller AK/SK and the account-specific
       # identifiers are interpolated from the shell so no secret or account
@@ -80,15 +88,21 @@ services:
       - STORAGE_TYPE=${STORAGE_TYPE:-}
       - OSS_AUTH_TYPE=${OSS_AUTH_TYPE:-}
       - OSS_ROLE_ARN=${OSS_ROLE_ARN:-}
-      - OSS_ROLE_SESSION_NAME=${OSS_ROLE_SESSION_NAME:-weknora-stg}
-      - OSS_ROLE_SESSION_EXPIRATION=${OSS_ROLE_SESSION_EXPIRATION:-3600}
+      - OSS_ROLE_SESSION_NAME=${OSS_ROLE_SESSION_NAME:-}
+      - OSS_ROLE_SESSION_EXPIRATION=${OSS_ROLE_SESSION_EXPIRATION:-}
       - OSS_ENDPOINT=${OSS_ENDPOINT:-}
       - OSS_REGION=${OSS_REGION:-}
       - OSS_BUCKET_NAME=${OSS_BUCKET_NAME:-}
-      - OSS_PATH_PREFIX=${OSS_PATH_PREFIX:-weknora-stg/}
+      - OSS_PATH_PREFIX=${OSS_PATH_PREFIX:-staging/}
       - OSS_PRESIGN_TTL_SECONDS=${OSS_PRESIGN_TTL_SECONDS:-3000}
       - OSS_ACCESS_KEY=${OSS_ACCESS_KEY:-}
       - OSS_SECRET_KEY=${OSS_SECRET_KEY:-}
+      - OSS_ECS_ROLE_NAME=${OSS_ECS_ROLE_NAME:-}
+      - OSS_IMDS_ENDPOINT=${OSS_IMDS_ENDPOINT:-}
+      - OSS_IMDS_ALLOW_V1=${OSS_IMDS_ALLOW_V1:-}
+      - OSS_STS_ENDPOINT=${OSS_STS_ENDPOINT:-}
+      - OSS_POLICY=${OSS_POLICY:-}
+      - OSS_EXTERNAL_ID=${OSS_EXTERNAL_ID:-}
   docreader:
     image: ${DOCREADER_IMAGE:-docker.m.daocloud.io/wechatopenai/weknora-docreader:v0.9.0}
     pull_policy: never
@@ -101,3 +115,11 @@ services:
     image: docker.m.daocloud.io/library/redis:7.4.6-alpine
     pull_policy: never
     container_name: AppStg-redis
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

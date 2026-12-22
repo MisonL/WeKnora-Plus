@@ -72,6 +72,11 @@ func applyAuthSession(c *gin.Context, s authSession) {
 	if s.AuthSource != "" {
 		set(types.PrincipalAuthSourceContextKey, s.AuthSource)
 	}
+	if transport, ok := c.Get(types.AuthTransportContextKey.String()); ok {
+		if t, ok := transport.(string); ok && t != "" {
+			set(types.AuthTransportContextKey, t)
+		}
+	}
 	if s.Role != "" {
 		set(types.TenantRoleContextKey, s.Role)
 	}

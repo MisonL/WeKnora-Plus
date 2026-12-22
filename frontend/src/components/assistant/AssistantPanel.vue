@@ -606,8 +606,10 @@ onUnmounted(() => {
   &.is-floating {
     position: fixed;
     right: 12px;
-    bottom: 12px;
-    height: min(720px, calc(100% - 24px));
+    bottom: max(12px, env(safe-area-inset-bottom, 0px));
+    // The height must also subtract the bottom safe area, otherwise the
+    // top edge slides off-screen on phones with a home indicator.
+    height: min(720px, calc(100% - 24px - env(safe-area-inset-bottom, 0px)));
     max-width: calc(100% - 24px);
     z-index: 2400;
     border: 1px solid var(--td-component-stroke);

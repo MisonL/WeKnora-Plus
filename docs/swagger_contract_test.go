@@ -153,14 +153,16 @@ func TestReleaseAPIContracts(t *testing.T) {
 				}
 			}
 			for path, methods := range map[string][]string{
-				"/knowledge/{id}/spans":               {"get"},
-				"/knowledge-bases/{id}/images":        {"get", "post"},
-				"/wiki-search":                        {"post"},
-				"/agents/tools":                       {"get"},
-				"/system/admin/users":                 {"get"},
-				"/system/admin/users/status":          {"post"},
-				"/system/admin/model-catalog":         {"get", "put"},
-				"/system/admin/model-catalog/preview": {"post"},
+				"/knowledge/{id}/spans":                       {"get"},
+				"/knowledge-bases/{id}/images":                {"get", "post"},
+				"/wiki-search":                                {"post"},
+				"/agents/tools":                               {"get"},
+				"/system/admin/users":                         {"get"},
+				"/system/admin/users/status":                  {"post"},
+				"/system/admin/model-catalog":                 {"get", "put"},
+				"/system/admin/model-catalog/preview":         {"post"},
+				"/auth/session":                               {"get"},
+				"/tenants/{id}/api-keys/{key_id}/reset-usage": {"post"},
 			} {
 				for _, method := range methods {
 					if _, ok := spec.Paths[path][method]; !ok {

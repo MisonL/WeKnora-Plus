@@ -448,6 +448,44 @@ func (r *messageRepository) SearchMessagesByKeyword(
 	return results, nil
 }
 
+// SearchChannelMessagesByKeyword is the admin channel-console keyword search.
+// Unlike SearchMessagesByKeyword it has no owner filter — the console is a
+// tenant-wide view — but it joins im_channel_sessions so web, embed and API
+// sessions can never appear, whatever body/role filter the caller sends.
+func (r *messageRepository) SearchChannelMessagesByKeyword(
+	ctx context.Context, tenantID uint64, keyword string, sessionIDs []string, limit int,
+) ([]*types.MessageWithSession, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	contentLikeExpr := "LOWER(messages.content) LIKE LOWER(?) ESCAPE ?"
+	if r.db.Name() == "postgres" {
+		contentLikeExpr = "messages.content ILIKE ? ESCAPE ?"
+	}
+
+	var results []*types.MessageWithSession
+	query := r.db.WithContext(ctx).
+		Table("messages").
+		Select("messages.*, sessions.title as session_title").
+		Joins("INNER JOIN sessions ON sessions.id = messages.session_id AND sessions.deleted_at IS NULL").
+		Joins("INNER JOIN im_channel_sessions ics ON ics.session_id = sessions.id").
+		Where("sessions.tenant_id = ?", tenantID).
+		Where("messages.deleted_at IS NULL").
+		Where(contentLikeExpr, "%"+escapeLikeKeyword(keyword)+"%", likeEscapeChar)
+
+	if len(sessionIDs) > 0 {
+		query = query.Where("messages.session_id IN ?", sessionIDs)
+	}
+
+	if err := query.Order("messages.created_at DESC").Limit(limit).Find(&results).Error; err != nil {
+		return nil, err
+	}
+	if err := attachArtifactsWithSession(ctx, r.db, results); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
 // OwnedSessionIDs narrows a set of session ids to the ones this person owns.
 //
 // The vector path finds messages through a shared knowledge base that has no

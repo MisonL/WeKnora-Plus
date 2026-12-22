@@ -785,6 +785,7 @@
 <script setup lang="ts">
 import { readDocumentReferences } from '@/utils/readDocumentReferences';
 import { isAssistantTurnComplete } from '@/utils/steerStreamFork';
+import { isHttpUrl } from '@/utils/safeUrl';
 import { isAwaitingInput } from '@/composables/useChatStreamHandler';
 import { inject, ref, computed, watch, onMounted, onBeforeUnmount, onUpdated, nextTick } from 'vue';
 import { chatReadingHistoryKey, useDeferredTimelineCompletion } from '@/composables/useChatScrollFollow';
@@ -2629,10 +2630,11 @@ const hasResults = (event: any): boolean => {
 // Delegated handlers for span-based citation clicks/keyboard
 const handleCitationActivate = (el: HTMLElement) => {
   const url = el.getAttribute('data-url');
-  if (url && openReferencesDrawer({ url })) {
+  // data-url is not protocol-checked by DOMPurify; only open web URLs.
+  if (!url || !isHttpUrl(url)) return;
+  if (openReferencesDrawer({ url })) {
     return;
   }
-  if (!url) return;
   try {
     // @ts-ignore: Wails runtime check
     if (window.runtime && window.runtime.BrowserOpenURL) {

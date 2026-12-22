@@ -5,13 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -46,7 +50,17 @@ type SystemHandler struct {
 	userSvc          interfaces.UserService
 	modelCatalogSvc  *service.ModelCatalogService
 	systemSettingSvc interfaces.SystemSettingService
+	mailSvc          interfaces.MailService
 	apiKeySvc        interfaces.TenantAPIKeyService
+	// apiKeyUsage backs the cross-workspace API key usage overview; bound in
+	// router.NewRouter with the shared limiter instance. Optional so partially
+	// wired tests still build.
+	apiKeyUsage APIKeyUsageStore
+	// docReaderVersion caches the identity probed from the docreader so
+	// /system/info, /system/components and the anonymous /health/components
+	// probe do not turn every request into a gRPC call.
+	docReaderVersionMu sync.Mutex
+	docReaderVersion   docReaderVersionSnapshot
 	// auditSvc is optional — when nil, emitAdminAudit no-ops so unit
 	// tests that wire a partial container still compile. In production
 	// the dig graph always provides one.
@@ -85,6 +99,7 @@ func NewSystemHandler(cfg *config.Config,
 	storageBackendRepo interfaces.StorageBackendRepository,
 	sandboxConfigSvc *service.TenantSandboxConfigService,
 	documentProgress *service.DocumentProgressService,
+	mailSvc interfaces.MailService,
 ) *SystemHandler {
 	return &SystemHandler{
 		documentProgress:   documentProgress,
@@ -101,6 +116,7 @@ func NewSystemHandler(cfg *config.Config,
 		knowledgeSvc:       knowledgeSvc,
 		storageBackendRepo: storageBackendRepo,
 		sandboxConfigSvc:   sandboxConfigSvc,
+		mailSvc:            mailSvc,
 	}
 }
 
@@ -209,6 +225,134 @@ func (h *SystemHandler) DeletePlatformAPIKey(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true})
 }
 
+// BindAPIKeyUsage wires the request-limit counters behind the cross-workspace
+// API key usage overview; bound once in router.NewRouter with the shared limiter.
+func (h *SystemHandler) BindAPIKeyUsage(store APIKeyUsageStore) {
+	h.apiKeyUsage = store
+}
+
+// systemAPIKeyUsageResponse is one tenant API key in the SystemAdmin overview.
+// It deliberately carries no token material: the overview is about budgets and
+// live consumption, not secrets (even masked ones).
+type systemAPIKeyUsageResponse struct {
+	TenantID           uint64               `json:"tenant_id"`
+	TenantName         string               `json:"tenant_name"`
+	ID                 uint64               `json:"id"`
+	Name               string               `json:"name"`
+	RateLimitPerMinute int                  `json:"rate_limit_per_minute"`
+	DailyQuota         int                  `json:"daily_quota"`
+	Usage              *apiKeyUsageResponse `json:"usage,omitempty"`
+	LastUsedAt         *time.Time           `json:"last_used_at,omitempty"`
+	ExpiresAt          *time.Time           `json:"expires_at,omitempty"`
+	CreatedAt          time.Time            `json:"created_at"`
+}
+
+// systemAPIKeyUsageOverviewResponse is the paged envelope of the SystemAdmin
+// overview. It is a named type (not a generic map) so the generated API docs
+// describe the row shape and the paging fields.
+type systemAPIKeyUsageOverviewResponse struct {
+	Success    bool                        `json:"success"`
+	Data       []systemAPIKeyUsageResponse `json:"data"`
+	HasMore    bool                        `json:"has_more"`
+	Limit      int                         `json:"limit"`
+	NextCursor uint64                      `json:"next_cursor"`
+}
+
+// Pagination bounds for the cross-workspace API key usage overview: the
+// overview reads one page of keys across all workspaces, so the work per
+// request must stay bounded however many workspaces or keys exist.
+const (
+	apiKeyUsageOverviewDefaultLimit = 100
+	apiKeyUsageOverviewMaxLimit     = 500
+	// Key ids are signed BIGINT columns; a cursor above that domain is invalid
+	// (the driver would refuse to bind it) and falls back to the first page.
+	apiKeyUsageOverviewMaxCursor = uint64(math.MaxInt64)
+)
+
+// ListTenantAPIKeyUsage godoc
+// @Summary      List tenant API key usage across workspaces
+// @Description  Read-only overview of workspace API key request limits and current sliding-window usage. Platform-scope keys are not subject to per-key limits and are not listed. The service returns one bounded page of keys across all workspaces, newest first by id (limit default 100, capped at 500); pass the previous page's next_cursor as `after` to continue. Usage counters are read only for the rows returned. A cursor that is missing, not a number, negative, or above the signed BIGINT id range is treated as invalid and restarts from the newest key. Human SystemAdmin only.
+// @Tags         System Admin
+// @Produce      json
+// @Param        limit   query     int     false  "Rows per page (default 100, capped at 500)"
+// @Param        after   query     int     false  "Keyset cursor: return keys with id below this value (the previous page's next_cursor; 0 starts from the newest key)" minimum(0)
+// @Success      200     {object}  systemAPIKeyUsageOverviewResponse
+// @Security     Bearer
+// @Router       /system/admin/api-key-usage [get]
+func (h *SystemHandler) ListTenantAPIKeyUsage(c *gin.Context) {
+	ctx := c.Request.Context()
+	if h.tenantSvc == nil || h.apiKeySvc == nil {
+		c.Error(apperrors.NewInternalServerError("API key usage overview is unavailable"))
+		return
+	}
+	limit, err := strconv.Atoi(c.DefaultQuery("limit", strconv.Itoa(apiKeyUsageOverviewDefaultLimit)))
+	if err != nil || limit <= 0 {
+		limit = apiKeyUsageOverviewDefaultLimit
+	}
+	if limit > apiKeyUsageOverviewMaxLimit {
+		limit = apiKeyUsageOverviewMaxLimit
+	}
+	after, err := strconv.ParseUint(c.DefaultQuery("after", "0"), 10, 64)
+	if err != nil || after > apiKeyUsageOverviewMaxCursor {
+		after = 0
+	}
+	keys, nextCursor, hasMore, err := h.apiKeySvc.ListAPIKeysPage(ctx, after, limit)
+	if err != nil {
+		c.Error(apperrors.NewInternalServerError("Failed to list API keys").WithDetails(err.Error()))
+		return
+	}
+	tenantIDs := make([]uint64, 0, len(keys))
+	seenTenants := make(map[uint64]bool, len(keys))
+	for _, key := range keys {
+		if key == nil {
+			continue
+		}
+		tenantID := key.TenantIDValue()
+		if tenantID == 0 || seenTenants[tenantID] {
+			continue
+		}
+		seenTenants[tenantID] = true
+		tenantIDs = append(tenantIDs, tenantID)
+	}
+	var tenantNames map[uint64]*types.Tenant
+	if len(tenantIDs) > 0 {
+		tenantNames, err = h.tenantSvc.GetTenantsByIDs(ctx, tenantIDs)
+		if err != nil {
+			c.Error(apperrors.NewInternalServerError("Failed to list workspaces").WithDetails(err.Error()))
+			return
+		}
+	}
+	response := make([]systemAPIKeyUsageResponse, 0, len(keys))
+	for _, key := range keys {
+		if key == nil {
+			continue
+		}
+		tenantName := ""
+		if tenant, ok := tenantNames[key.TenantIDValue()]; ok && tenant != nil {
+			tenantName = tenant.Name
+		}
+		response = append(response, systemAPIKeyUsageResponse{
+			TenantID:           key.TenantIDValue(),
+			TenantName:         tenantName,
+			ID:                 key.ID,
+			Name:               key.Name,
+			RateLimitPerMinute: key.RateLimitPerMinute,
+			DailyQuota:         key.DailyQuota,
+			Usage:              apiKeyUsageFor(ctx, h.apiKeyUsage, key),
+			LastUsedAt:         key.LastUsedAt,
+			ExpiresAt:          key.ExpiresAt,
+			CreatedAt:          key.CreatedAt,
+		})
+	}
+	c.JSON(http.StatusOK, systemAPIKeyUsageOverviewResponse{
+		Success:    true,
+		Data:       response,
+		HasMore:    hasMore,
+		Limit:      limit,
+		NextCursor: nextCursor,
+	})
+}
+
 func maskManagedAPIKey(token string) string {
 	token = strings.TrimSpace(token)
 	if len(token) <= 12 {
@@ -247,6 +391,63 @@ func systemAuditActorRole(ctx context.Context) string {
 // audit hook.
 //
 // `details` may be nil; the JSON `{}` default applies.
+// auditDetailsWithoutAddresses returns the audit detail payload with every
+// account address removed. The row already identifies the target through
+// target_user_id and the details carry the username, so an address adds
+// nothing a forensic reader needs while turning the audit trail into a store
+// of personal data. The filter runs at the single write point, so a future
+// call site that passes an address cannot put it into the trail.
+func auditDetailsWithoutAddresses(details map[string]any) map[string]any {
+	if details == nil {
+		return nil
+	}
+	cleaned := make(map[string]any, len(details))
+	for key, value := range details {
+		if detailKeyNamesAddress(key) || detailValueIsAddress(value) {
+			continue
+		}
+		cleaned[key] = value
+	}
+	return cleaned
+}
+
+// detailKeyNamesAddress reports whether a detail key names an address field
+// (email, target_email, user_email, ...).
+func detailKeyNamesAddress(key string) bool {
+	return strings.Contains(strings.ToLower(key), "email")
+}
+
+// detailValueIsAddress reports whether a detail value is an account address:
+// a string in mailbox syntax with a dotted domain, or a container holding one.
+// The dotted-domain requirement keeps ordinary identifiers that the lenient
+// parser also accepts (for example "alice@corp") from discarding the whole
+// detail; keys that name an address field are dropped regardless of the value
+// shape (see detailKeyNamesAddress).
+func detailValueIsAddress(value any) bool {
+	switch typed := value.(type) {
+	case string:
+		addr, err := mail.ParseAddress(typed)
+		if err != nil {
+			return false
+		}
+		at := strings.LastIndex(addr.Address, "@")
+		return at >= 0 && strings.Contains(addr.Address[at+1:], ".")
+	case map[string]any:
+		for _, child := range typed {
+			if detailValueIsAddress(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range typed {
+			if detailValueIsAddress(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (h *SystemHandler) emitAdminAudit(
 	ctx context.Context,
 	action types.AuditAction,
@@ -259,7 +460,7 @@ func (h *SystemHandler) emitAdminAudit(
 	actorID, _ := types.UserIDFromContext(ctx)
 	var detailsJSON types.JSON
 	if details != nil {
-		if b, err := json.Marshal(details); err == nil {
+		if b, err := json.Marshal(auditDetailsWithoutAddresses(details)); err == nil {
 			detailsJSON = types.JSON(b)
 		}
 	}
@@ -373,17 +574,8 @@ func (h *SystemHandler) GetSystemInfo(c *gin.Context) {
 	}
 
 	var docReaderVersion, docReaderCommitID string
-	if reader, ok := h.documentReader.(interface {
-		GetVersionInfo(context.Context) (string, string, error)
-	}); ok {
-		// A disconnected or older docreader must not fail system/info.
-		versionCtx, cancel := context.WithTimeout(ctx, time.Second)
-		version, commitID, err := reader.GetVersionInfo(versionCtx)
-		cancel()
-		if err == nil {
-			docReaderVersion, docReaderCommitID = version, commitID
-		}
-	}
+	// A disconnected or older docreader must not fail system/info.
+	docReaderVersion, docReaderCommitID, _ = h.docReaderVersionInfo(ctx)
 
 	response := GetSystemInfoResponse{
 		Version:             Version,
@@ -413,6 +605,262 @@ func (h *SystemHandler) GetSystemInfo(c *gin.Context) {
 		"msg":  "success",
 		"data": response,
 	})
+}
+
+// docReaderVersionCacheTTL bounds how often the docreader is asked for its
+// build identity. The identity cannot change without a reconnect, and the
+// anonymous component probe must not fan out to the docreader on every
+// request.
+const docReaderVersionCacheTTL = 5 * time.Second
+
+// docReaderVersionSnapshot caches one docreader identity probe.
+type docReaderVersionSnapshot struct {
+	version   string
+	commitID  string
+	reachable bool
+	at        time.Time
+}
+
+// readerOrNil returns the wired document reader, or nil for both a nil
+// interface and a typed-nil pointer stored inside it. Calling a method on the
+// latter would panic; the type assertion alone cannot catch it.
+func (h *SystemHandler) readerOrNil() interfaces.DocumentReader {
+	if h.documentReader == nil {
+		return nil
+	}
+	value := reflect.ValueOf(h.documentReader)
+	switch value.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		if value.IsNil() {
+			return nil
+		}
+	}
+	return h.documentReader
+}
+
+// invalidateDocReaderVersion drops the cached identity so the next request
+// probes the reader again (used after a reconnect).
+func (h *SystemHandler) invalidateDocReaderVersion() {
+	h.docReaderVersionMu.Lock()
+	h.docReaderVersion = docReaderVersionSnapshot{}
+	h.docReaderVersionMu.Unlock()
+}
+
+// docReaderVersionInfo probes the running docreader for the build identity
+// embedded in its image. reachable reports whether the docreader answered:
+// transports without identity support (HTTP) cannot be probed and stay
+// reachable, and an Unimplemented answer proves an old docreader is alive;
+// a probe that gets no answer at all reports unreachable while the last known
+// identity stays available for diagnostics. It is not an error for callers,
+// which must render the row as unavailable rather than fail.
+func (h *SystemHandler) docReaderVersionInfo(ctx context.Context) (version, commitID string, reachable bool) {
+	reader := h.readerOrNil()
+	if reader == nil || !reader.IsConnected() {
+		return "", "", false
+	}
+	versionReader, ok := reader.(interface {
+		GetVersionInfo(context.Context) (string, string, error)
+	})
+	if !ok {
+		// The HTTP transport speaks documents, not build metadata.
+		return "", "", true
+	}
+
+	h.docReaderVersionMu.Lock()
+	defer h.docReaderVersionMu.Unlock()
+	if !h.docReaderVersion.at.IsZero() && time.Since(h.docReaderVersion.at) < docReaderVersionCacheTTL {
+		return h.docReaderVersion.version, h.docReaderVersion.commitID, h.docReaderVersion.reachable
+	}
+
+	versionCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	version, commitID, err := versionReader.GetVersionInfo(versionCtx)
+	if err != nil {
+		// Cache failures for the TTL as well, or a flapping docreader
+		// serializes every request behind the probe timeout.
+		snapshot := docReaderVersionSnapshot{reachable: true, at: time.Now()}
+		if !docparser.IsVersionProbeUnsupported(err) {
+			// The docreader did not answer. Keep the identity that only a
+			// reconnect can change, but report reachability honestly: a
+			// deploy gate that trusts this flag must fail closed once the
+			// service stops responding.
+			snapshot.version = h.docReaderVersion.version
+			snapshot.commitID = h.docReaderVersion.commitID
+			snapshot.reachable = false
+		}
+		h.docReaderVersion = snapshot
+		return snapshot.version, snapshot.commitID, snapshot.reachable
+	}
+	h.docReaderVersion = docReaderVersionSnapshot{
+		version: version, commitID: commitID, reachable: true, at: time.Now(),
+	}
+	return version, commitID, true
+}
+
+// SystemComponentsAppInfo is the backend build identity embedded by ldflags.
+type SystemComponentsAppInfo struct {
+	Version         string `json:"version" extensions:"x-agent"`
+	ReleaseTag      string `json:"release_tag" extensions:"x-agent"`
+	UpstreamVersion string `json:"upstream_version" extensions:"x-agent"`
+	CommitID        string `json:"commit_id" extensions:"x-agent"`
+	BuildTime       string `json:"build_time" extensions:"x-agent"`
+	GoVersion       string `json:"go_version" extensions:"x-agent"`
+	Edition         string `json:"edition" extensions:"x-agent"`
+}
+
+// SystemComponentsDatabaseInfo is the schema state captured at startup.
+type SystemComponentsDatabaseInfo struct {
+	Dialect string `json:"dialect" extensions:"x-agent"`
+	// MigrationVersion is null when the version was never captured: the
+	// process runs with AUTO_MIGRATE=false (migrations handled outside the
+	// app), or the database could not be opened at startup.
+	MigrationVersion *int64 `json:"migration_version" extensions:"x-agent"`
+	Dirty            bool   `json:"dirty" extensions:"x-agent"`
+	MigrationFailed  bool   `json:"migration_failed" extensions:"x-agent"`
+}
+
+// SystemComponentsDocReaderInfo is the docreader build identity; fields are
+// omitted when the service is unreachable. The aliases keep the flattened
+// agent projection free of duplicate keys (app.version / app.commit_id).
+type SystemComponentsDocReaderInfo struct {
+	Reachable bool   `json:"reachable" extensions:"x-agent"`
+	Version   string `json:"version,omitempty" extensions:"x-agent=docreader_version"`
+	CommitID  string `json:"commit_id,omitempty" extensions:"x-agent=docreader_commit_id"`
+}
+
+// SystemComponentsRuntimeInfo describes where this process runs.
+type SystemComponentsRuntimeInfo struct {
+	Shape string `json:"shape" extensions:"x-agent"`
+	// UptimeSeconds is omitted when the process entrypoint never marked its
+	// start (the desktop app): zero would read as "just started".
+	UptimeSeconds *int64 `json:"uptime_seconds,omitempty" extensions:"x-agent"`
+}
+
+// SystemComponentsResponse aggregates everything this deployment can report
+// about its component versions without parsing images or binaries.
+type SystemComponentsResponse struct {
+	App       SystemComponentsAppInfo       `json:"app" extensions:"x-agent"`
+	Database  SystemComponentsDatabaseInfo  `json:"database" extensions:"x-agent"`
+	DocReader SystemComponentsDocReaderInfo `json:"docreader" extensions:"x-agent"`
+	Runtime   SystemComponentsRuntimeInfo   `json:"runtime" extensions:"x-agent"`
+}
+
+func (h *SystemHandler) buildComponentsResponse(ctx context.Context) SystemComponentsResponse {
+	resp := SystemComponentsResponse{
+		App: SystemComponentsAppInfo{
+			Version:         Version,
+			ReleaseTag:      ReleaseTag,
+			UpstreamVersion: UpstreamVersion,
+			CommitID:        CommitID,
+			BuildTime:       BuildTime,
+			GoVersion:       GoVersion,
+			Edition:         Edition,
+		},
+		Database: SystemComponentsDatabaseInfo{
+			Dialect:         relationalDBDialect(),
+			MigrationFailed: database.CachedMigrationError() != "",
+		},
+		Runtime: SystemComponentsRuntimeInfo{
+			Shape: runtime.DeploymentShape(),
+		},
+	}
+	if boot := runtime.ServerStartedAt(); !boot.IsZero() {
+		uptime := int64(runtime.ServerUptime().Seconds())
+		resp.Runtime.UptimeSeconds = &uptime
+	}
+	if ver, dirty, ok := database.CachedMigrationVersion(); ok {
+		v := int64(ver)
+		resp.Database.MigrationVersion = &v
+		resp.Database.Dirty = dirty
+	}
+	version, commitID, reachable := h.docReaderVersionInfo(ctx)
+	resp.DocReader = SystemComponentsDocReaderInfo{
+		Reachable: reachable,
+		Version:   version,
+		CommitID:  commitID,
+	}
+	return resp
+}
+
+// GetSystemComponents godoc
+// @Summary      获取组件版本清单
+// @Description  聚合后端构建身份、数据库迁移版本与方言、docreader 构建身份（可达时）以及部署形态，供部署验收脚本比对期望 tag
+// @Tags         系统
+// @Accept       json
+// @Produce      json
+// @Success      200  {object}  DataResponse{data=SystemComponentsResponse}  "组件版本清单"
+// @Security     Bearer
+// @Security     ApiKeyAuth
+// @x-agent {"id":"system.get_components","risk":"read"}
+// @x-agent-hint "Returns app (release_tag, version, commit_id), database (dialect, migration_version, dirty, migration_failed), docreader (reachable, docreader_version, docreader_commit_id) and runtime (shape, uptime_seconds; the uptime key is omitted when the process does not know its start time). reachable is false when the docreader did not answer; a running docreader without an embedded identity reports true with an empty version. Fields are flattened into one row; the docreader identity keys carry the docreader_ prefix to keep them distinct from the app. Compare release_tag with the expected release, not version strings alone. Frontend build identity is served separately at /version.json."
+// @Router       /system/components [get]
+func (h *SystemHandler) GetSystemComponents(c *gin.Context) {
+	ctx := logger.CloneContext(c.Request.Context())
+	resp := h.buildComponentsResponse(ctx)
+	logger.Info(ctx, "System components retrieved successfully")
+	// The payload reflects process state (uptime) and can expose version
+	// information; never let a proxy or CDN store it.
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{
+		"code": 0,
+		"msg":  "success",
+		"data": resp,
+	})
+}
+
+// componentsAnonymousEnabled reports whether the anonymous /health/components
+// probe may answer (SYSTEM_COMPONENTS_ANONYMOUS=true). Off by default so a
+// stock deployment exposes no version information without credentials.
+func componentsAnonymousEnabled() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("SYSTEM_COMPONENTS_ANONYMOUS")), "true")
+}
+
+// GetAnonymousComponents serves component versions plus the migration and
+// deployment state — no commit hashes, no build time, no tenant data — for
+// load balancers and jump hosts that need to verify what is running without
+// credentials. Registry routes it under /health/components; it answers 404
+// unless SYSTEM_COMPONENTS_ANONYMOUS=true (issue #3).
+func (h *SystemHandler) GetAnonymousComponents(c *gin.Context) {
+	// The gate can flip at any time; an intermediary must never replay a 200
+	// after it is closed.
+	c.Header("Cache-Control", "no-store")
+	if !componentsAnonymousEnabled() {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+		return
+	}
+	ctx := logger.CloneContext(c.Request.Context())
+	resp := h.buildComponentsResponse(ctx)
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data": gin.H{
+			"app": gin.H{
+				"version":     resp.App.Version,
+				"release_tag": resp.App.ReleaseTag,
+			},
+			"database": gin.H{
+				"dialect":           resp.Database.Dialect,
+				"migration_version": resp.Database.MigrationVersion,
+				"dirty":             resp.Database.Dirty,
+				// Kept: without it an anonymous check reads a failed migration
+				// as clean whenever dirty is false or the version is unknown.
+				"migration_failed": resp.Database.MigrationFailed,
+			},
+			"docreader": gin.H{
+				"reachable": resp.DocReader.Reachable,
+				"version":   resp.DocReader.Version,
+			},
+			"runtime": gin.H{"shape": resp.Runtime.Shape},
+		},
+	})
+}
+
+// relationalDBDialect reports the relational database the process migrated
+// against; the container selects the engine from DB_DRIVER the same way.
+func relationalDBDialect() string {
+	if os.Getenv("DB_DRIVER") == "sqlite" {
+		return "sqlite"
+	}
+	return "postgres"
 }
 
 func (h *SystemHandler) getDocReaderConnInfo() (addr, transport string) {
@@ -516,18 +964,22 @@ func (h *SystemHandler) ReconnectDocReader(c *gin.Context) {
 		return
 	}
 
-	if h.documentReader == nil {
+	reader := h.readerOrNil()
+	if reader == nil {
 		c.JSON(500, gin.H{"code": 1, "msg": "document converter not initialized"})
 		return
 	}
 
 	prevAddr, _ := h.getDocReaderConnInfo()
-	if err := h.documentReader.Reconnect(addr); err != nil {
+	if err := reader.Reconnect(addr); err != nil {
 		logger.Errorf(ctx, "Failed to reconnect docreader to %s: %v",
 			docparser.RedactDocReaderAddr(addr), err)
 		c.JSON(200, gin.H{"code": 1, "msg": fmt.Sprintf("连接失败: %v", err)})
 		return
 	}
+	// The cached identity belonged to the previous docreader; probe the new
+	// one instead of serving the old answer for up to the TTL.
+	h.invalidateDocReaderVersion()
 
 	activeAddr, docreaderTransport := h.getDocReaderConnInfo()
 	if activeAddr == "" {
@@ -549,7 +1001,7 @@ func (h *SystemHandler) ReconnectDocReader(c *gin.Context) {
 			}
 		}
 	}
-	remoteEngines := h.fetchRemoteEngines(ctx, h.documentReader, overrides)
+	remoteEngines := h.fetchRemoteEngines(ctx, reader, overrides)
 	engines := docparser.ListAllEngines(true, overrides, remoteEngines)
 
 	c.JSON(200, gin.H{
@@ -1466,7 +1918,7 @@ func (h *SystemHandler) PromoteUserToSystemAdmin(c *gin.Context) {
 		user, err = h.userSvc.GetUserByEmail(ctx, email)
 	}
 	if err != nil {
-		logger.Errorf(ctx, "Error fetching user (id=%q email=%q): %v", userID, email, err)
+		logger.Errorf(ctx, "Error fetching user (id=%q email ref=%q): %v", userID, secutils.RedactEmail(email), err)
 		c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
 		return
 	}
@@ -1480,7 +1932,6 @@ func (h *SystemHandler) PromoteUserToSystemAdmin(c *gin.Context) {
 		// success. We still emit an audit row so probing the endpoint
 		// leaves a forensic trail (idempotent=true marks it as noop).
 		h.emitAdminAudit(ctx, types.AuditActionSystemAdminPromoted, user, map[string]any{
-			"target_email":    user.Email,
 			"target_username": user.Username,
 			"idempotent":      true,
 		})
@@ -1496,7 +1947,6 @@ func (h *SystemHandler) PromoteUserToSystemAdmin(c *gin.Context) {
 
 	logger.Infof(ctx, "User %s (ID: %s) promoted to system admin", user.Username, user.ID)
 	h.emitAdminAudit(ctx, types.AuditActionSystemAdminPromoted, user, map[string]any{
-		"target_email":    user.Email,
 		"target_username": user.Username,
 		"idempotent":      false,
 	})
@@ -1540,7 +1990,6 @@ func (h *SystemHandler) RevokeSystemAdmin(c *gin.Context) {
 		// Real revoke — privileges were actually removed.
 		logger.Infof(ctx, "System admin privileges revoked from user %s (ID: %s)", user.Username, user.ID)
 		h.emitAdminAudit(ctx, types.AuditActionSystemAdminRevoked, user, map[string]any{
-			"target_email":    user.Email,
 			"target_username": user.Username,
 			"changed":         true,
 		})
@@ -1559,7 +2008,6 @@ func (h *SystemHandler) RevokeSystemAdmin(c *gin.Context) {
 		}
 		logger.Infof(ctx, "Revoke noop (user %s was not a system admin)", user.ID)
 		h.emitAdminAudit(ctx, types.AuditActionSystemAdminRevoked, user, map[string]any{
-			"target_email":    user.Email,
 			"target_username": user.Username,
 			"changed":         false,
 		})
@@ -1827,7 +2275,6 @@ func (h *SystemHandler) ResetUserPassword(c *gin.Context) {
 
 	logger.Infof(ctx, "Password reset by system administrator for user ID: %s", user.ID)
 	h.emitAdminAudit(ctx, types.AuditActionSystemUserPasswordReset, user, map[string]any{
-		"target_email":     user.Email,
 		"target_username":  user.Username,
 		"sessions_revoked": true,
 	})
@@ -1896,7 +2343,6 @@ func (h *SystemHandler) CreateSystemUser(c *gin.Context) {
 			}
 			logger.Infof(ctx, "Create user noop (identity already exists, ID: %s)", user.ID)
 			h.emitAdminAudit(ctx, types.AuditActionSystemUserCreated, user, map[string]any{
-				"target_email":       user.Email,
 				"target_username":    user.Username,
 				"password_generated": false,
 				"idempotent":         true,
@@ -1915,7 +2361,6 @@ func (h *SystemHandler) CreateSystemUser(c *gin.Context) {
 
 	logger.Infof(ctx, "System admin created user %s (ID: %s)", user.Username, user.ID)
 	h.emitAdminAudit(ctx, types.AuditActionSystemUserCreated, user, map[string]any{
-		"target_email":       user.Email,
 		"target_username":    user.Username,
 		"password_generated": generatedPassword != "",
 		"idempotent":         false,
@@ -2429,8 +2874,28 @@ func (h *SystemHandler) ListSystemSettings(c *gin.Context) {
 		// is safer.
 		rows = []*types.SystemSetting{}
 	}
+	rows = redactSecretSettings(rows)
 	h.enrichSettingsModifiedBy(ctx, rows)
 	c.JSON(http.StatusOK, rows)
+}
+
+// redactSecretSettings returns shallow copies with the value stripped from
+// secret rows so the management API never echoes plaintext or ciphertext.
+// The originals can be shared with the settings cache, so they must not be
+// mutated in place. The is_secret flag stays visible so the UI can render a
+// password field instead of a value input.
+func redactSecretSettings(rows []*types.SystemSetting) []*types.SystemSetting {
+	out := make([]*types.SystemSetting, len(rows))
+	for i, row := range rows {
+		if row == nil || !row.IsSecret {
+			out[i] = row
+			continue
+		}
+		masked := *row
+		masked.Value = types.JSON(`null`)
+		out[i] = &masked
+	}
+	return out
 }
 
 // enrichSettingsModifiedBy resolves LastModifiedBy (UUID) → display name
@@ -2506,7 +2971,7 @@ func (h *SystemHandler) GetSystemSetting(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "setting not yet persisted"})
 		return
 	}
-	c.JSON(http.StatusOK, row)
+	c.JSON(http.StatusOK, redactSecretSettings([]*types.SystemSetting{row})[0])
 }
 
 // UpdateSystemSettingRequest is the body for PUT /system/admin/settings/:key.
@@ -2558,7 +3023,7 @@ func (h *SystemHandler) UpdateSystemSetting(c *gin.Context) {
 		return
 	}
 	h.enrichSettingsModifiedBy(ctx, []*types.SystemSetting{row})
-	c.JSON(http.StatusOK, row)
+	c.JSON(http.StatusOK, redactSecretSettings([]*types.SystemSetting{row})[0])
 }
 
 // ApplyDefaultStorageQuotaToAllTenants godoc

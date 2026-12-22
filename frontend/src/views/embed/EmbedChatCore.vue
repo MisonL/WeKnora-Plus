@@ -564,7 +564,7 @@ watch(
 
 .embed-chat__input {
   flex-shrink: 0;
-  padding: 8px 16px 16px;
+  padding: 8px 16px max(16px, calc(env(safe-area-inset-bottom, 0px) - var(--app-keyboard-inset, 0px)));
   box-sizing: border-box;
 }
 

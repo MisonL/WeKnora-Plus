@@ -1,4 +1,4 @@
-import { get, post, put, del, postUpload, getDown } from "../../utils/request";
+import { get, post, put, patch, del, postUpload, getDown } from "../../utils/request";
 import type { KnowledgeProcessOverrides } from '@/types/knowledgeProcess';
 import type { AuditLog, AuditOutcome, ListAuditLogResponse } from '@/api/tenant/audit-log';
 import { buildListKnowledgeFilesQuery } from './knowledgeFileListQuery';
@@ -936,4 +936,63 @@ export function batchReparseKnowledge(kbId: string, ids: string[], processConfig
     ids,
     process_config: processConfig,
   });
+}
+
+// ---- Per-KB member access (restricted knowledge bases) ----
+
+export type KBAccessMode = 'workspace' | 'restricted'
+export type KBGrantPermission = 'viewer' | 'editor'
+
+export interface KBAccessGrant {
+  user_id: string
+  username?: string
+  email?: string
+  permission: KBGrantPermission
+  created_at?: string
+}
+
+export interface KBAccessView {
+  access_mode: KBAccessMode
+  creator_id?: string
+  knowledge_base_id: string
+  grants: KBAccessGrant[]
+}
+
+export interface KBAccessResponse {
+  success: boolean
+  data?: KBAccessView
+  message?: string
+}
+
+export async function getKnowledgeBaseAccess(kbId: string): Promise<KBAccessResponse> {
+  return (await get(`/api/v1/knowledge-bases/${kbId}/access`)) as unknown as KBAccessResponse
+}
+
+export async function setKnowledgeBaseAccessMode(
+  kbId: string,
+  mode: KBAccessMode,
+): Promise<{ success: boolean; data?: { access_mode: KBAccessMode }; message?: string }> {
+  return (await patch(`/api/v1/knowledge-bases/${kbId}/access-mode`, {
+    access_mode: mode,
+  })) as unknown as { success: boolean; data?: { access_mode: KBAccessMode }; message?: string }
+}
+
+export async function upsertKnowledgeBaseGrant(
+  kbId: string,
+  userId: string,
+  permission: KBGrantPermission,
+): Promise<{ success: boolean; message?: string }> {
+  return (await put(
+    `/api/v1/knowledge-bases/${kbId}/grants/${encodeURIComponent(userId)}`,
+    { permission },
+  )) as unknown as { success: boolean; message?: string }
+}
+
+export async function removeKnowledgeBaseGrant(
+  kbId: string,
+  userId: string,
+): Promise<{ success: boolean; message?: string }> {
+  return (await del(
+    `/api/v1/knowledge-bases/${kbId}/grants/${encodeURIComponent(userId)}`,
+  )) as unknown as { success: boolean; message?: string }
 }

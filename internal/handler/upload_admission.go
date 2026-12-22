@@ -3,6 +3,7 @@ package handler
 import (
 	"github.com/gin-gonic/gin"
 
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/uploadgate"
 )
 
@@ -43,9 +44,28 @@ func (s *uploadSlot) release() {
 	s.inner.Release()
 }
 
+// admissionSubject derives the per-subject admission identity from the
+// request: the workspace of the authenticated caller (0 for anonymous routes)
+// and the client address. Both only bind when an operator tightens the
+// corresponding UPLOAD_MAX_INFLIGHT_PER_* knob; at their Loose defaults the
+// global gate below is the only ceiling.
+func admissionSubject(c *gin.Context) uploadgate.Subject {
+	var tenant uint64
+	if c != nil && c.Request != nil {
+		if v, ok := c.Request.Context().Value(types.TenantIDContextKey).(uint64); ok {
+			tenant = v
+		}
+	}
+	var ip string
+	if c != nil {
+		ip = c.ClientIP()
+	}
+	return uploadgate.Subject{Tenant: tenant, IP: ip}
+}
+
 // admitUpload takes an upload slot for a body of the declared size.
-func admitUpload(declaredBytes int64) (*uploadSlot, error) {
-	slot, err := uploadgate.Acquire(declaredBytes)
+func admitUpload(c *gin.Context, declaredBytes int64) (*uploadSlot, error) {
+	slot, err := uploadgate.AcquireFor(admissionSubject(c), declaredBytes)
 	if err != nil {
 		return nil, err
 	}

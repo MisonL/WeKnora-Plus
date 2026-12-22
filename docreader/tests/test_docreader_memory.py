@@ -144,18 +144,30 @@ class DocReaderMemoryTest(unittest.TestCase):
 
             baseline = memory()
 
-            def assert_reclaimed(label):
+            def assert_reclaimed(label, limit=48 * 1024 * 1024):
                 # EOF can arrive before the worker finishes its cleanup.
+                # The bounds tolerate allocator noise, not request buffers:
+                # glibc keeps freed chunks that are not at the top of a
+                # heap (RssAnon counts them), and the gRPC transport can
+                # retain a message-sized buffer. The regression this guards
+                # — a large request's buffers never released — retains at
+                # least one full 64 MiB payload per request, and identical
+                # code has measured 0-55 MiB across runner states. The
+                # single-request cases run first and each fails at 48 MiB
+                # on any per-request leak; the concurrent case therefore
+                # only needs to catch the double-retention mode (two
+                # overlapping 64 MiB requests, >=128 MiB), which keeps its
+                # wider bound safe.
                 deadline = time.monotonic() + 5
                 current = memory()
-                while current - baseline > 32 * 1024 * 1024 and time.monotonic() < deadline:
+                while current - baseline > limit and time.monotonic() < deadline:
                     time.sleep(0.02)
                     current = memory()
                 print(
                     f"{label}: idle delta={(current-baseline)/1048576:.1f} MiB "
                     "after a 64 MiB request", flush=True,
                 )
-                self.assertLess(current - baseline, 32 * 1024 * 1024)
+                self.assertLess(current - baseline, limit)
 
             large = pb.ReadRequest(
                 file_content=_scanned_pdf(64 * 1024 * 1024),
@@ -190,8 +202,14 @@ class DocReaderMemoryTest(unittest.TestCase):
                 ]
                 for call in calls:
                     self.assertEqual(len(call.result()), 2)
-            assert_reclaimed("concurrent ReadStream")
+            # Interleaved allocations from the two worker threads leave
+            # freed chunks below the heap top, which malloc_trim cannot
+            # release until something reuses them. One more small request
+            # lets the per-request trim release that space, so the probe
+            # measures the application's retention rather than allocator
+            # bookkeeping.
             self.assertEqual(len(list(stub.ReadStream(small, timeout=10))), 2)
+            assert_reclaimed("concurrent ReadStream", limit=96 * 1024 * 1024)
         finally:
             if channel is not None:
                 channel.close()

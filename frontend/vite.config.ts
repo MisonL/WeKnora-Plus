@@ -2,6 +2,7 @@ import { fileURLToPath, URL } from 'node:url'
 import { resolve, dirname } from 'node:path'
 import { existsSync } from 'node:fs'
 import { execSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { copyPdfJsAssets } from './scripts/copy-pdfjs-wasm.mjs'
 import { createRequire } from 'node:module'
 import { defineConfig, type Plugin } from 'vite'
@@ -29,6 +30,43 @@ function resolveFrontendCommit(): string {
 }
 
 const FRONTEND_COMMIT = resolveFrontendCommit()
+
+/** Machine-readable build identity at /version.json (issue #3). */
+function versionManifest(): Plugin {
+  const releaseTag = process.env.VITE_RELEASE_TAG || ''
+  return {
+    name: 'weknora-version-manifest',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      const hash = createHash('sha256')
+      for (const name of Object.keys(bundle).sort()) {
+        const item = bundle[name]
+        // Hash the emitted content, not just the file names: a manifest that
+        // only tracked names would stay identical across rebuilds of the same
+        // entry set.
+        hash.update(name)
+        hash.update('\0')
+        if (item.type === 'chunk') {
+          hash.update(item.code)
+        } else {
+          hash.update(typeof item.source === 'string' ? item.source : Buffer.from(item.source))
+        }
+        hash.update('\0')
+      }
+      const payload = {
+        version: FRONTEND_VERSION,
+        release_tag: releaseTag,
+        commit: FRONTEND_COMMIT,
+        build_id: hash.digest('hex').slice(0, 12),
+      }
+      this.emitFile({
+        type: 'asset',
+        fileName: 'version.json',
+        source: `${JSON.stringify(payload, null, 2)}\n`,
+      })
+    },
+  }
+}
 
 /** Dev parity with nginx: serve embed.html for /embed/:channelId (not the main SPA). */
 function embedHtmlDevFallback(): Plugin {
@@ -143,6 +181,7 @@ export default defineConfig({
     vueJsx(),
     embedHtmlDevFallback(),
     pdfJsAssets(),
+    versionManifest(),
   ],
   resolve: {
     dedupe: ['vue', 'vue-demi'],
@@ -154,11 +193,16 @@ export default defineConfig({
   server: {
     port: 5173,
     host: true,
-    // 代理配置，用于开发环境
+    // 代理配置，用于开发环境。
+    // changeOrigin 保持 false：转发给后端的请求保留浏览器发来的 Host 头，
+    // 与生产反代（nginx 默认保留 Host）一致。后端对 cookie 会话的非安全
+    // 请求做同源校验（sessioncookie.SameOriginRequest 用请求 Host 构造期望
+    // 源），若这里把 Host 改写成后端地址，浏览器 Origin 与期望源不一致，
+    // 登录等写请求会被 403 拒绝。
     proxy: {
       '/mcp/': {
         target: DEV_PROXY_TARGET,
-        changeOrigin: true,
+        changeOrigin: false,
         secure: false,
         // Streamable HTTP may keep an SSE response open for long-running tools.
         timeout: 3_600_000,
@@ -166,7 +210,7 @@ export default defineConfig({
       },
       '/api': {
         target: DEV_PROXY_TARGET,
-        changeOrigin: true,
+        changeOrigin: false,
         secure: false,
         // 沙箱终端等 WebSocket 升级请求也走 /api，必须开启 WS 转发，
         // 否则浏览器侧握手失败、前端表现为"一直正在连接"。
@@ -178,7 +222,7 @@ export default defineConfig({
       },
       '/files': {
         target: DEV_PROXY_TARGET,
-        changeOrigin: true,
+        changeOrigin: false,
         secure: false,
       }
     }
@@ -192,14 +236,14 @@ export default defineConfig({
     proxy: {
       '/mcp/': {
         target: DEV_PROXY_TARGET,
-        changeOrigin: true,
+        changeOrigin: false,
         secure: false,
         timeout: 3_600_000,
         proxyTimeout: 3_600_000,
       },
       '/api': {
         target: DEV_PROXY_TARGET,
-        changeOrigin: true,
+        changeOrigin: false,
         secure: false,
         ws: true,
         timeout: 180_000,
@@ -207,7 +251,7 @@ export default defineConfig({
       },
       '/files': {
         target: DEV_PROXY_TARGET,
-        changeOrigin: true,
+        changeOrigin: false,
         secure: false,
       }
     }

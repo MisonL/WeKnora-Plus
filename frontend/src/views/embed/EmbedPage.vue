@@ -108,10 +108,12 @@ import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import EmbedChatView from '@/views/embed/EmbedChatView.vue'
 import { useEmbedBridge } from '@/composables/useEmbedBridge'
+import { useKeyboardInset } from '@/composables/keyboardInset'
 import { setDefaultProtectedFileAccess } from '@/utils/protectedFileAccess'
 
 const { t } = useI18n()
 const route = useRoute()
+const keyboardInset = useKeyboardInset()
 const channelId = ref(String(route.params.channelId || ''))
 const sessionTitle = ref('')
 const chatHasMessages = ref(false)
@@ -179,14 +181,19 @@ watch(sessionId, (id) => {
 const kbIds = computed(() => config.value?.knowledge_base_ids ?? [])
 
 const pageStyle = computed(() => {
+  const style: Record<string, string> = {
+    // iOS overlays the keyboard instead of shrinking the layout viewport; the
+    // shell gives up exactly that height so the composer stays visible.
+    '--app-keyboard-inset': `${keyboardInset.value}px`,
+  }
   const color = config.value?.primary_color
-  if (!color) return {}
-  return {
+  if (!color) return style
+  return Object.assign(style, {
     '--embed-primary': color,
     '--td-brand-color': color,
     '--td-brand-color-hover': color,
     '--td-brand-color-active': color,
-  } as Record<string, string>
+  })
 })
 
 const badgeStyle = computed(() => {
@@ -248,7 +255,15 @@ watch(headerTitle, (title) => {
 
 <style scoped lang="less">
 .embed-page {
+  /* 100vh stays as the fallback; dvh tracks the address bar, and the keyboard
+     inset lifts bottom-anchored UI above the software keyboard. */
   height: 100vh;
+  height: calc(100vh - var(--app-keyboard-inset, 0px));
+  height: calc(100dvh - var(--app-keyboard-inset, 0px));
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
   display: flex;
   flex-direction: column;
   background: var(--td-bg-color-container);

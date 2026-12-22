@@ -32,7 +32,10 @@ type tenantPolicySettingService struct {
 	enabled bool
 }
 
-func (s *tenantPolicySettingService) GetBool(context.Context, string, string, bool) bool {
+func (s *tenantPolicySettingService) GetBool(_ context.Context, key, _ string, def bool) bool {
+	if key == "auth.registration_otp" {
+		return def
+	}
 	return s.enabled
 }
 
@@ -41,6 +44,10 @@ func (s *tenantPolicySettingService) GetString(_ context.Context, _ string, _ st
 }
 
 func (s *tenantPolicySettingService) GetInt(_ context.Context, _ string, _ string, def int64) int64 {
+	return def
+}
+
+func (s *tenantPolicySettingService) GetStringList(_ context.Context, _ string, _ string, def []string) []string {
 	return def
 }
 

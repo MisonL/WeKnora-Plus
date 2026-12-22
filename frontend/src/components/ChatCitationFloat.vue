@@ -8,7 +8,7 @@
           <span class="chat-citation-float__icon chat-citation-float__icon--web" aria-hidden="true" />
           <div class="chat-citation-float__title">{{ float.title || float.url }}</div>
         </div>
-        <a v-if="float.url" class="chat-citation-float__link" :href="float.url" target="_blank"
+        <a v-if="float.url && isHttpUrl(float.url)" class="chat-citation-float__link" :href="float.url" target="_blank"
           rel="noopener noreferrer">{{ float.url }}</a>
       </template>
       <template v-else>
@@ -28,6 +28,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CitationFloatState } from '@/composables/useChatCitationPopover'
+import { isHttpUrl } from '@/utils/safeUrl'
 
 const props = defineProps<{
   float: CitationFloatState

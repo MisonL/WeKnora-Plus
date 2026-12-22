@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -21,9 +22,8 @@ import (
 )
 
 // OSSAuthConfig is the full set of connection parameters for an OSS-backed
-// FileService. AuthType selects between long-lived static credentials
-// (access_key, the historical behavior) and temporary STS credentials obtained
-// by assuming a RAM role (ram_role_arn).
+// FileService. AuthType selects static credentials, STS AssumeRole credentials,
+// or ECS instance RAM-role credentials from the metadata service.
 type OSSAuthConfig struct {
 	Endpoint     string
 	Region       string
@@ -54,6 +54,7 @@ type OSSAuthConfig struct {
 const (
 	ossAuthTypeAccessKey  = "access_key"
 	ossAuthTypeRAMRoleARN = "ram_role_arn"
+	ossAuthTypeECSRAMRole = "ecs_ram_role"
 
 	defaultRoleSessionExpiration = 3600
 	defaultRolePresignTTL        = 3000
@@ -61,9 +62,8 @@ const (
 
 	// stsRefreshMargin is how long before expiry a refresh is attempted.
 	stsRefreshMargin = 2 * time.Minute
-	// stsExpirySafety shortens the locally computed expiry. credentials-go
-	// discards the STS Expiration, so the local deadline must not overrun a
-	// server-granted shorter TTL.
+	// stsExpirySafety shortens the locally computed expiry for credentials-go
+	// AssumeRole credentials, whose expiration is not exposed by its API.
 	stsExpirySafety = 60 * time.Second
 	// Failure backoff so a broken STS endpoint is not retried on every request.
 	stsMinRetryBackoff = 5 * time.Second
@@ -78,11 +78,47 @@ const (
 	ossProviderCacheLimit = 16
 )
 
-// stsCredentialSource is the seam used by ossStsProvider. The production
-// implementation is credentials-go's RAMRoleARNCredentialsProvider; tests
-// inject their own.
+func isOSSRoleScoped(authType string) bool {
+	return authType == ossAuthTypeRAMRoleARN || authType == ossAuthTypeECSRAMRole
+}
+
+func credentialModeForConfig(cfg OSSAuthConfig) string {
+	switch types.NormalizeOSSAuthType(cfg.AuthType) {
+	case ossAuthTypeAccessKey:
+		return "static_access_key"
+	case ossAuthTypeRAMRoleARN:
+		return "assume_role"
+	case ossAuthTypeECSRAMRole:
+		if strings.TrimSpace(cfg.RoleARN) != "" {
+			return "ecs_instance_role_assume_role"
+		}
+		return "ecs_instance_role"
+	default:
+		return "unknown"
+	}
+}
+
+// stsCredentialResult keeps source expiration alongside credentials. The ECS
+// metadata response exposes a real expiry, while credentials-go's AssumeRole
+// API does not.
+type stsCredentialResult struct {
+	credentials *credproviders.Credentials
+	expiresAt   time.Time
+}
+
+// stsCredentialSource is the seam used by ossStsProvider. Tests inject sources
+// to exercise refresh behavior without contacting Alibaba Cloud.
 type stsCredentialSource interface {
-	GetCredentials() (*credproviders.Credentials, error)
+	GetCredentials() (stsCredentialResult, error)
+}
+
+type credentialsGoSource struct {
+	provider credproviders.CredentialsProvider
+}
+
+func (s credentialsGoSource) GetCredentials() (stsCredentialResult, error) {
+	creds, err := s.provider.GetCredentials()
+	return stsCredentialResult{credentials: creds}, err
 }
 
 // ossStsProvider adapts credentials-go's RAM role provider into the OSS SDK's
@@ -99,8 +135,9 @@ type stsCredentialSource interface {
 //   - never blocks a request while usable credentials exist;
 //   - backs off after a failed refresh instead of hammering STS.
 type ossStsProvider struct {
-	src stsCredentialSource
-	ttl time.Duration
+	src            stsCredentialSource
+	ttl            time.Duration
+	credentialMode string
 
 	createdAt time.Time
 
@@ -130,8 +167,8 @@ func normalizeSTSEndpoint(endpoint string) string {
 	return host
 }
 
-// newOSSStsProvider builds a provider that assumes roleARN with the caller
-// access key. The returned value is safe for concurrent use.
+// newOSSStsProvider builds the cached credential provider for either a direct
+// ECS role or an AssumeRole session. The returned value is safe for concurrent use.
 func newOSSStsProvider(cfg OSSAuthConfig) (*ossStsProvider, error) {
 	duration := cfg.Expiration
 	if duration <= 0 {
@@ -140,18 +177,55 @@ func newOSSStsProvider(cfg OSSAuthConfig) (*ossStsProvider, error) {
 	if duration < 900 {
 		return nil, fmt.Errorf("OSS_ROLE_SESSION_EXPIRATION must be at least 900 seconds")
 	}
-	if strings.TrimSpace(cfg.RoleARN) == "" {
-		return nil, errors.New("OSS_ROLE_ARN is required when OSS_AUTH_TYPE=ram_role_arn")
-	}
-	if strings.TrimSpace(cfg.AccessKey) == "" || strings.TrimSpace(cfg.SecretKey) == "" {
-		return nil, errors.New("caller OSS_ACCESS_KEY/OSS_SECRET_KEY are required to assume the role")
+	cfg.AuthType = types.NormalizeOSSAuthType(cfg.AuthType)
+	if cfg.AuthType == ossAuthTypeECSRAMRole && strings.TrimSpace(cfg.RoleARN) == "" {
+		source, err := newECSIMDSCredentialSourceFromEnv()
+		if err != nil {
+			return nil, err
+		}
+		return &ossStsProvider{
+			src:            source,
+			ttl:            time.Duration(duration) * time.Second,
+			credentialMode: credentialModeForConfig(cfg),
+			createdAt:      time.Now(),
+		}, nil
 	}
 
+	var baseProvider credproviders.CredentialsProvider
+	if cfg.AuthType == ossAuthTypeECSRAMRole {
+		source, err := newECSIMDSCredentialSourceFromEnv()
+		if err != nil {
+			return nil, err
+		}
+		baseProvider = ecsCredentialsGoProvider{source: source}
+	} else if strings.TrimSpace(cfg.AccessKey) == "" || strings.TrimSpace(cfg.SecretKey) == "" {
+		return nil, errors.New("caller OSS_ACCESS_KEY/OSS_SECRET_KEY are required to assume the role")
+	}
+	if strings.TrimSpace(cfg.RoleARN) == "" {
+		return nil, errors.New("OSS_ROLE_ARN is required when auth_type=ram_role_arn")
+	}
+
+	src, err := buildRAMRoleARNSource(cfg, baseProvider)
+	if err != nil {
+		return nil, fmt.Errorf("configure RAM role provider: %w", err)
+	}
+	return &ossStsProvider{
+		src:            src,
+		ttl:            time.Duration(duration) * time.Second,
+		credentialMode: credentialModeForConfig(cfg),
+		createdAt:      time.Now(),
+	}, nil
+}
+
+func buildRAMRoleARNSource(cfg OSSAuthConfig, baseProvider credproviders.CredentialsProvider) (stsCredentialSource, error) {
 	builder := credproviders.NewRAMRoleARNCredentialsProviderBuilder().
-		WithAccessKeyId(cfg.AccessKey).
-		WithAccessKeySecret(cfg.SecretKey).
 		WithRoleArn(cfg.RoleARN).
-		WithDurationSeconds(duration)
+		WithDurationSeconds(cfg.Expiration)
+	if baseProvider != nil {
+		builder = builder.WithCredentialsProvider(baseProvider)
+	} else {
+		builder = builder.WithAccessKeyId(cfg.AccessKey).WithAccessKeySecret(cfg.SecretKey)
+	}
 	if cfg.SessionName != "" {
 		builder = builder.WithRoleSessionName(cfg.SessionName)
 	}
@@ -165,15 +239,35 @@ func newOSSStsProvider(cfg OSSAuthConfig) (*ossStsProvider, error) {
 		builder = builder.WithExternalId(cfg.ExternalID)
 	}
 
-	src, err := builder.Build()
+	provider, err := builder.Build()
 	if err != nil {
-		return nil, fmt.Errorf("configure RAM role provider: %w", err)
+		return nil, err
 	}
-	return &ossStsProvider{src: src, ttl: time.Duration(duration) * time.Second, createdAt: time.Now()}, nil
+	return credentialsGoSource{provider: provider}, nil
+}
+
+// Remaining reports how long the currently cached credentials stay valid,
+// read from the STS response's own expiry. ok is false before the first
+// successful fetch. It takes the lock, so it is safe next to refreshes.
+func (p *ossStsProvider) Remaining() (time.Duration, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.expiresAt.IsZero() {
+		return 0, false
+	}
+	return time.Until(p.expiresAt), true
+}
+
+// ossPresignCredentialsKey binds one signing request to its credential snapshot.
+type ossPresignCredentialsKey struct {
+	provider *ossStsProvider
 }
 
 // GetCredentials implements credentials.CredentialsProvider.
 func (p *ossStsProvider) GetCredentials(ctx context.Context) (credentials.Credentials, error) {
+	if pinned, ok := ctx.Value(ossPresignCredentialsKey{provider: p}).(credentials.Credentials); ok {
+		return pinned, nil
+	}
 	p.mu.Lock()
 	if p.validLocked(stsRefreshMargin) {
 		creds := p.cached
@@ -215,19 +309,26 @@ func (p *ossStsProvider) GetCredentials(ctx context.Context) (credentials.Creden
 	}
 	p.refreshing = true
 	p.done = make(chan struct{})
+	cached, usable := p.cached, p.validLocked(0)
 	p.mu.Unlock()
 
 	// Fetch in a goroutine so a caller can stop waiting on ctx, while the
 	// in-flight call still finishes and publishes its result. That keeps the
 	// single-flight slot occupied only for the real duration of the STS call
 	// and lets other callers benefit from the outcome.
+	start := time.Now()
 	resultCh := make(chan stsFetchOutcome, 1)
 	go func() {
-		creds, err := p.safeFetch()
-		resultCh <- stsFetchOutcome{creds: creds, err: err}
+		result, err := p.safeFetch()
+		resultCh <- stsFetchOutcome{result: result, err: err}
 	}()
 
-	start := time.Now()
+	if usable {
+		go func() {
+			p.completeRefresh(ctx, start, <-resultCh)
+		}()
+		return cached, nil
+	}
 	select {
 	case res := <-resultCh:
 		return p.completeRefresh(ctx, start, res)
@@ -241,8 +342,8 @@ func (p *ossStsProvider) GetCredentials(ctx context.Context) (credentials.Creden
 
 // stsFetchOutcome is the result of one credentials fetch.
 type stsFetchOutcome struct {
-	creds *credproviders.Credentials
-	err   error
+	result stsCredentialResult
+	err    error
 }
 
 // completeRefresh publishes the result of a fetch and releases waiters. It is
@@ -251,7 +352,7 @@ type stsFetchOutcome struct {
 func (p *ossStsProvider) completeRefresh(
 	ctx context.Context, start time.Time, res stsFetchOutcome,
 ) (credentials.Credentials, error) {
-	cc, err := res.creds, res.err
+	cc, err := res.result.credentials, res.err
 	if err == nil && (cc == nil || strings.TrimSpace(cc.AccessKeyId) == "" ||
 		strings.TrimSpace(cc.AccessKeySecret) == "" || strings.TrimSpace(cc.SecurityToken) == "") {
 		// A provider returning nil or partial credentials must be treated as a
@@ -259,9 +360,16 @@ func (p *ossStsProvider) completeRefresh(
 		err = errors.New("sts provider returned incomplete credentials")
 	}
 	latency := time.Since(start)
-	// Anchor expiry to the fetch start and keep a small margin: credentials-go
-	// discards the STS Expiration field, so this is a conservative local bound.
-	exp := start.Add(p.ttl - stsExpirySafety)
+	// ECS metadata exposes an exact expiration. credentials-go does not expose
+	// AssumeRole expiration, so retain the conservative local session bound for
+	// that source.
+	exp := res.result.expiresAt
+	if exp.IsZero() {
+		exp = start.Add(p.ttl - stsExpirySafety)
+	}
+	if err == nil && !exp.After(start) {
+		err = errors.New("credential provider returned expired credentials")
+	}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -269,23 +377,24 @@ func (p *ossStsProvider) completeRefresh(
 	close(p.done)
 	if err != nil {
 		code := stsErrorCode(err)
-		recordSTSFailure(code, latency)
+		recordSTSFailure(code, latency, p.credentialMode)
 		p.failures++
 		p.retryAfter = time.Now().Add(p.backoffLocked())
 		p.lastErr = err
 		// Structured metric so log collectors can aggregate without a
 		// Prometheus exporter.
-		logger.Warnf(ctx, "metric=sts_refresh_total result=failure code=%s latency_ms=%d", code, latency.Milliseconds())
+		logger.Warnf(ctx, "metric=sts_refresh_total result=failure mode=%s code=%s latency_ms=%d",
+			p.credentialMode, code, latency.Milliseconds())
 		if p.validLocked(0) {
 			// Keep serving the current credentials until they actually expire.
-			logger.Warnf(ctx, "STS refresh failed, serving current credentials until %s: %s",
-				p.expiresAt.Format(time.RFC3339), summarizeSTSError(err))
+			logger.Warnf(ctx, "OSS credential refresh failed mode=%s, serving current credentials until %s: %s",
+				p.credentialMode, p.expiresAt.Format(time.RFC3339), summarizeSTSError(err))
 			return p.cached, nil
 		}
-		logger.Errorf(ctx, "STS credentials refresh failed: %s", summarizeSTSError(err))
+		logger.Errorf(ctx, "OSS credential refresh failed mode=%s: %s", p.credentialMode, summarizeSTSError(err))
 		return credentials.Credentials{}, p.unavailableLocked()
 	}
-	recordSTSSuccess(latency)
+	recordSTSSuccess(latency, p.credentialMode)
 	// credentials-go only renews once less than 180 seconds remain on its own
 	// copy, which is wider than this layer's two-minute refresh margin. When it
 	// hands back the token it already holds, re-anchoring the deadline to this
@@ -294,7 +403,7 @@ func (p *ossStsProvider) completeRefresh(
 	// and gets intermittent 403s. A new AccessKeyId is the only proof of an
 	// actual renewal (each AssumeRole mints a fresh one).
 	renewed := p.cached.AccessKeyID == "" || p.cached.AccessKeyID != cc.AccessKeyId
-	if !renewed {
+	if res.result.expiresAt.IsZero() && !renewed {
 		if !p.expiresAt.IsZero() {
 			exp = p.expiresAt
 		}
@@ -304,8 +413,8 @@ func (p *ossStsProvider) completeRefresh(
 		// storage call; the credentials stay usable in the meantime.
 		p.retryAfter = time.Now().Add(ossUnchangedRetryInterval)
 		logger.Infof(ctx,
-			"metric=sts_refresh_total result=unchanged latency_ms=%d access_key_id=%s expires_at=%s",
-			latency.Milliseconds(), cc.AccessKeyId, exp.Format(time.RFC3339))
+			"metric=sts_refresh_total result=unchanged mode=%s latency_ms=%d expires_at=%s",
+			p.credentialMode, latency.Milliseconds(), exp.Format(time.RFC3339))
 	}
 	p.cached = credentials.Credentials{
 		AccessKeyID:     cc.AccessKeyId,
@@ -320,9 +429,9 @@ func (p *ossStsProvider) completeRefresh(
 	if !renewed {
 		p.retryAfter = time.Now().Add(ossUnchangedRetryInterval)
 	}
-	if renewed {
-		logger.Infof(ctx, "metric=sts_refresh_total result=success latency_ms=%d expires_in_s=%d",
-			latency.Milliseconds(), int64(p.ttl.Seconds()))
+	if renewed || !res.result.expiresAt.IsZero() {
+		logger.Infof(ctx, "metric=sts_refresh_total result=success mode=%s latency_ms=%d expires_in_s=%d",
+			p.credentialMode, latency.Milliseconds(), int64(time.Until(exp).Seconds()))
 	}
 	return p.cached, nil
 }
@@ -330,14 +439,15 @@ func (p *ossStsProvider) completeRefresh(
 // safeFetch turns a panic inside the credentials provider into an error.
 // credentials-go does not recover panics itself, and an unrecovered panic on a
 // request goroutine would abort the whole process.
-func (p *ossStsProvider) safeFetch() (creds *credproviders.Credentials, err error) {
+func (p *ossStsProvider) safeFetch() (result stsCredentialResult, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("panic while fetching STS credentials: %v", r)
+			result = stsCredentialResult{}
+			err = errors.New("panic while fetching OSS credentials")
 		}
 	}()
-	// credentials-go does not expose a context-aware variant; the call is
-	// bounded by the STS client's own timeouts.
+	// credentials-go does not expose a context-aware variant. Its transport and
+	// the ECS metadata client both use bounded request timeouts.
 	return p.src.GetCredentials()
 }
 
@@ -362,6 +472,9 @@ func (p *ossStsProvider) backoffLocked() time.Duration {
 // unavailableLocked returns a sanitized error; the underlying STS error may
 // contain the response body, which is only logged in summarized form.
 func (p *ossStsProvider) unavailableLocked() error {
+	if p.credentialMode == "ecs_instance_role" || p.credentialMode == "ecs_instance_role_assume_role" {
+		return errors.New("OSS ECS instance-role credentials are temporarily unavailable")
+	}
 	return errors.New("sts credentials temporarily unavailable")
 }
 
@@ -413,13 +526,14 @@ func summarizeSTSError(err error) string {
 // errors are the only remaining place a caller key or signature could surface
 // in a log line.
 var stsCredentialParamPattern = regexp.MustCompile(
-	`(?i)\b(AccessKeyId|AccessKeySecret|SecurityToken|Signature|SignatureNonce|X-Amz-Security-Token)=([^&\s"]+)`,
+	`(?i)\b((?:OSS_)?(?:ACCESS_KEY|SECRET_KEY|IMDS_TOKEN)|AccessKeyId|AccessKeySecret|SecurityToken|Signature|SignatureNonce|X-Amz-Security-Token|access[_-]?key[_-]?(?:id|secret)?|secret|token)=([^&\s"]+)`,
 )
 
 // ossClientKey identifies a cached credential provider. Only fields that
 // affect the STS call are included, so rotating an unrelated setting (bucket,
 // presign TTL, region) reuses the existing provider.
 type ossClientKey struct {
+	authType       string
 	accessKeyID    string
 	secretKeyHash  string
 	roleARN        string
@@ -428,6 +542,9 @@ type ossClientKey struct {
 	policy         string
 	externalID     string
 	expirationSecs int
+	imdsEndpoint   string
+	ecsRoleName    string
+	allowIMDSv1    bool
 }
 
 var (
@@ -438,8 +555,10 @@ var (
 // getOrCreateStsProvider returns the process-wide provider for cfg so every
 // resolved FileService shares one credential cache and one AssumeRole stream.
 func getOrCreateStsProvider(cfg OSSAuthConfig) (*ossStsProvider, error) {
+	cfg.AuthType = types.NormalizeOSSAuthType(cfg.AuthType)
 	secretHash := sha256.Sum256([]byte(cfg.SecretKey))
 	key := ossClientKey{
+		authType:       cfg.AuthType,
 		accessKeyID:    cfg.AccessKey,
 		secretKeyHash:  hex.EncodeToString(secretHash[:]),
 		roleARN:        cfg.RoleARN,
@@ -448,6 +567,9 @@ func getOrCreateStsProvider(cfg OSSAuthConfig) (*ossStsProvider, error) {
 		policy:         cfg.Policy,
 		externalID:     cfg.ExternalID,
 		expirationSecs: cfg.Expiration,
+		imdsEndpoint:   strings.TrimSpace(os.Getenv("OSS_IMDS_ENDPOINT")),
+		ecsRoleName:    strings.TrimSpace(os.Getenv("OSS_ECS_ROLE_NAME")),
+		allowIMDSv1:    strings.EqualFold(strings.TrimSpace(os.Getenv("OSS_IMDS_ALLOW_V1")), "true"),
 	}
 	ossProviderMu.Lock()
 	defer ossProviderMu.Unlock()
@@ -479,6 +601,7 @@ func getOrCreateStsProvider(cfg OSSAuthConfig) (*ossStsProvider, error) {
 
 // newOSSClientWithConfig builds an OSS client for either auth mode.
 func newOSSClientWithConfig(cfg OSSAuthConfig) (*oss.Client, error) {
+	cfg.AuthType = types.NormalizeOSSAuthType(cfg.AuthType)
 	if err := validateOSSAuthConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -491,7 +614,13 @@ func newOSSClientWithConfig(cfg OSSAuthConfig) (*oss.Client, error) {
 	}
 
 	var provider credentials.CredentialsProvider
-	if cfg.AuthType == ossAuthTypeRAMRoleARN {
+	if cfg.AuthType == ossAuthTypeECSRAMRole && strings.TrimSpace(cfg.RoleARN) == "" {
+		sts, err := getOrCreateStsProvider(cfg)
+		if err != nil {
+			return nil, err
+		}
+		provider = sts
+	} else if isOSSRoleScoped(cfg.AuthType) {
 		sts, err := getOrCreateStsProvider(cfg)
 		if err != nil {
 			return nil, err
@@ -516,10 +645,7 @@ func validateOSSAuthConfig(cfg OSSAuthConfig) error {
 	if strings.TrimSpace(cfg.Endpoint) == "" || strings.TrimSpace(cfg.Region) == "" {
 		return errors.New("OSS endpoint and region are required")
 	}
-	authType := strings.TrimSpace(cfg.AuthType)
-	if authType == "" {
-		authType = ossAuthTypeAccessKey
-	}
+	authType := types.NormalizeOSSAuthType(cfg.AuthType)
 	switch authType {
 	case ossAuthTypeAccessKey:
 		if strings.TrimSpace(cfg.AccessKey) == "" || strings.TrimSpace(cfg.SecretKey) == "" {
@@ -529,7 +655,21 @@ func validateOSSAuthConfig(cfg OSSAuthConfig) error {
 		if strings.TrimSpace(cfg.AccessKey) == "" || strings.TrimSpace(cfg.SecretKey) == "" {
 			return errors.New("caller OSS access key and secret key are required to assume the role")
 		}
-		return types.ValidateOSSRoleAuth(cfg.RoleARN, cfg.SessionName, cfg.STSEndpoint, cfg.Policy, cfg.Expiration)
+		return types.ValidateOSSRoleAuth(ossAuthTypeRAMRoleARN, cfg.RoleARN, cfg.SessionName, cfg.STSEndpoint, cfg.Policy, cfg.Expiration)
+	case ossAuthTypeECSRAMRole:
+		if strings.TrimSpace(cfg.AccessKey) != "" || strings.TrimSpace(cfg.SecretKey) != "" {
+			return errors.New("OSS access key and secret key must be empty when auth_type=ecs_ram_role")
+		}
+		if strings.TrimSpace(cfg.RoleARN) == "" {
+			if cfg.SessionName != "" || cfg.STSEndpoint != "" || cfg.Policy != "" || cfg.ExternalID != "" || cfg.Expiration != 0 {
+				return errors.New("OSS role parameters require OSS_ROLE_ARN when auth_type=ecs_ram_role")
+			}
+			if _, err := newECSIMDSCredentialSourceFromEnv(); err != nil {
+				return err
+			}
+			return nil
+		}
+		return types.ValidateOSSRoleAuth(ossAuthTypeECSRAMRole, cfg.RoleARN, cfg.SessionName, cfg.STSEndpoint, cfg.Policy, cfg.Expiration)
 	default:
 		return fmt.Errorf("unsupported OSS auth type %q", cfg.AuthType)
 	}
@@ -585,7 +725,7 @@ func probeBucketReadOnly(client *oss.Client, bucketName string, attempts int) er
 // chat and retrieval down with it. In that mode the probe retries briefly and
 // then only warns; the first storage request reports the failure.
 func probeOSSAtStartup(client *oss.Client, cfg OSSAuthConfig, bucketName string) error {
-	if cfg.AuthType != ossAuthTypeRAMRoleARN && cfg.EnsureBucket {
+	if !isOSSRoleScoped(types.NormalizeOSSAuthType(cfg.AuthType)) && cfg.EnsureBucket {
 		return ossEnsureBucket(client, bucketName)
 	}
 	attempts := 1
@@ -608,8 +748,35 @@ func presignTTL(cfg OSSAuthConfig) time.Duration {
 	if cfg.PresignTTL > 0 {
 		return time.Duration(cfg.PresignTTL) * time.Second
 	}
-	if cfg.AuthType == ossAuthTypeRAMRoleARN {
+	if isOSSRoleScoped(types.NormalizeOSSAuthType(cfg.AuthType)) {
 		return defaultRolePresignTTL * time.Second
 	}
 	return staticPresignTTL
+}
+
+// presignSessionMargin keeps a presigned URL short of the exact instant its
+// signing token expires: clock skew between us and the storage service must
+// not turn the final second into a signature error.
+const presignSessionMargin = time.Minute
+
+// clampPresignToSession caps the declared presign TTL at the remaining life
+// of the STS token that will sign the URL. Aliyun accepts a presigned URL only
+// while that token is valid, so an unclamped 50-minute TTL on a 10-minute
+// session is a link that dies silently long before it claims to. unknown means
+// the provider has no cached credentials yet; the configured TTL is then the
+// best available estimate (the SDK refreshes before signing anyway).
+func clampPresignToSession(ttl, remaining time.Duration, known bool) time.Duration {
+	if !known {
+		return ttl
+	}
+	adjusted := remaining - presignSessionMargin
+	if adjusted < time.Second {
+		// PresignExpires must stay positive; a session this close to expiry
+		// yields a best-effort one-second link rather than an API error.
+		adjusted = time.Second
+	}
+	if adjusted < ttl {
+		return adjusted
+	}
+	return ttl
 }

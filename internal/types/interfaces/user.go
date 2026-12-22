@@ -2,6 +2,7 @@ package interfaces
 
 import (
 	"context"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
 )
@@ -20,6 +21,15 @@ type UserService interface {
 	LoginWithOIDC(
 		ctx context.Context, code, redirectURI string,
 		provisioning types.TenantProvisioningMode, codeVerifier string,
+	) (*types.OIDCCallbackResponse, error)
+	// LoginWithOIDCUserInfo completes a login from already-validated
+	// identity claims, applying the same identity-first binding policy as
+	// the OIDC callback (bound (issuer, subject) wins; otherwise the email
+	// links an unbound account when EmailVerified is true; otherwise the
+	// account is provisioned). The CAS JWT exchange verifies the ticket
+	// itself and hands the claims in through this method.
+	LoginWithOIDCUserInfo(
+		ctx context.Context, info *types.OIDCUserInfo, provisioning types.TenantProvisioningMode,
 	) (*types.OIDCCallbackResponse, error)
 	// GetUserByID gets a user by ID
 	GetUserByID(ctx context.Context, id string) (*types.User, error)
@@ -51,6 +61,9 @@ type UserService interface {
 	AdminResetPassword(ctx context.Context, userID string, newPassword string) error
 	// ValidatePassword validates user password
 	ValidatePassword(ctx context.Context, userID string, password string) error
+	// LoginVerified builds a session for a user whose credential checks and
+	// any second factor already passed.
+	LoginVerified(ctx context.Context, userID string) (*types.LoginResponse, error)
 	// GenerateTokens generates access and refresh tokens for user
 	GenerateTokens(ctx context.Context, user *types.User) (accessToken, refreshToken string, err error)
 	// BuildLoginMemberships projects the user's tenant memberships into
@@ -86,8 +99,10 @@ type UserService interface {
 	// RevokeToken revokes a token
 	RevokeToken(ctx context.Context, token string) error
 	// Logout revokes every outstanding access/refresh token for the user
-	// identified by the presented JWT.
-	Logout(ctx context.Context, token string) error
+	// identified by the presented JWT. The bool reports whether a
+	// revocation actually happened (a fenced logout no-ops with
+	// revoked=false and a nil error).
+	Logout(ctx context.Context, token string) (revoked bool, err error)
 	// GetCurrentUser gets current user from context
 	GetCurrentUser(ctx context.Context) (*types.User, error)
 	// SearchUsers searches users by username or email
@@ -154,6 +169,9 @@ type UserRepository interface {
 	UpdateUserTenantID(ctx context.Context, userID string, tenantID uint64) error
 	// UpdateUserPasswordHash writes only password_hash.
 	UpdateUserPasswordHash(ctx context.Context, userID, passwordHash string) error
+	// ResetPasswordHashAndRevoke atomically replaces the password hash,
+	// revokes every outstanding token and bumps the session generation.
+	ResetPasswordHashAndRevoke(ctx context.Context, userID, passwordHash string, at time.Time) error
 	// UpdateUserSystemAdmin writes only is_system_admin.
 	UpdateUserSystemAdmin(ctx context.Context, userID string, isSystemAdmin bool) error
 	// UpdateUserOIDCIdentity writes only oidc_issuer / oidc_subject, and only
@@ -203,6 +221,15 @@ type AuthTokenRepository interface {
 	DeleteExpiredTokens(ctx context.Context) error
 	// RevokeTokensByUserID revokes all tokens for a user
 	RevokeTokensByUserID(ctx context.Context, userID string) error
+	// RevokeTokensByUserIDIfGeneration performs the same revocation but only
+	// when the user's session generation still equals expectedGeneration,
+	// verified and bumped inside one transaction. It reports false without
+	// writing when a concurrent bulk revoke already advanced the generation:
+	// the sessions that revoke left behind are legitimate and are not part
+	// of the leaked family the caller is tearing down.
+	RevokeTokensByUserIDIfGeneration(
+		ctx context.Context, userID string, expectedGeneration int64,
+	) (bool, error)
 	// MarkRefreshTokenReuse records that a refresh token was presented again
 	// after rotation. The rotation that consumed it re-checks this mark after
 	// minting its replacement pair; see RefreshTokenReuseMarked.

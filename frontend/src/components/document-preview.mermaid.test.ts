@@ -4,16 +4,33 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { frameDocument } from './mermaid-file/frameDocument'
 
-test('file renderer allows only its two local scripts and blocks external images', () => {
-  const html = frameDocument('const text = "</script><img>"', 'start()')
+test('file renderer loads both packaged scripts as same-origin URLs, not inline code', () => {
+  const html = frameDocument('/assets/mermaid.js', '/assets/render.js')
+  assert.match(html, /src="\/assets\/mermaid.js"/)
+  assert.match(html, /src="\/assets\/render.js"/)
+  assert.ok(html.indexOf('/assets/mermaid.js') < html.indexOf('/assets/render.js'))
+  assert.equal(html.split('</script>').length - 1, 2)
   const nonce = html.match(/script-src 'nonce-([0-9a-f]{32})'/)?.[1]
   assert.ok(nonce)
+  assert.equal(html.split(`<script nonce="${nonce}" src=`).length - 1, 2)
+  assert.ok(!html.includes("script-src 'self'"))
+})
+
+test('file renderer allows only its two nonce-tagged scripts and blocks external images', () => {
+  const html = frameDocument('/assets/mermaid.js', '/assets/render.js')
   assert.ok(html.indexOf('Content-Security-Policy') < html.indexOf('<script'))
-  assert.equal(html.split(`<script nonce="${nonce}">`).length - 1, 2)
-  assert.equal(html.split('</script>').length - 1, 2)
   assert.match(html, /default-src 'none'/)
+  assert.match(html, /script-src 'nonce-[0-9a-f]{32}'/)
   assert.match(html, /img-src data:;/)
-  assert.ok(!frameDocument('', '').includes(nonce))
+  const nonce = html.match(/script-src 'nonce-([0-9a-f]{32})'/)?.[1]
+  assert.ok(nonce)
+  assert.ok(!frameDocument('/assets/mermaid.js', '/assets/render.js').includes(nonce))
+})
+
+test('file renderer escapes script URLs so they cannot inject markup', () => {
+  const html = frameDocument('/a.js?x="><img src=x>', '/b.js')
+  assert.ok(!html.includes('"><img'))
+  assert.match(html, /src="\/a\.js\?x=&quot;&gt;&lt;img src=x&gt;"/)
 })
 
 test('the isolated frame renders every diagram in order and keeps invalid blocks separate', async () => {

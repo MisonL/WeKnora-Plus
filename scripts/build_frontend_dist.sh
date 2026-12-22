@@ -6,11 +6,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-if [ -z "${VITE_FRONTEND_COMMIT:-}" ]; then
+if [ -z "${VITE_FRONTEND_COMMIT:-}" ] || [ -z "${VITE_FRONTEND_VERSION:-}" ] || [ -z "${VITE_RELEASE_TAG:-}" ]; then
 	# shellcheck source=/dev/null
 	eval "$("$PROJECT_ROOT/scripts/get_version.sh" env)"
-	export VITE_FRONTEND_COMMIT="${COMMIT_ID:-unknown}"
 fi
+
+export VITE_FRONTEND_COMMIT="${VITE_FRONTEND_COMMIT:-${COMMIT_ID:-unknown}}"
+export VITE_FRONTEND_VERSION="${VITE_FRONTEND_VERSION:-${RELEASE_VERSION:-unknown}}"
+export VITE_RELEASE_TAG="${VITE_RELEASE_TAG:-${RELEASE_TAG:-}}"
 
 export VITE_IS_DOCKER="${VITE_IS_DOCKER:-true}"
 

@@ -45,6 +45,7 @@ export default {
     nameDescending: 'Z–A'
   },
   menu: {
+    channelSessions: 'チャネルセッション',
     sessionInProgress: '会話中',
     sessionUnread: '新しい回答',
     knowledgeBase: 'ナレッジベース',
@@ -429,6 +430,9 @@ export default {
     invalidCredentials: 'ユーザ名またはパスワードが正しくありません',
     tokenRefreshFailed: 'トークンの更新に失敗しました',
     pleaseRelogin: '再度ログインしてください',
+    oidcLoginFailed: 'シングルサインオンに失敗しました。再試行してください',
+    oidcSessionEnded: 'サインインセッションが終了しました。再度サインインしてください',
+    oidcUserInfoFailed: 'ユーザー情報を読み込めませんでした。再試行してください',
     fileSizeExceeded: 'ファイルサイズは{size}MB以下にしてください！',
     unsupportedFileType: '未対応のファイル形式です！',
     invalidFileType: '無効なファイル形式です！',

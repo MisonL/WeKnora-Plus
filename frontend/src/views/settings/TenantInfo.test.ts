@@ -11,7 +11,7 @@ test('assistant profile changes refresh the workspace page without discarding an
   const { vm, close } = f.component(new URL('./TenantInfo.vue', import.meta.url), {
     'vue-i18n': { useI18n: () => ({ t: (key: string) => key, locale: ref('en-US') }) },
     'tdesign-vue-next': { MessagePlugin: { error: assert.fail }, DialogPlugin: {} },
-    '@/api/auth': { getCurrentUser: read },
+    '@/api/auth': { getCurrentUser: read, logout: async () => ({ success: true }) },
     '@/api/tenant': {},
     '@/api/tenant/members': { fetchAllTenantMembers: async () => [{ user_id: 'owner', role: 'owner' }] },
     '@/stores/auth': { useAuthStore: () => auth },

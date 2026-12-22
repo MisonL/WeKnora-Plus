@@ -83,9 +83,10 @@ const (
 // Origin is NOT checked here on purpose: authentication travels explicitly
 // in the short-lived ticket query parameter and is validated before the
 // upgrade, and the endpoint uses no ambient credentials (cookies), so a
-// cross-origin browser tab cannot piggyback a victim session. A strict
-// same-origin check would also break the dev setup, where the vite proxy
-// rewrites Host to the backend address while Origin stays on the dev server.
+// cross-origin browser tab cannot piggyback a victim session. The dev and
+// preview proxies keep the browser Host (changeOrigin: false), so a strict
+// same-origin check would work in development too; the ticket is simply the
+// only credential this endpoint relies on.
 var terminalUpgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
 	WriteBufferSize: 4096,
@@ -287,8 +288,14 @@ func (h *Handler) terminalProvisionPin(
 	if agentID == "" {
 		return service.SandboxPin{}
 	}
-	agent, agentTenantID, _ := h.resolveAgent(
-		ctx, c, agentID, terminalTenantParam(c.Query("agent_source_tenant_id")))
+	sourceTenantID := terminalTenantParam(c.Query("agent_source_tenant_id"))
+	effectiveAgentID, bindErr := types.EnforceTenantAPIKeyAgentBinding(ctx, agentID, sourceTenantID)
+	if bindErr != nil {
+		// A bound key naming another agent gets no provisioning pin; the
+		// chat path rejects the run before a terminal can be requested.
+		return service.SandboxPin{}
+	}
+	agent, agentTenantID, _ := h.resolveAgent(ctx, c, effectiveAgentID, sourceTenantID)
 	if agent == nil {
 		return service.SandboxPin{}
 	}

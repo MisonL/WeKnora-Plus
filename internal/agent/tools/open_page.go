@@ -89,12 +89,17 @@ var SettingsSections = map[string]openPageSection{
 
 // SystemSettingsPanels are the tabs inside settings section system-global.
 // "other" is conditional on the page and is reached with select_tab instead.
+// Keep this in step with sectionTabs in frontend/src/views/system/SystemSettings.vue
+// and with the panel enum in openPageSchema; a tab missing here can be opened
+// by hand but not offered by the assistant.
 var SystemSettingsPanels = map[string]openPageSection{
 	"access":   {"注册与访问", "Registration and access"},
 	"users":    {"用户管理", "User management"},
 	"tenant":   {"空间默认值", "Workspace defaults"},
 	"runtime":  {"运行与并发", "Runtime and concurrency"},
 	"security": {"网络安全", "Network security"},
+	"mail":     {"出站邮件", "Outbound mail"},
+	"contact":  {"企微通讯录", "WeCom directory"},
 }
 
 // ToolboxSections are the toolbox's tools.
@@ -214,11 +219,12 @@ const openPageSchema = `{
     },
     "panel": {
       "type": "string",
-      "enum": ["access", "users", "tenant", "runtime", "security"],
+      "enum": ["access", "users", "tenant", "runtime", "security", "mail", "contact"],
       "description": "settings with section system-global only: which tab to open. users is user management ` +
 	`(accounts, enable or disable, reset password — the user still confirms and types the password). ` +
 	`access is registration and access, the tab shown when panel is omitted. tenant, runtime, security ` +
-	`are the other tabs."
+	`are the other tabs. mail is the outbound email channel (SMTP or WeCom app mailbox), contact is ` +
+	`the WeCom directory used to resolve channel identities."
     },
     "model_id": {"type": "string", "description": "settings_models only: open this model for editing."},
     "model_draft": {

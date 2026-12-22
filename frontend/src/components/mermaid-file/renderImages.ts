@@ -1,7 +1,7 @@
 import mermaidUrl from 'mermaid/dist/mermaid.min.js?url&no-inline'
+import bootstrapUrl from './render.js?url&no-inline'
 import { mermaidConfig } from '@/utils/mermaidConfig'
 import { frameDocument } from './frameDocument'
-import bootstrap from './render.js?raw'
 
 /** Render untrusted diagram text in an opaque-origin frame and use its SVG only as an image. */
 export async function renderMermaidImages(
@@ -17,9 +17,7 @@ export async function renderMermaidImages(
   let channel: MessageChannel | undefined
 
   try {
-    const response = await fetch(mermaidUrl, { signal: controller.signal })
-    if (!response.ok) throw new Error('Mermaid unavailable')
-    frame.srcdoc = frameDocument(await response.text(), bootstrap)
+    frame.srcdoc = frameDocument(mermaidUrl, bootstrapUrl)
     frame.sandbox.add('allow-scripts')
     frame.referrerPolicy = 'no-referrer'
     frame.setAttribute('aria-hidden', 'true')

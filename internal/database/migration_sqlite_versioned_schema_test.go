@@ -48,6 +48,12 @@ var versionedSQLiteTables = []string{
 	"session_sandbox_assignments",
 	"sandbox_user_machines",
 	"credential_vault_items",
+	"email_verification_tokens",
+	"registration_email_otps",
+	"kb_grants",
+	"im_contact_labels",
+	"trusted_login_devices",
+	"login_verification_challenges",
 }
 
 // versionedSQLiteColumns maps each existing table to the columns that the
@@ -59,10 +65,13 @@ var versionedSQLiteColumns = map[string][]string{
 	"memory_subjects":       {"extraction_state"},                                          // 000094
 	"memory_items":          {"replaces_id"},                                               // 000094
 	"tenants":               {"api_principal_config"},                                      // 000064
-	"users":                 {"is_system_admin", "oidc_issuer", "oidc_subject"},            // 000053, 000137
-	"auth_tokens":           {"reuse_marked"},                                              // 000054
-	"knowledges":            {"pending_subtasks_count", "profile"},                         // 000056, 000101
-	"knowledge_bases":       {"profile_config", "generated_profile"},                       // 000101
+	"users": {
+		"is_system_admin", "oidc_issuer", "oidc_subject",
+		"sessions_generation", "email_verified_at", // 000053, 000137, 000059, 000061
+	},
+	"auth_tokens":     {"reuse_marked", "generation"},                         // 000054, 000059
+	"knowledges":      {"pending_subtasks_count", "profile", "operation_id"},  // 000056, 000101, 000060
+	"knowledge_bases": {"profile_config", "generated_profile", "access_mode"}, // 000101, 000064
 	// 000034/085/097/105/119
 	"messages": {"attachments", "usage", "sandbox_checkpoint", "context_checkpoint", "run_state"},
 	"sessions": {
@@ -74,7 +83,7 @@ var versionedSQLiteColumns = map[string][]string{
 	},
 	"session_sandbox_assignments": {"released_at", "cleanup_due_at"},          // 000047
 	"tenant_invitations":          {"token", "accepted_count"},                // 000054
-	"embed_channels":              {"allow_memory", "visitor_binding_secret"}, // 000060, 000057
+	"embed_channels":              {"allow_memory", "visitor_binding_secret"}, // 000009, 000057
 	"im_channels":                 {"locale"},                                 // 000030
 	"chunks":                      {"source_locators", "vector_refunded_at"},  // 000033, 000055
 	"mcp_oauth_tokens":            {"principal_type", "principal_id"},         // 000064
@@ -88,9 +97,10 @@ var versionedSQLiteColumns = map[string][]string{
 	"tenant_user_env_vars": {
 		"principal_type", "principal_id", "sandbox_config_id", "skill_id", "name", "value",
 	}, // 000028
+	"tenant_api_keys": {"agent_id", "rate_limit_per_minute", "daily_quota"}, // 000062, 000063
 }
 
-const expectedSQLiteMigrationVersion = 57
+const expectedSQLiteMigrationVersion = 68
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)
@@ -121,6 +131,8 @@ func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 
 	require.True(t, sqliteIndexExists(t, db, "idx_messages_session_created_id"),
 		"SQLite migrations must add the session/created_at index") // 000106
+	require.True(t, sqliteIndexExists(t, db, "uq_login_verification_challenges_live"),
+		"a (user, device) pair may have only one live challenge")
 	require.True(t, sqliteIndexExists(t, db, "idx_messages_live_attachments"),
 		"SQLite migrations must index live user message references")
 	assertSQLiteAgentHistoryQueriesUseTheIndex(t, db)

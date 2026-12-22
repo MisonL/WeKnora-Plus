@@ -99,6 +99,22 @@ func TestOpenPageLinksCheckedTargets(t *testing.T) {
 			},
 		},
 		{
+			name: "system settings mail tab",
+			args: `{"page":"settings","section":"system-global","panel":"mail"}`,
+			want: map[string]any{
+				"page": "settings", "detail": "System Settings / Outbound mail",
+				"section": "system-global", "panel": "mail",
+			},
+		},
+		{
+			name: "system settings contact tab",
+			args: `{"page":"settings","section":"system-global","panel":"contact"}`,
+			want: map[string]any{
+				"page": "settings", "detail": "System Settings / WeCom directory",
+				"section": "system-global", "panel": "contact",
+			},
+		},
+		{
 			name: "settings integration",
 			args: `{"page":"settings","section":"integration-chrome"}`,
 			want: map[string]any{"page": "settings", "detail": "Chrome Extension", "section": "integration-chrome"},
@@ -154,6 +170,27 @@ func TestOpenPageDrafts(t *testing.T) {
 	require.True(t, result.Success, result.Error)
 	assert.Equal(t, "New service: Jira", result.Data["detail"])
 	assert.Empty(t, d.calls, "a draft has nothing to read")
+}
+
+// The system settings page renders tabs that this tool has to know about; a
+// tab the page added but the schema enum missed is reachable by hand yet
+// invisible to the assistant. Keep the JSON schema enum and the validation
+// registry identical.
+func TestOpenPageSystemSettingsPanelSchemaMatchesRegistry(t *testing.T) {
+	var schema struct {
+		Properties struct {
+			Panel struct {
+				Enum []string `json:"enum"`
+			} `json:"panel"`
+		} `json:"properties"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(openPageSchema), &schema))
+
+	registered := make([]string, 0, len(SystemSettingsPanels))
+	for panel := range SystemSettingsPanels {
+		registered = append(registered, panel)
+	}
+	assert.ElementsMatch(t, registered, schema.Properties.Panel.Enum)
 }
 
 func TestOpenPageRefuses(t *testing.T) {

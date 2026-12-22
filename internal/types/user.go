@@ -121,10 +121,23 @@ type User struct {
 	TenantID uint64 `json:"tenant_id"  gorm:"index"`
 	// Whether the user is active
 	IsActive bool `json:"is_active"  gorm:"default:true"`
+	// EmailVerifiedAt marks when ownership of Email was proven. Nil means
+	// never verified. Accounts that predate the verification feature are
+	// backfilled by migration 146 so enabling
+	// auth.require_email_verification does not lock them out, and
+	// administrator-created accounts start verified.
+	EmailVerifiedAt *time.Time `json:"email_verified_at,omitempty" gorm:"column:email_verified_at"`
 	// Whether the user can access all workspaces (cross-workspace access)
 	CanAccessAllTenants bool `json:"can_access_all_tenants" gorm:"default:false"`
 	// Whether the user is a system administrator (independent of workspace roles)
 	IsSystemAdmin bool `json:"is_system_admin" gorm:"default:false;index"`
+	// SessionsGeneration is the user-level credential generation. Each
+	// token row records the generation current at issuance; validation
+	// rejects a token whose generation is older. Bulk revocation (password
+	// reset, disable, logout) bumps it atomically with revoking rows, so a
+	// refresh rotation that raced the revoke and inserted its pair after
+	// the revoke statement's snapshot is still rejected.
+	SessionsGeneration int64 `json:"-" gorm:"column:sessions_generation;not null;default:0"`
 	// OIDCIssuer / OIDCSubject bind this account to exactly one external
 	// OIDC identity. They are nullable: locally-registered accounts and
 	// accounts provisioned before OIDC binding existed have no binding.
@@ -166,9 +179,13 @@ type AuthToken struct {
 	IsRevoked bool `json:"is_revoked" gorm:"default:false"`
 	// ReuseMarked is set when this refresh token is presented again after a
 	// rotation consumed it. The rotation that won the consume re-checks the
-	// flag after minting its replacement pair, so a bulk revoke that raced
-	// ahead of those inserts cannot leave the winner's session alive.
+	// flag after minting its replacement pair.
 	ReuseMarked bool `json:"-" gorm:"column:reuse_marked;not null;default:false"`
+	// Generation is the user's sessions_generation at issuance. Validation
+	// rejects the token when it is older than the user's current
+	// generation, which is what makes a revoke that raced the mint still
+	// effective.
+	Generation int64 `json:"-" gorm:"column:generation;not null;default:0"`
 	// Creation time of the token
 	CreatedAt time.Time `json:"created_at"`
 	// Last updated time of the token
@@ -242,6 +259,7 @@ type RegisterRequest struct {
 	Username string `json:"username" binding:"required,min=2,max=50"`
 	Email    string `json:"email"    binding:"required,email"`
 	Password string `json:"password" binding:"required,min=6"`
+	OTP      string `json:"otp,omitempty"`
 
 	// BootstrapToken proves the registrant holds the deployment's bootstrap
 	// secret (WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN). Nothing verifies that the
@@ -255,6 +273,14 @@ type RegisterRequest struct {
 	// own tenancy semantics. Empty preserves the historical behaviour and is
 	// treated as create_personal by UserService.Register.
 	TenantProvisioning TenantProvisioningMode `json:"-"`
+	// EmailAlreadyVerified is server-controlled: an administrator who
+	// provisions the account has taken responsibility for the identity, so
+	// the account starts verified instead of waiting for a mail round-trip.
+	EmailAlreadyVerified bool `json:"-"`
+	// RegistrationOTPRequired and RegistrationOTPChallengeID are set only
+	// by the public registration handlers after checking auth.registration_otp.
+	RegistrationOTPRequired    bool   `json:"-"`
+	RegistrationOTPChallengeID string `json:"-"`
 }
 
 // AdminCreateUserRequest is the payload for a SystemAdmin provisioning a
@@ -303,6 +329,24 @@ type LoginResponse struct {
 	Memberships  []Membership `json:"memberships"`
 	Token        string       `json:"token,omitempty"`
 	RefreshToken string       `json:"refresh_token,omitempty"`
+	// Code carries a machine-readable failure reason alongside Message so
+	// clients can branch on it. Currently only "email_not_verified", set
+	// when the credential check passed but the address was never proven.
+	Code string `json:"code,omitempty"`
+	// EmailVerificationRequired tells the client that the account was
+	// created but signing in must wait for the mailed verification link.
+	EmailVerificationRequired bool `json:"email_verification_required,omitempty"`
+	// DeviceVerificationRequired tells the client that the password was
+	// correct but this device must redeem a code mailed to the account
+	// before any session is issued. No tokens accompany this shape.
+	DeviceVerificationRequired bool `json:"device_verification_required,omitempty"`
+	// ChallengeID identifies the pending new-device challenge.
+	ChallengeID string `json:"challenge_id,omitempty"`
+	// DeviceToken is the pending challenge's device proof for a caller that
+	// declared bearer transport (the desktop shell). Those clients keep no
+	// cookie jar, so they echo this value in POST /auth/login/verify instead
+	// of presenting a cookie. Empty for every other transport.
+	DeviceToken string `json:"device_token,omitempty"`
 }
 
 // RegisterResponse represents a registration response
@@ -311,6 +355,9 @@ type RegisterResponse struct {
 	Message string  `json:"message,omitempty"`
 	User    *User   `json:"user,omitempty"`
 	Tenant  *Tenant `json:"tenant,omitempty"`
+	// EmailVerificationRequired tells the client the account is created but
+	// sign-in stays blocked until the emailed link is followed.
+	EmailVerificationRequired bool `json:"email_verification_required,omitempty"`
 }
 
 // UserInfo represents user information for API responses

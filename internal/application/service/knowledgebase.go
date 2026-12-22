@@ -67,6 +67,9 @@ type knowledgeBaseService struct {
 	audit           interfaces.AuditLogService
 	resourceCatalog interfaces.ResourceCatalog
 	wikiRepo        interfaces.WikiPageRepository
+	// kbPermissionService enforces per-KB restricted access when a caller
+	// searches across several knowledge bases.
+	kbPermissionService interfaces.KBPermissionService
 }
 
 // NewKnowledgeBaseService creates a new knowledge base service
@@ -91,29 +94,31 @@ func NewKnowledgeBaseService(repo interfaces.KnowledgeBaseRepository,
 	audit interfaces.AuditLogService,
 	resourceCatalog interfaces.ResourceCatalog,
 	wikiRepo interfaces.WikiPageRepository,
+	kbPermissionService interfaces.KBPermissionService,
 ) interfaces.KnowledgeBaseService {
 	return &knowledgeBaseService{
-		repo:            repo,
-		kgRepo:          kgRepo,
-		chunkRepo:       chunkRepo,
-		shareRepo:       shareRepo,
-		kbShareService:  kbShareService,
-		modelService:    modelService,
-		retrieveEngine:  retrieveEngine,
-		ownership:       ownership,
-		tenantRepo:      tenantRepo,
-		fileSvc:         fileSvc,
-		storageResolver: storageResolver,
-		graphEngine:     graphEngine,
-		asynqClient:     asynqClient,
-		taskInspector:   taskInspector,
-		taskPendingRepo: taskPendingRepo,
-		dsRepo:          dsRepo,
-		syncLogRepo:     syncLogRepo,
-		dsScheduler:     dsScheduler,
-		audit:           audit,
-		resourceCatalog: resourceCatalog,
-		wikiRepo:        wikiRepo,
+		repo:                repo,
+		kgRepo:              kgRepo,
+		chunkRepo:           chunkRepo,
+		shareRepo:           shareRepo,
+		kbShareService:      kbShareService,
+		modelService:        modelService,
+		retrieveEngine:      retrieveEngine,
+		ownership:           ownership,
+		tenantRepo:          tenantRepo,
+		fileSvc:             fileSvc,
+		storageResolver:     storageResolver,
+		graphEngine:         graphEngine,
+		asynqClient:         asynqClient,
+		taskInspector:       taskInspector,
+		taskPendingRepo:     taskPendingRepo,
+		dsRepo:              dsRepo,
+		syncLogRepo:         syncLogRepo,
+		dsScheduler:         dsScheduler,
+		audit:               audit,
+		resourceCatalog:     resourceCatalog,
+		wikiRepo:            wikiRepo,
+		kbPermissionService: kbPermissionService,
 	}
 }
 

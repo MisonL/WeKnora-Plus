@@ -242,7 +242,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { useAssistantDataChange } from '@/utils/assistantDataChange'
 import { DialogPlugin, MessagePlugin } from 'tdesign-vue-next'
-import { getCurrentUser, type TenantInfo } from '@/api/auth'
+import { getCurrentUser, logout as logoutApi, type TenantInfo } from '@/api/auth'
 import { deleteTenant as deleteTenantApi, updateTenant as updateTenantApi } from '@/api/tenant'
 import {
   leaveTenant,
@@ -349,6 +349,14 @@ function confirmLeaveTenant() {
         const resp = await leaveTenant(tid)
         if (resp.success) {
           MessagePlugin.success(t('tenantMember.leave.success'))
+          // Web sessions live in HttpOnly cookies the store cannot clear by
+          // itself; ask the server to end the session before local cleanup,
+          // otherwise the login-page guard would hydrate the user straight back.
+          try {
+            await logoutApi()
+          } catch {
+            /* local cleanup still proceeds */
+          }
           authStore.logout()
           redirectToLogin()
         } else {
@@ -413,6 +421,11 @@ async function deleteCurrentTenant() {
         await Promise.race([persist, new Promise((r) => setTimeout(r, 400))])
         navigateAfterTenantSwitch()
         return
+      }
+      try {
+        await logoutApi()
+      } catch {
+        /* local cleanup still proceeds */
       }
       authStore.logout()
       redirectToLogin()

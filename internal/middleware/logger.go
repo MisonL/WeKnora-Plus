@@ -62,7 +62,7 @@ func (r *loggerResponseBodyWriter) Write(b []byte) (int, error) {
 // app_secret、钉钉 app_secret/signing_secret、Telegram bot_token、Slack
 // signing_secret 等，必须逐个列出，否则创建渠道时的请求体会把明文密钥写进访问日志。
 var sensitiveJSONFieldNames = []string{
-	"new_password", "old_password", "password", "passwd", "ticket", "token",
+	"new_password", "old_password", "password", "passwd", "ticket", "token", "otp",
 	"access_token", "refresh_token", "next_token", "device_token",
 	"cookie", "set_cookie",
 	"pending_token", "pairing_link", "id_token", "authorization",
@@ -83,6 +83,18 @@ var sensitiveJSONFieldNames = []string{
 	// keys do not contain the exact strings "password"/"token", so they need
 	// listing. "sig" covers presigned download URLs' signature query/JSON key.
 	"generated_password", "session_token", "publish_token", "sig",
+	// CAS JWT tickets arrive as {"jwt": "..."} and are bearer credentials
+	// for the whole session lifetime of the ticket. "casjwt" covers the
+	// fragment/JS spelling cas_jwt in any body that forwards it.
+	"jwt", "casjwt",
+	// The OIDC hand-off id is a one-time bearer credential: redeeming it
+	// hands over a live session pair, so it must not survive in a log.
+	"handoff",
+	// Account addresses are personal data. Every auth and admin surface
+	// carries them (sign-in, registration, profile reads, member lists,
+	// system-admin user management), so the key is masked everywhere
+	// instead of per route.
+	"email",
 }
 
 // sensitiveJSONWholeValueKeys replace the entire subtree, not just a scalar:
@@ -530,7 +542,39 @@ func skipsBodyLogging(path string) bool {
 	return strings.HasPrefix(path, "/api/v1/local-browser/") ||
 		path == "/api/v1/me/browser" || strings.HasSuffix(path, "/local-browser") ||
 		strings.HasPrefix(path, "/api/v1/agent/secure-forms/") ||
-		path == "/api/v1/me/credential-vault" || strings.HasPrefix(path, "/api/v1/me/credential-vault/")
+		path == "/api/v1/me/credential-vault" || strings.HasPrefix(path, "/api/v1/me/credential-vault/") ||
+		// Credential recovery: the request body carries the target address
+		// (an enumeration oracle for log readers) and, on reset, the
+		// one-time token and the new password in plaintext.
+		path == "/api/v1/auth/forgot-password" || path == "/api/v1/auth/reset-password" ||
+		// Resend-verification bodies carry the target address, which is an
+		// enumeration oracle for log readers — same rationale as the reset
+		// endpoints. The response is deliberately indistinguishable.
+		path == "/api/v1/auth/resend-verification" ||
+		// Registration bodies and responses carry the applicant's address
+		// alongside credentials, and the code request carries the address on
+		// its own. Keep them out of access-log previews.
+		path == "/api/v1/auth/registration-code" || path == "/api/v1/auth/register" ||
+		path == "/api/v1/auth/register-by-invite" ||
+		// CAS exchange bodies carry a bearer ticket; the field is also in
+		// the redaction set, but skipping the body keeps the ticket out of
+		// logs even if the payload shape ever changes.
+		path == "/api/v1/auth/cas/exchange" ||
+		// The OIDC hand-off body carries a one-time bearer id that is
+		// exchangeable for a live session pair, so it must not reach the log
+		// at all. "handoff" is also in the redaction set as a backstop for
+		// bodies logged on other paths.
+		path == "/api/v1/auth/oidc/exchange" ||
+		// Sign-in bodies carry the account address next to the credential
+		// guess. The address is an enumeration oracle for log readers (the
+		// same reason the recovery routes are skipped), and the credential
+		// itself is redacted by key name, so the whole body is skipped
+		// instead.
+		path == "/api/v1/auth/login" ||
+		// The admin mail test names its recipient under "to", not "email",
+		// so the structured key rule cannot catch it; the response error is
+		// scrubbed by the mail service, the request body would not be.
+		path == "/api/v1/system/admin/mail/test"
 }
 
 // Logger middleware logs request details with request ID, input and output

@@ -25,7 +25,19 @@ export function isIntegrationSection(section: string): boolean {
   return (INTEGRATION_TABS as readonly string[]).includes(raw)
 }
 
-const SYSTEM_SETTINGS_PANELS = new Set(['access', 'users', 'tenant', 'runtime', 'security', 'other'])
+// The tabs inside system settings. Must cover every tab the page renders
+// (see SystemSettings.vue sectionTabs), otherwise a deep link such as
+// ?section=system-global&panel=mail loses its tab on the next route sync.
+const SYSTEM_SETTINGS_PANELS = new Set([
+  'access',
+  'users',
+  'tenant',
+  'runtime',
+  'security',
+  'mail',
+  'contact',
+  'other',
+])
 
 function isBareIntegrationTab(section: string): section is IntegrationTab {
   return (INTEGRATION_TABS as readonly string[]).includes(section)

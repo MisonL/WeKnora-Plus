@@ -61,6 +61,14 @@ func ValidatePasswordPolicy(password string, complexPasswordEnabled bool) error 
 	if length < 8 || length > 32 {
 		return ErrPasswordPolicy
 	}
+	// bcrypt refuses inputs longer than 72 bytes. Enforce it here so an
+	// oversized (but rune-length-compliant, e.g. 25 CJK chars = 75 bytes)
+	// password is rejected as a policy violation BEFORE a password-reset
+	// token is consumed — otherwise the token burns and the user gets a
+	// generic 500 with no usable link left.
+	if len(password) > 72 {
+		return ErrPasswordPolicy
+	}
 
 	var (
 		hasUpper   bool

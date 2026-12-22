@@ -62,10 +62,10 @@ case "${os}" in
 esac
 
 if [ -n "${WEKNORA_VERSION:-}" ]; then
-    release_json="$(curl -fsSL --connect-timeout 10 --max-time 60 --config - "${RELEASES_URL}/tags/${WEKNORA_VERSION}" <<< "$(curl_auth)")" \
+    release_json="$(curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 60 --config - "${RELEASES_URL}/tags/${WEKNORA_VERSION}" <<< "$(curl_auth)")" \
         || fail "cannot download release metadata for ${WEKNORA_VERSION}"
 else
-    release_json="$(curl -fsSL --connect-timeout 10 --max-time 60 --config - "${RELEASES_URL}/latest" <<< "$(curl_auth)")" \
+    release_json="$(curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 60 --config - "${RELEASES_URL}/latest" <<< "$(curl_auth)")" \
         || fail "cannot download latest release metadata"
 fi
 
@@ -110,8 +110,8 @@ checksum_url="$(printf '%s\n' "${release_json}" | sed -n 's/.*"browser_download_
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp}"' EXIT
-curl -fsSL --connect-timeout 10 --max-time 300 -o "${tmp}/${asset_name}" "${asset_url}" || fail "download failed: ${asset_name}"
-curl -fsSL --connect-timeout 10 --max-time 60 -o "${tmp}/${checksum_name}" "${checksum_url}" || fail "download failed: ${checksum_name}"
+curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 300 -o "${tmp}/${asset_name}" "${asset_url}" || fail "download failed: ${asset_name}"
+curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 60 -o "${tmp}/${checksum_name}" "${checksum_url}" || fail "download failed: ${checksum_name}"
 
 expected="$(awk -v name="${asset_name}" '{ f=$2; sub(/^\*/,"",f); sub(/^.*\//,"",f); if (f == name) { print $1; exit } }' "${tmp}/${checksum_name}")"
 [ -n "${expected}" ] || fail "checksum file has no entry for ${asset_name}"

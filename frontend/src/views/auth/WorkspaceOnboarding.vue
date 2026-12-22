@@ -125,6 +125,8 @@ async function handleLogout() {
 <style scoped lang="less">
 .workspace-onboarding {
   min-height: 100vh;
+  /* dvh tracks the mobile address bar; 100vh remains the fallback */
+  min-height: 100dvh;
   display: grid;
   place-items: center;
   padding: 32px 20px;

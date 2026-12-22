@@ -21,6 +21,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 )
 
 // files.go hosts every file-proxy surface the router exposes:
@@ -240,6 +241,21 @@ func serveFilesWithResources(
 	globalFileService interfaces.FileService,
 	storageResolver interfaces.StorageBackendResolver,
 	resourceCatalog interfaces.ResourceCatalog,
+	redisClients ...*redis.Client,
+) {
+	serveFilesWithRateLimiter(r, globalFileService, storageResolver, resourceCatalog, nil, redisClients...)
+}
+
+// serveFilesWithRateLimiter is serveFilesWithResources with an explicit
+// limiter shared with /api/v1. When limiter is nil a standalone one is built
+// from redisClients.
+func serveFilesWithRateLimiter(
+	r getRouteRegistrar,
+	globalFileService interfaces.FileService,
+	storageResolver interfaces.StorageBackendResolver,
+	resourceCatalog interfaces.ResourceCatalog,
+	limiter *middleware.APIKeyRateLimiters,
+	redisClients ...*redis.Client,
 ) {
 	logger.Infof(context.Background(), "[Router] Serving files from /files")
 	// /files sits outside the /api/v1 APIKeyGate, so it carries its own
@@ -248,9 +264,20 @@ func serveFilesWithResources(
 	// keys pass, since the handler still enforces same-tenant paths
 	// (ValidateStoragePathTenant). Embed routes use their own
 	// /embed/.../files handler.
+	//
+	// The per-key throttle runs after the guard for the same reason as on
+	// /api/v1: a caller the guard rejects never consumes budget.
+	var redisClient *redis.Client
+	if len(redisClients) > 0 {
+		redisClient = redisClients[0]
+	}
+	if limiter == nil {
+		limiter = middleware.NewAPIKeyRateLimiters(redisClient)
+	}
 	r.GET(
 		"/files",
 		middleware.AllowFileServeAPIKey(),
+		limiter.Middleware(),
 		newFileServeHandler(globalFileService, storageResolver, resourceCatalog),
 	)
 }

@@ -67,3 +67,40 @@ func TestSearchMessagesByKeywordTreatsWildcardsLiterally(t *testing.T) {
 	require.Len(t, results, 1)
 	require.Contains(t, results[0].Content, "100%")
 }
+
+// The channel-console search is tenant-wide, so the only thing keeping it out
+// of colleagues' private web chats is the im_channel_sessions join. This pins
+// that boundary: a matching web session in the same tenant must never appear.
+func TestSearchChannelMessagesByKeywordOnlyReturnsIMSessions(t *testing.T) {
+	db := newMessageSearchDB(t)
+	require.NoError(t, db.AutoMigrate(&testIMChannelSession{}))
+	repo := NewMessageRepository(db)
+
+	imSession := &types.Session{TenantID: 7, UserID: "wecom-open-id", Title: "channel"}
+	webSession := &types.Session{TenantID: 7, UserID: "web_user:bob", Title: "private"}
+	otherTenant := &types.Session{TenantID: 8, UserID: "wecom-open-id", Title: "other tenant"}
+	for _, session := range []*types.Session{imSession, webSession, otherTenant} {
+		require.NoError(t, db.Create(session).Error)
+		require.NoError(t, db.Create(&types.Message{
+			SessionID: session.ID, Role: "user", Content: "怎么报销差旅",
+		}).Error)
+	}
+	require.NoError(t, db.Create(&testIMChannelSession{
+		ID: "ics-1", SessionID: imSession.ID, Platform: "wecom", TenantID: 7,
+	}).Error)
+	require.NoError(t, db.Create(&testIMChannelSession{
+		ID: "ics-2", SessionID: otherTenant.ID, Platform: "wecom", TenantID: 8,
+	}).Error)
+
+	results, err := repo.SearchChannelMessagesByKeyword(context.Background(), 7, "报销", nil, 20)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.Equal(t, imSession.ID, results[0].SessionID)
+	require.Equal(t, "channel", results[0].SessionTitle)
+
+	// A caller-supplied session_ids filter cannot widen the join.
+	results, err = repo.SearchChannelMessagesByKeyword(
+		context.Background(), 7, "报销", []string{webSession.ID}, 20)
+	require.NoError(t, err)
+	require.Empty(t, results)
+}

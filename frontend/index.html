@@ -3,6 +3,10 @@
 <head>
     <title>WeKnora-Plus</title>
     <meta charset="utf-8">
+    <!-- viewport-fit=cover is intentionally left off the platform shell entry:
+         the shell's overlays (settings modal, dialogs, drawers) do not all handle
+         safe-area insets yet, so the browser keeps content inside the safe area.
+         The embed H5 entry opts in; the shell follows in stage 2. -->
     <meta name="viewport" content="width=device-width, initial-scale=1, minimal-ui">
     <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1">
     <meta name="renderer" content="webkit">
@@ -15,47 +19,9 @@
     <link rel="apple-touch-icon" sizes="120x120" type="image/png" href="./public/favicon.ico"/>
 </head>
 <body>
-<script>
-(function(){
-  var t=localStorage.getItem('WeKnora_theme')||'light';
-  if(t==='system')t=window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';
-  document.documentElement.setAttribute('theme-mode',t);
-  /* 与 theme.css 中 --td-bg-color-page 一致，避免样式加载后整页背景从 #fff 跳到 #eee 触发重绘闪动 */
-  var bg=t==='dark'?'#181818':'#eee';
-  document.documentElement.style.background=bg;
-  document.documentElement.style.minHeight='100%';
-  document.documentElement.style.colorScheme=t==='dark'?'dark':'light';
-  document.body.style.background=bg;
-  document.body.style.minHeight='100%';
-  try{
-    var w=window.runtime;
-    if(w){
-      if(t==='dark'){
-        if(w.WindowSetDarkTheme)w.WindowSetDarkTheme();
-        if(w.WindowSetBackgroundColour)w.WindowSetBackgroundColour(24,24,24,255);
-      }else{
-        if(w.WindowSetLightTheme)w.WindowSetLightTheme();
-        if(w.WindowSetBackgroundColour)w.WindowSetBackgroundColour(238,238,238,255);
-      }
-    }
-  }catch(_){}
-})();
-</script>
-<script>
-(function(){
-  try {
-    if (localStorage.getItem('weknora_lite_mode') !== 'true') return;
-    var saved = sessionStorage.getItem('weknora_lite_last_path');
-    if (!saved || saved.indexOf('/platform/') !== 0 || saved.indexOf('/platform/organizations') === 0) return;
-    var path = window.location.pathname;
-    if (path !== '/' && path !== '/platform' && path !== '/platform/knowledge-bases') return;
-    var target = saved.indexOf('#') >= 0 ? saved.slice(0, saved.indexOf('#')) : saved;
-    if (!target) return;
-    var current = window.location.pathname + window.location.search;
-    if (target !== current) window.history.replaceState(window.history.state, '', target);
-  } catch (e) {}
-})();
-</script>
+<!-- 内联脚本全部外置为同源文件，SPA CSP 才能启用 script-src 'self' -->
+<script src="%BASE_URL%theme-init.js"></script>
+<script src="%BASE_URL%lite-path-restore.js"></script>
 <script src="%BASE_URL%config.js"></script>
 <!--
   离线部署兼容：提前本地加载 tdesign-icons SVG sprite，避免 tdesign-vue-next 的
@@ -64,16 +30,7 @@
 -->
 <script src="%BASE_URL%tdesign-icons/0.4.1/fonts/index.js"></script>
 <div id="app"></div>
-<script>
-(function(){
-  var t=localStorage.getItem('WeKnora_theme')||'light';
-  if(t==='system')t=window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';
-  var bg=t==='dark'?'#181818':'#eee';
-  var el=document.getElementById('app');
-  if(el){ el.style.background=bg; el.style.minHeight='100%'; }
-})();
-</script>
+<script src="%BASE_URL%theme-app-bg.js"></script>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>
-

@@ -10,6 +10,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/middleware"
 	"github.com/Tencent/WeKnora/internal/types"
+	secutils "github.com/Tencent/WeKnora/internal/utils"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -173,6 +174,14 @@ func TestGetTenantKVViewerAllowedForNonSecretKey(t *testing.T) {
 }
 
 func TestPutTenantParserConfigAdminPreservesRedactedSecrets(t *testing.T) {
+	// The PUT validates mineru_endpoint through ValidateURLForSSRF, which
+	// resolves the hostname. example.com resolves to reserved benchmarking
+	// addresses (198.18.0.0/15) on some corporate/hijacked resolvers, which
+	// made this test depend on the local DNS. Whitelist the host so the
+	// assertion stays about redacted-secret preservation.
+	secutils.SetSSRFWhitelistFromRaw("example.com")
+	t.Cleanup(func() { secutils.SetSSRFWhitelistFromRaw("") })
+
 	tenant := secretTenantFixture()
 	engine := newTenantHandlerTestEngine(t, types.TenantRoleAdmin, tenant)
 
@@ -189,4 +198,53 @@ func TestPutTenantParserConfigAdminPreservesRedactedSecrets(t *testing.T) {
 
 func (s *stubTenantService) UpdateTenantProfile(context.Context, uint64, *string, *string) (*types.Tenant, error) {
 	panic("unexpected UpdateTenantProfile call")
+}
+
+// Todo #3-④: the storage-engine-config PUT must reject RAM role credentials
+// — the environment-only STS identity — before anything reaches the
+// service or the database, whether or not auth_type is spelled out.
+func TestPutTenantStorageConfigRejectsRoleCredentials(t *testing.T) {
+	base := `{"endpoint":"oss-cn-hangzhou.aliyuncs.com","region":"cn-hangzhou",` +
+		`"bucket_name":"bucket-a","access_key":"ak-value","secret_key":"sk-value"`
+	cases := map[string]string{
+		"ram_role_arn auth": base +
+			`,"auth_type":"ram_role_arn","role_arn":"acs:ram::1234567890:role/reader"}`,
+		"role fields without auth type": base + `,"role_arn":"acs:ram::1234567890:role/reader"}`,
+		"sts endpoint only":             base + `,"sts_endpoint":"sts.cn-hangzhou.aliyuncs.com"}`,
+	}
+	for name, oss := range cases {
+		t.Run(name, func(t *testing.T) {
+			tenant := secretTenantFixture()
+			engine := newTenantHandlerTestEngine(t, types.TenantRoleAdmin, tenant)
+			body := `{"default_provider":"oss","oss":` + oss + `}`
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPut, "/tenants/kv/storage-engine-config", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			engine.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.Nil(t, tenant.StorageEngineConfig.OSS,
+				"a rejected role config must never reach the service")
+		})
+	}
+}
+
+// The static-credential path stays open, and the response masks the keys.
+func TestPutTenantStorageConfigAcceptsStaticCredentials(t *testing.T) {
+	tenant := secretTenantFixture()
+	engine := newTenantHandlerTestEngine(t, types.TenantRoleAdmin, tenant)
+	body := `{"default_provider":"oss","oss":{"endpoint":"oss-cn-hangzhou.aliyuncs.com",` +
+		`"region":"cn-hangzhou","bucket_name":"bucket-a",` +
+		`"access_key":"ak-value-xyz","secret_key":"sk-value-xyz"}}`
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/tenants/kv/storage-engine-config", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	engine.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotNil(t, tenant.StorageEngineConfig)
+	require.NotNil(t, tenant.StorageEngineConfig.OSS)
+	assert.Equal(t, "oss", tenant.StorageEngineConfig.DefaultProvider)
+	assert.NotContains(t, rec.Body.String(), "sk-value-xyz",
+		"the storage config response must keep masking the secret key")
 }

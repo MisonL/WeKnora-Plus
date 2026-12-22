@@ -116,7 +116,8 @@ const (
 	// system-administrator privileges to another user via
 	// POST /api/v1/system/admin/promote. ActorUserID is the promoter,
 	// TargetUserID is the user being promoted. Details payload carries
-	// {target_email, target_username, idempotent} — `idempotent=true`
+	// {target_username, idempotent} — the row's target_user_id names the
+	// account; the payload never carries the address. `idempotent=true`
 	// means the user was already a system admin and no row was written
 	// (we still emit the row so probing the endpoint leaves a trail).
 	// TenantID=0 because the change is system-scope.
@@ -124,7 +125,7 @@ const (
 	// AuditActionSystemAdminRevoked fires when a SystemAdmin removes
 	// system-administrator privileges from another user via
 	// POST /api/v1/system/admin/revoke. Details payload carries
-	// {target_email, target_username, changed} — `changed=false` covers
+	// {target_username, changed} — `changed=false` covers
 	// the idempotent path (target was already not an admin) so an audit
 	// reader can distinguish a real revoke from a noop attempt.
 	// TenantID=0 because the change is system-scope.
@@ -137,7 +138,7 @@ const (
 
 	// AuditActionSystemUserCreated fires when a SystemAdmin provisions a
 	// new local user via POST /api/v1/system/admin/users/create. Details
-	// carry {target_email, target_username, password_generated, idempotent}
+	// carry {target_username, password_generated, idempotent}
 	// password_generated=true only on the create path, idempotent=true
 	// marks a no-op hit on an already-existing identity.
 	// TenantID=0 (system-scope).
@@ -194,7 +195,21 @@ const (
 	AuditActionKBShareAdded             AuditAction = "kb.share_added"
 	AuditActionKBSharePermissionChanged AuditAction = "kb.share_permission_changed"
 	AuditActionKBShareRemoved           AuditAction = "kb.share_removed"
+	AuditActionKBAccessModeChanged      AuditAction = "kb.access_mode_changed"
+	AuditActionKBGrantAdded             AuditAction = "kb.grant_added"
+	AuditActionKBGrantPermissionChanged AuditAction = "kb.grant_permission_changed"
+	AuditActionKBGrantRemoved           AuditAction = "kb.grant_removed"
 	AuditActionWikiContentChanged       AuditAction = "wiki.content_changed"
+
+	// AuditActionChannelLabelSet records an operator remark set on a channel sender.
+	// Channel console events carry the affected session id as TargetID; message
+	// search audits record only counts, never the query text.
+	AuditActionChannelLabelSet AuditAction = "channel.label_set"
+	// AuditActionChannelLabelCleared records an operator remark cleared from a sender.
+	AuditActionChannelLabelCleared AuditAction = "channel.label_cleared"
+	// AuditActionChannelMessagesSearched records a keyword search over channel messages.
+	AuditActionChannelMessagesSearched AuditAction = "channel.messages_searched"
+	AuditActionChannelExported         AuditAction = "channel.exported"
 
 	AuditActionFAQImportStarted   AuditAction = "faq.import_started"
 	AuditActionFAQImportCompleted AuditAction = "faq.import_completed"

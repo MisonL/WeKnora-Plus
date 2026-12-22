@@ -29,21 +29,31 @@ function failedPatternMessages(password: string, complexEnabled: boolean): strin
     .map((rule) => rule.message as string)
 }
 
-test('newPasswordRules returns the shared required and length rules in both modes', () => {
+test('newPasswordRules returns the shared required, length and byte-size rules in both modes', () => {
   for (const complexEnabled of [false, true]) {
-    const [required, min, max] = newPasswordRules(t, complexEnabled)
+    const [required, min, max, byteLimit] = newPasswordRules(t, complexEnabled)
     assert.equal(required.required, true)
     assert.equal(required.message, 'auth.passwordRequired')
     assert.equal(min.min, 8)
     assert.equal(min.message, 'auth.passwordMinLength')
     assert.equal(max.max, 32)
     assert.equal(max.message, 'auth.passwordMaxLength')
+    // bcrypt truncates at 72 bytes; the rule must count UTF-8 bytes, not
+    // characters, so a 24-char CJK password (72 bytes) passes and one more
+    // character (75 bytes) fails even though it is far below the 32-char cap.
+    assert.equal(byteLimit.message, 'auth.passwordMaxBytes')
+    const validator = byteLimit.validator as (val: string) => boolean
+    assert.equal(validator('a'.repeat(72)), true)
+    assert.equal(validator('a'.repeat(73)), false)
+    assert.equal(validator('密'.repeat(24)), true)
+    assert.equal(validator('密'.repeat(25)), false)
+    assert.equal(validator(''), true)
   }
 })
 
 test('newPasswordRules in simple mode requires a letter and a number only', () => {
   const rules = newPasswordRules(t, false)
-  assert.equal(rules.length, 5)
+  assert.equal(rules.length, 6)
   assert.deepEqual(
     patternRules(rules).map((rule) => rule.pattern?.source),
     [/[a-zA-Z]/, /\d/].map((pattern) => pattern.source),
@@ -56,7 +66,7 @@ test('newPasswordRules in simple mode requires a letter and a number only', () =
 
 test('newPasswordRules in complex mode requires lowercase, uppercase, number and special char', () => {
   const rules = newPasswordRules(t, true)
-  assert.equal(rules.length, 7)
+  assert.equal(rules.length, 8)
   assert.deepEqual(
     patternRules(rules).map((rule) => rule.pattern?.source),
     [/[a-z]/, /[A-Z]/, /\d/, PASSWORD_SPECIAL_CHAR_REGEX].map((pattern) => pattern.source),
@@ -77,7 +87,7 @@ test('newPasswordRules appends extra rules after the built-in rules in both mode
   for (const complexEnabled of [false, true]) {
     const rules = newPasswordRules(t, complexEnabled, extra)
     assert.equal(rules.at(-1)?.message, 'extra-rule')
-    assert.equal(rules.length, (complexEnabled ? 7 : 5) + 1)
+    assert.equal(rules.length, (complexEnabled ? 8 : 6) + 1)
   }
 })
 

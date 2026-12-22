@@ -99,7 +99,7 @@ func newSwitchTenantTestService(repo *switchTenantUserRepo, memberSvc interfaces
 func TestSwitchTenantRecordsLastActiveTenantPreference(t *testing.T) {
 	ctx := context.Background()
 	repo := &switchTenantUserRepo{users: map[string]types.User{
-		"alice": {ID: "alice", TenantID: 7},
+		"alice": {ID: "alice", TenantID: 7, IsActive: true},
 	}}
 	memberSvc := &membershipLookupService{
 		byTenant: map[uint64]*types.TenantMember{
@@ -134,7 +134,7 @@ func TestSwitchTenantRecordsLastActiveTenantPreference(t *testing.T) {
 func TestSwitchTenantBackToHomeWritesHomePreference(t *testing.T) {
 	ctx := context.Background()
 	repo := &switchTenantUserRepo{users: map[string]types.User{
-		"alice": {ID: "alice", TenantID: 7},
+		"alice": {ID: "alice", TenantID: 7, IsActive: true},
 	}}
 	memberSvc := &membershipLookupService{
 		byTenant: map[uint64]*types.TenantMember{
@@ -163,7 +163,7 @@ func TestSwitchTenantBackToHomeWritesHomePreference(t *testing.T) {
 func TestSwitchTenantPreferenceWriteFailureAbortsSwitch(t *testing.T) {
 	ctx := context.Background()
 	repo := &switchTenantUserRepo{
-		users:       map[string]types.User{"alice": {ID: "alice", TenantID: 7}},
+		users:       map[string]types.User{"alice": {ID: "alice", TenantID: 7, IsActive: true}},
 		failUpdates: true,
 	}
 	memberSvc := &membershipLookupService{
@@ -202,7 +202,7 @@ func TestSwitchTenantPreferenceWriteFailureAbortsSwitch(t *testing.T) {
 func TestSwitchTenantSuperuserRecordsPreferenceWithoutMembership(t *testing.T) {
 	ctx := context.Background()
 	repo := &switchTenantUserRepo{users: map[string]types.User{
-		"alice": {ID: "alice", TenantID: 7, CanAccessAllTenants: true},
+		"alice": {ID: "alice", TenantID: 7, CanAccessAllTenants: true, IsActive: true},
 	}}
 	svc := newSwitchTenantTestService(repo, &membershipLookupService{byTenant: map[uint64]*types.TenantMember{}})
 	svc.config = crossTenantConfig(true)
@@ -230,6 +230,7 @@ func TestSwitchTenantPreservesOidcOnlyLogin(t *testing.T) {
 		"alice": {
 			ID:       "alice",
 			TenantID: 7,
+			IsActive: true,
 			Preferences: types.UserPreferences{
 				OidcOnlyLogin: &oidcOnly,
 			},
@@ -262,7 +263,7 @@ func TestSwitchTenantPreservesOidcOnlyLogin(t *testing.T) {
 func TestSwitchTenantNonMemberWritesNoPreference(t *testing.T) {
 	ctx := context.Background()
 	repo := &switchTenantUserRepo{users: map[string]types.User{
-		"alice": {ID: "alice", TenantID: 7},
+		"alice": {ID: "alice", TenantID: 7, IsActive: true},
 	}}
 	svc := newSwitchTenantTestService(repo, &membershipLookupService{byTenant: map[uint64]*types.TenantMember{}})
 	user, _ := repo.GetUserByID(ctx, "alice")
