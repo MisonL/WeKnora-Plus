@@ -205,7 +205,7 @@
                  password cannot be resubmitted mid-challenge. -->
             <div v-if="deviceChallengeId" class="device-verify">
               <div class="device-verify__head">
-                <t-icon name="mobile" class="device-verify__icon" />
+                <t-icon name="mobile" class="device-verify__icon" size="22px" />
                 <div>
                   <div class="device-verify__title">{{ $t('auth.deviceVerifyTitle') }}</div>
                   <p class="device-verify__hint">{{ $t('auth.deviceVerifyHint', { email: maskedLoginEmail }) }}</p>
@@ -2210,7 +2210,6 @@ onMounted(async () => {
   flex: 0 0 auto;
   margin-top: 2px;
   color: var(--td-brand-color);
-  font-size: 22px;
 }
 
 .device-verify__title {
