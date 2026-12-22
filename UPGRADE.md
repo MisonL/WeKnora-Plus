@@ -37,6 +37,36 @@ image-only rollback: revert the image tags and restart the app/UI containers.
    backup. Large upstream migrations are usually not downward compatible; do
    not assume the old image can run against the new schema.
 
+## r43 (new-device sign-in verification, sign-up domain hint, phone and WeCom baseline) — additive migrations 000152/000153
+
+r43 adds two tables for new-device sign-in verification: `login_verification_challenges`
+(versioned migration 000152, SQLite 000067) and the partial unique index that keeps
+one live challenge per account-and-device pair (000153, SQLite 000068; SQLite expected
+version 68). Both are additive: no existing column is rewritten, no stored value
+changes meaning, and the r42 image never reads the new tables.
+
+- Upgrading from r42: back up `.env` and the database, swap
+  `NORA_IMAGE_TAG`/`NORA_UI_IMAGE_TAG` to `weknora-plus-v0.9.1-r43` and recreate
+  `app frontend`; migrations 000152/000153 run at boot. Verify `/system/info` reports
+  DB 153. The new switch `auth.new_device_verification` defaults to off: until an
+  administrator turns it on, sign-in behaves exactly as in r42.
+- When the switch is on, the deployment needs the outbound mail channel
+  (`mail.enabled`). While mail is unavailable, password sign-in from an untrusted
+  device is refused (503 semantics) instead of skipping the check; trusted devices
+  sign in as usual. Turning the switch on with mail unavailable therefore stops new
+  devices from signing in — enable it only on a deployment whose mail channel works.
+- Rolling back to r42 is not an image-only swap. The database is at 153 and the
+  migration runner in the r42 image only knows up to 151, so the r42 process refuses
+  to start against that schema. Either restore the pre-upgrade dump (database back to
+  151) and then run the r42 images, or, for an emergency image swap, keep the 153
+  schema, start the r42 images with `AUTO_MIGRATE=false`, and leave the two new tables
+  in place (r42 never reads them). Re-upgrading with `AUTO_MIGRATE=true` picks the
+  schema up unchanged. `scripts/validate-release.sh --rollback weknora-plus-v0.9.1-r42`
+  reports the migration difference and stops; the image-only default does not apply.
+- No new environment variable is required. Trusted devices are remembered per
+  browser through a long-lived HttpOnly cookie; clearing site data makes that browser
+  a new device again.
+
 ## r42 (session cookies + CSP, API-key usage display, registration email code, OSS instance-role credentials) — additive migration 000151
 
 r42 adds one table, `registration_email_otps` (versioned migration 000151,

@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [WeKnora-Plus r43] - 2026-12-22
+
+### New
+
+- **A device the account has not used before must prove it owns the mailbox before signing in** — when an administrator turns on new-device verification, a password sign-in from an untrusted device first mails a six-digit code to the account's mailbox (valid for ten minutes, at most five attempts); the session is created and the device remembered only after the code checks out. Devices the account already uses sign in as before. Turning it on requires the outbound mail channel: while mail is unavailable, untrusted devices are refused instead of signing in without the check, and known devices are unaffected. Single sign-on, the desktop setup flow and the embedded chat are not affected.
+- **The sign-up form says which company email domains are accepted** — when registration is limited to certain domains, the form now lists them under the email field and refuses an address outside the list before submitting the form or requesting a code, instead of failing after the request.
+- **Rehearsal mail is marked as a test** — password-reset and invitation messages triggered for a rehearsal carry a `[TEST]` marker in the subject, so a rehearsal message can be told apart from a real transaction.
+
+### Improved
+
+- **Phones and the WeCom built-in browser are easier to use** — on phones, tablets and inside the WeCom browser, the sign-in page, the embedded chat and the full-height panels no longer zoom the page when a field is focused, keep the input and its buttons above the on-screen keyboard, and stay clear of the status bar and the home indicator.
+
+### Fixed
+
+- **A password-reset mail is not sent when its link could not be opened** — when the deployment has no absolute portal address configured, the reset flow now skips sending instead of mailing a link that cannot open, and the response stays the same as before.
+
 ## [WeKnora-Plus r42] - 2026-12-20
 
 ### New
