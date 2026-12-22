@@ -62,8 +62,10 @@ never reads the new tables.
   `POST /auth/login/verify`. Command-line (`weknora auth login`) and SDK
   (`Client.Login`) clients have no device proof and cannot complete the mailed-code
   step, so keep the switch off where such clients must sign in.
-- The switch starts with no trusted devices: every existing browser (and desktop
-  installation) asks for a code once per device before it is remembered.
+- The switch starts with no trusted devices: every existing browser asks for a code
+  once before that browser is remembered. The desktop shell keeps no durable device
+  storage, so it asks for a code on every password sign-in while the switch is on
+  (an established session continues through its refresh token).
 - Rehearsal messages (password reset, invitations) are marked with a `[TEST]`
   subject prefix when the caller sends `X-WeKnora-Mail-Test: 1`. The header is
   accepted without authentication and only changes the subject, not the recipient,
@@ -77,9 +79,10 @@ never reads the new tables.
   schema up unchanged. `scripts/validate-release.sh --rollback weknora-plus-v0.9.1-r42`
   reports the migration difference and stops; the image-only default does not apply.
 - No new environment variable is required. Browser devices are remembered through a
-  long-lived HttpOnly cookie; the desktop shell holds its device proof in memory for
-  the pending challenge. Clearing site data (or restarting the desktop shell before
-  completing a challenge) makes that device a new device again.
+  long-lived HttpOnly cookie; the desktop shell holds its device proof in memory only
+  for the pending challenge and is not remembered between sign-ins. Clearing site data
+  (or restarting the desktop shell before completing a challenge) makes that device a
+  new device again.
 
 ## r42 (session cookies + CSP, API-key usage display, registration email code, OSS instance-role credentials) — additive migration 000151
 

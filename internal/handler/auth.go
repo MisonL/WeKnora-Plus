@@ -377,7 +377,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 
 // Login godoc
 // @Summary      用户登录
-// @Description  用户登录并获取访问令牌。启用 auth.new_device_verification 且设备未信任时返回 device_verification_required 与 challenge_id，此时不签发会话；随后用 /auth/login/verify 兑换验证码。
+// @Description  用户登录并获取访问令牌。启用 auth.new_device_verification 且设备未信任时返回 device_verification_required 与 challenge_id，此时不签发会话；浏览器传输同时下发设备 Cookie，bearer 传输（桌面壳）在响应体返回 device_token（不种 cookie）；随后用 /auth/login/verify 兑换验证码。
 // @Tags         认证
 // @Accept       json
 // @Produce      json

@@ -69,10 +69,11 @@ func loginDeviceHash(id string) string {
 
 // VerifyLoginDevice exchanges a new-device verification code for a session.
 // It is the second half of POST /auth/login when the gate asks for a code:
-// the challenge is bound to the device cookie the login response set.
+// the challenge is bound to the device cookie the login response set, or to
+// the device_token the response carried for a bearer-transport caller.
 //
 // @Summary      新设备登录验证
-// @Description  用邮件验证码兑换会话。请求须携带登录响应下发的设备 Cookie；验证码错误或过期返回 400，邮件通道不可用时返回 503。
+// @Description  用邮件验证码兑换会话。浏览器须携带登录响应下发的设备 Cookie；bearer 传输（桌面壳）须在请求体回传登录响应下发的 device_token。验证码错误、过期或缺少设备凭据返回 400，邮箱验证门禁拦截返回 403，请求过于频繁返回 429，邮件通道或存储不可用时返回 503。
 // @Tags         认证
 // @Accept       json
 // @Produce      json
@@ -88,9 +89,9 @@ func (h *AuthHandler) VerifyLoginDevice(c *gin.Context) {
 	if !requireBrowserOrigin(c) {
 		return
 	}
-	if sessioncookie.WantsSessionTakeover(c.Request) {
-		ctx = types.WithSessionTakeover(ctx)
-	}
+	// The takeover mark is applied only after every gate passes (see the
+	// re-mint below): advancing the generation before a refusal would end
+	// the account's other sessions for a sign-in that was never completed.
 	if h.loginVerification == nil {
 		_ = c.Error(errors.NewServiceUnavailableError("New-device verification is unavailable"))
 		return
@@ -157,6 +158,23 @@ func (h *AuthHandler) VerifyLoginDevice(c *gin.Context) {
 			Code:    "email_not_verified",
 		}))
 		return
+	}
+	// Every gate passed. A takeover sign-in now re-mints with the generation
+	// bump, discarding the pair minted without it.
+	if sessioncookie.WantsSessionTakeover(c.Request) {
+		h.discardMintedTokens(ctx, response)
+		verified, verr := h.userService.LoginVerified(types.WithSessionTakeover(ctx), userID)
+		if verr != nil {
+			logger.Errorf(ctx, "Login after device verification failed while applying the session takeover: %v", verr)
+			_ = c.Error(errors.NewServiceUnavailableError("Login failed; try again"))
+			return
+		}
+		if verified == nil || !verified.Success {
+			logger.Warnf(ctx, "Login refused while applying the session takeover after device verification (ID: %s)", userID)
+			_ = c.Error(errors.NewUnauthorizedError("Login failed"))
+			return
+		}
+		response = verified
 	}
 	logger.Infof(ctx, "User logged in after new-device verification (ID: %s)", userID)
 	sessioncookie.Set(c, response.Token, response.RefreshToken)

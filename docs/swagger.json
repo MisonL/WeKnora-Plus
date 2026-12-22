@@ -1922,7 +1922,7 @@
         },
         "/auth/login": {
             "post": {
-                "description": "用户登录并获取访问令牌。启用 auth.new_device_verification 且设备未信任时返回 device_verification_required 与 challenge_id，此时不签发会话；随后用 /auth/login/verify 兑换验证码。",
+                "description": "用户登录并获取访问令牌。启用 auth.new_device_verification 且设备未信任时返回 device_verification_required 与 challenge_id，此时不签发会话；浏览器传输同时下发设备 Cookie，bearer 传输（桌面壳）在响应体返回 device_token（不种 cookie）；随后用 /auth/login/verify 兑换验证码。",
                 "consumes": [
                     "application/json"
                 ],
@@ -1980,7 +1980,7 @@
         },
         "/auth/login/verify": {
             "post": {
-                "description": "用邮件验证码兑换会话。请求须携带登录响应下发的设备 Cookie；验证码错误或过期返回 400，邮件通道不可用时返回 503。",
+                "description": "用邮件验证码兑换会话。浏览器须携带登录响应下发的设备 Cookie；bearer 传输（桌面壳）须在请求体回传登录响应下发的 device_token。验证码错误、过期或缺少设备凭据返回 400，邮箱验证门禁拦截返回 403，请求过于频繁返回 429，邮件通道或存储不可用时返回 503。",
                 "consumes": [
                     "application/json"
                 ],

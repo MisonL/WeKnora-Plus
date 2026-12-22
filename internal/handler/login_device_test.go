@@ -442,3 +442,56 @@ func TestVerifyLoginDevicePassesEmailGateWhenAddressVerified(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Empty(t, users.revokedTokens)
 }
+
+func TestVerifyLoginDeviceTakeoverWaitsForEmailGate(t *testing.T) {
+	gate := &deviceGateStub{verifyUID: "user-1"}
+	users := &deviceLoginUserService{verifiedResp: deviceLoginResponse()}
+	h := &AuthHandler{
+		userService:       users,
+		loginVerification: gate,
+		verificationSvc:   &fakeEmailVerificationService{required: true},
+	}
+	r := newDeviceLoginRouter(h)
+
+	req := httptest.NewRequest(http.MethodPost, "/auth/login/verify",
+		bytes.NewBufferString(`{"challenge_id":"challenge-1","code":"123456"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-WeKnora-Session-Takeover", "takeover")
+	req.AddCookie(&http.Cookie{Name: loginDeviceCookieName, Value: strings.Repeat("ab", 32)})
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, []bool{false}, users.verifiedTakeup,
+		"a refused verify must not apply the takeover bump")
+	assert.ElementsMatch(t, []string{"access-token", "refresh-token"}, users.revokedTokens,
+		"only the pair minted before the gate is discarded")
+}
+
+func TestVerifyLoginDeviceAppliesTakeoverAfterGatesPass(t *testing.T) {
+	gate := &deviceGateStub{verifyUID: "user-1"}
+	resp := deviceLoginResponse()
+	verifiedAt := time.Unix(1_800_000_000, 0)
+	resp.User.EmailVerifiedAt = &verifiedAt
+	users := &deviceLoginUserService{verifiedResp: resp}
+	h := &AuthHandler{
+		userService:       users,
+		loginVerification: gate,
+		verificationSvc:   &fakeEmailVerificationService{required: true},
+	}
+	r := newDeviceLoginRouter(h)
+
+	req := httptest.NewRequest(http.MethodPost, "/auth/login/verify",
+		bytes.NewBufferString(`{"challenge_id":"challenge-1","code":"123456"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-WeKnora-Session-Takeover", "takeover")
+	req.AddCookie(&http.Cookie{Name: loginDeviceCookieName, Value: strings.Repeat("ab", 32)})
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, []bool{false, true}, users.verifiedTakeup,
+		"the takeover re-mint runs only after every gate passed")
+	assert.ElementsMatch(t, []string{"access-token", "refresh-token"}, users.revokedTokens,
+		"the pre-takeover pair is discarded")
+}

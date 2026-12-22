@@ -96,7 +96,7 @@ curl -X POST $BASE/api/v1/auth/invitations/lookup -H 'Content-Type: application/
 响应：200 `{"success":true,"user":{...},"active_tenant":{...},"memberships":[...],"token":"...","refresh_token":"..."}`
 
 新设备验证（r43 起，系统设置 `auth.new_device_verification`，默认关）：开启后，来自未信任设备的密码登录不直接签发会话，返回
-`200 {"success":true,"device_verification_required":true,"challenge_id":"<uuid>"}`；浏览器客户端同时收到 `weknora_login_device` cookie，桌面壳等 `X-WeKnora-Session-Transport: bearer` 客户端在响应体收到 `device_token`（不种任何 cookie）。随后用 `POST /api/v1/auth/login/verify` 提交邮件验证码完成登录。邮箱验证门禁（`auth.require_email_verification`）开启且邮箱未验证时返回 403 `{"success":false,"code":"email_not_verified"}`。邮件通道不可用时未信任设备的登录返回 503 语义；账号级预算耗尽返回 429 且 `Retry-After: 3600`。
+`200 {"success":true,"device_verification_required":true,"challenge_id":"<uuid>"}`；浏览器客户端同时收到 `weknora_login_device` cookie，桌面壳等 `X-WeKnora-Session-Transport: bearer` 客户端在响应体收到 `device_token`（不种任何 cookie，也没有可持久保存的设备凭据，因此每次密码登录都会触发验证码；已建立的会话通过 refresh token 延续不受影响）。随后用 `POST /api/v1/auth/login/verify` 提交邮件验证码完成登录。邮箱验证门禁（`auth.require_email_verification`）开启且邮箱未验证时返回 403 `{"success":false,"code":"email_not_verified"}`。邮件通道不可用时未信任设备的登录返回 503 语义；账号级预算耗尽返回 429 且 `Retry-After: 3600`。
 
 限流：登录有独立的按 IP 计数桶（30 次/分钟），不再与匿名邀请查询/注册共用；超限返回 429，并带 `Retry-After`（按滑动窗口中最旧一次请求推算）。
 
@@ -114,7 +114,7 @@ curl -X POST $BASE/api/v1/auth/login -H 'Content-Type: application/json' -d '{"e
 | `code` | string | 是 | 邮件中的 6 位数字验证码（10 分钟有效，单挑战最多 5 次比较） |
 | `device_token` | string | 条件 | 仅 `X-WeKnora-Session-Transport: bearer` 客户端必填，取自登录响应的 `device_token`；浏览器客户端以 `weknora_login_device` cookie 作为设备凭据，忽略该字段 |
 
-响应：200，同 Login（cookie 传输时令牌不下发 body）。验证码错误、过期或缺少设备凭据统一返回 400；邮箱验证门禁拦截返回 403 `code=email_not_verified`；邮件服务或存储故障返回 503。验证通过后该设备被记为信任设备，后续密码登录不再需要验证码。
+响应：200，同 Login（cookie 传输时令牌不下发 body）。验证码错误、过期或缺少设备凭据统一返回 400；邮箱验证门禁拦截返回 403 `code=email_not_verified`；邮件服务或存储故障返回 503。验证通过后浏览器设备被记为信任设备，后续密码登录不再需要验证码；bearer 客户端（桌面壳）每次密码登录仍需验证码。
 
 ```bash
 curl -X POST $BASE/api/v1/auth/login/verify -H 'Content-Type: application/json' -b cookies.txt -c cookies.txt -d '{"challenge_id":"<challenge_id>","code":"123456"}'
