@@ -846,6 +846,8 @@ export default {
     forgotResend: '改用其他電子郵件傳送',
     passwordPolicyError: '新密碼不符合密碼原則',
     tooManyRequests: '嘗試過於頻繁，請稍候一分鐘再試。',
+    tooManyRequestsLater: '嘗試過於頻繁，請稍後再試。',
+    serviceUnavailable: '服務暫時不可用，請稍後重試。',
     loginError: '登入錯誤，請檢查電子信箱或密碼',
     loginErrorRetry: '登入錯誤，請稍後重試',
     registerError: '註冊錯誤，請稍後重試',

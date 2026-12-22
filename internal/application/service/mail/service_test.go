@@ -1058,3 +1058,65 @@ func TestSendNowMarksTestMailSubject(t *testing.T) {
 		t.Fatalf("a normal mail must not be marked, got %+v", sender.sent)
 	}
 }
+
+func TestConfiguredRequiresEnabledAndValidSMTPConfig(t *testing.T) {
+	ctx := context.Background()
+	settings := configuredSettings()
+	svc, _, _ := newTestService(settings)
+
+	if !svc.Configured(ctx) {
+		t.Fatal("a complete, enabled SMTP configuration must report usable")
+	}
+	settings.bools["mail.enabled"] = false
+	if svc.Configured(ctx) {
+		t.Fatal("mail disabled by the switch must report unusable")
+	}
+	settings.bools["mail.enabled"] = true
+	delete(settings.strs, "mail.smtp.from")
+	if svc.Configured(ctx) {
+		t.Fatal("a missing sender address must count as unusable")
+	}
+	settings.strs["mail.smtp.from"] = "bot@example.com"
+	settings.strs["mail.transport"] = "carrier-pigeon"
+	if svc.Configured(ctx) {
+		t.Fatal("an unknown transport must count as unusable")
+	}
+	settings.strs["mail.transport"] = "smtp"
+	settings.ints["mail.smtp.port"] = 70000
+	if svc.Configured(ctx) {
+		t.Fatal("an out-of-range port must count as unusable")
+	}
+}
+
+func TestConfiguredWeComTransportRequiresCredentials(t *testing.T) {
+	ctx := context.Background()
+	settings := &fakeSettings{
+		strs: map[string]string{
+			"mail.transport":          "wecom",
+			"mail.wecom.corp_id":      "corp",
+			"mail.wecom.agent_secret": "secret",
+		},
+		ints:  map[string]int64{"mail.wecom.timeout_seconds": 15},
+		bools: map[string]bool{"mail.enabled": true},
+	}
+	svc, _, _ := newTestService(settings)
+
+	if !svc.Configured(ctx) {
+		t.Fatal("a complete, enabled WeCom configuration must report usable")
+	}
+	delete(settings.strs, "mail.wecom.agent_secret")
+	if svc.Configured(ctx) {
+		t.Fatal("a missing WeCom secret must count as unusable")
+	}
+}
+
+func TestConfiguredRejectsUndecryptablePassword(t *testing.T) {
+	t.Setenv("SYSTEM_AES_KEY", "not-a-valid-32-byte-key")
+	settings := configuredSettings()
+	settings.strs["mail.smtp.password"] = "enc:v1:not-decryptable"
+	svc, _, _ := newTestService(settings)
+
+	if svc.Configured(context.Background()) {
+		t.Fatal("a stored credential that cannot be decrypted must count as unusable")
+	}
+}

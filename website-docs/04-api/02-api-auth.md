@@ -95,10 +95,29 @@ curl -X POST $BASE/api/v1/auth/invitations/lookup -H 'Content-Type: application/
 
 响应：200 `{"success":true,"user":{...},"active_tenant":{...},"memberships":[...],"token":"...","refresh_token":"..."}`
 
+新设备验证（r43 起，系统设置 `auth.new_device_verification`，默认关）：开启后，来自未信任设备的密码登录不直接签发会话，返回
+`200 {"success":true,"device_verification_required":true,"challenge_id":"<uuid>"}`；浏览器客户端同时收到 `weknora_login_device` cookie，桌面壳等 `X-WeKnora-Session-Transport: bearer` 客户端在响应体收到 `device_token`（不种任何 cookie）。随后用 `POST /api/v1/auth/login/verify` 提交邮件验证码完成登录。邮箱验证门禁（`auth.require_email_verification`）开启且邮箱未验证时返回 403 `{"success":false,"code":"email_not_verified"}`。邮件通道不可用时未信任设备的登录返回 503 语义；账号级预算耗尽返回 429 且 `Retry-After: 3600`。
+
 限流：登录有独立的按 IP 计数桶（30 次/分钟），不再与匿名邀请查询/注册共用；超限返回 429，并带 `Retry-After`（按滑动窗口中最旧一次请求推算）。
 
 ```bash
 curl -X POST $BASE/api/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"a@ex.com","password":"secret123"}'
+```
+
+### POST /api/v1/auth/login/verify
+
+用途：新设备登录验证——用邮件验证码兑换会话（r43 起，对应 `POST /auth/login` 返回 `device_verification_required` 的场景）。免认证，与 `/auth/login` 共用登录 IP 限流桶。Handler: `internal/handler/login_device.go`
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `challenge_id` | string | 是 | 登录响应返回的挑战 ID |
+| `code` | string | 是 | 邮件中的 6 位数字验证码（10 分钟有效，单挑战最多 5 次比较） |
+| `device_token` | string | 条件 | 仅 `X-WeKnora-Session-Transport: bearer` 客户端必填，取自登录响应的 `device_token`；浏览器客户端以 `weknora_login_device` cookie 作为设备凭据，忽略该字段 |
+
+响应：200，同 Login（cookie 传输时令牌不下发 body）。验证码错误、过期或缺少设备凭据统一返回 400；邮箱验证门禁拦截返回 403 `code=email_not_verified`；邮件服务或存储故障返回 503。验证通过后该设备被记为信任设备，后续密码登录不再需要验证码。
+
+```bash
+curl -X POST $BASE/api/v1/auth/login/verify -H 'Content-Type: application/json' -b cookies.txt -c cookies.txt -d '{"challenge_id":"<challenge_id>","code":"123456"}'
 ```
 
 ### POST /api/v1/auth/auto-setup
@@ -111,7 +130,7 @@ curl -X POST $BASE/api/v1/auth/login -H 'Content-Type: application/json' -d '{"e
 
 用途：查询注册模式等认证配置。免认证。Handler: `internal/handler/auth.go`
 
-响应：200 `{"success":true,"registration_mode":"self_serve|invite_register|invite_only","complex_password_enabled":false}`
+响应：200 `{"success":true,"registration_mode":"self_serve|invite_register|invite_only","complex_password_enabled":false,"mail_enabled":true,"registration_otp":false,"allowed_email_domains":["example.com"]}`。`mail_enabled` 表示出站邮件通道当前是否启用；`registration_otp` 表示注册是否需要邮箱验证码（r42 起）；`allowed_email_domains` 是注册允许的企业邮箱域列表（为空表示不限制，r43 起）。
 
 ```bash
 curl $BASE/api/v1/auth/config

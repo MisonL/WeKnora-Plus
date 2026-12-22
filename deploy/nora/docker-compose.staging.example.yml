@@ -45,7 +45,7 @@
 #     find and clean.
 services:
   frontend:
-    image: weknora-ui:${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r42}
+    image: weknora-ui:${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r43}
     pull_policy: never
     container_name: AppStg-frontend
     healthcheck:
@@ -55,7 +55,7 @@ services:
       retries: 3
       start_period: 20s
   app:
-    image: weknora-app:${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r42}
+    image: weknora-app:${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r43}
     pull_policy: never
     container_name: AppStg-app
     volumes:

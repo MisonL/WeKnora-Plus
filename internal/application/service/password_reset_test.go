@@ -243,6 +243,17 @@ func TestRequestResetSkipsWithoutAbsoluteBaseURL(t *testing.T) {
 	}
 }
 
+func TestRequestResetSkipsNonHTTPScheme(t *testing.T) {
+	svc, repo, _, mailSvc, _ := newResetTestService(t)
+
+	if err := svc.RequestReset(context.Background(), "user@example.com", "ftp://portal.example.com"); err != nil {
+		t.Fatalf("RequestReset: %v", err)
+	}
+	if len(mailSvc.msgs) != 0 || repo.count() != 0 {
+		t.Fatalf("a non-web scheme must not send or persist: msgs=%d rows=%d", len(mailSvc.msgs), repo.count())
+	}
+}
+
 func TestRequestResetCapsPerAddress(t *testing.T) {
 	svc, _, _, mailSvc, _ := newResetTestService(t)
 

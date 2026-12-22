@@ -61,9 +61,9 @@ func NewLoginVerificationService(
 	return &loginVerificationService{repo: repo, mailSvc: mailSvc, settings: settings, now: time.Now}
 }
 
-// LoginDeviceVerificationEnabled reads the gate strictly so a broken settings
+// loginDeviceVerificationEnabled reads the gate strictly so a broken settings
 // row fails closed instead of silently disabling the check.
-func LoginDeviceVerificationEnabled(
+func loginDeviceVerificationEnabled(
 	ctx context.Context, settings interfaces.SystemSettingService,
 ) (bool, error) {
 	if settings == nil {
@@ -82,16 +82,18 @@ func LoginDeviceVerificationEnabled(
 func (s *loginVerificationService) PrepareChallenge(
 	ctx context.Context, userID, email, deviceHash string,
 ) (string, bool, error) {
-	if s.repo == nil || s.mailSvc == nil {
-		return "", false, ErrLoginVerificationUnavailable
-	}
-	enabled, err := LoginDeviceVerificationEnabled(ctx, s.settings)
+	// The switch is read first: a deployment that never turned the gate on
+	// must not fail sign-in just because a dependency is not wired.
+	enabled, err := loginDeviceVerificationEnabled(ctx, s.settings)
 	if err != nil {
 		logger.Warnf(ctx, "[login-verification] setting lookup failed: %v", err)
 		return "", false, ErrLoginVerificationUnavailable
 	}
 	if !enabled {
 		return "", false, nil
+	}
+	if s.repo == nil || s.mailSvc == nil {
+		return "", false, ErrLoginVerificationUnavailable
 	}
 	if userID == "" || deviceHash == "" {
 		return "", false, ErrLoginVerificationUnavailable
@@ -108,7 +110,7 @@ func (s *loginVerificationService) PrepareChallenge(
 		}
 		return "", false, nil
 	}
-	if !s.mailConfigured(ctx) {
+	if !s.mailSvc.Configured(ctx) {
 		logger.Error(ctx, "[login-verification] gate is enabled but outbound mail is unavailable")
 		return "", false, ErrLoginVerificationUnavailable
 	}
@@ -166,6 +168,16 @@ func (s *loginVerificationService) PrepareChallenge(
 func (s *loginVerificationService) VerifyChallenge(
 	ctx context.Context, challengeID, code, deviceHash string,
 ) (string, error) {
+	// Re-check the switch: turning the gate off must retire pending codes,
+	// and a settings outage fails closed instead of trusting an old one.
+	enabled, err := loginDeviceVerificationEnabled(ctx, s.settings)
+	if err != nil {
+		logger.Warnf(ctx, "[login-verification] setting lookup failed: %v", err)
+		return "", ErrLoginVerificationUnavailable
+	}
+	if !enabled {
+		return "", ErrInvalidLoginVerification
+	}
 	if s.repo == nil {
 		return "", ErrLoginVerificationUnavailable
 	}
@@ -216,25 +228,4 @@ func (s *loginVerificationService) VerifyChallenge(
 	}
 	logger.Info(ctx, "[login-verification] device trusted after code verification")
 	return row.UserID, nil
-}
-
-func (s *loginVerificationService) mailConfigured(ctx context.Context) bool {
-	if s.settings == nil {
-		return false
-	}
-	if !s.settings.GetBool(ctx, "mail.enabled", "WEKNORA_MAIL_ENABLED", false) {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(s.settings.GetString(
-		ctx, "mail.transport", "WEKNORA_MAIL_TRANSPORT", "smtp",
-	))) {
-	case "smtp":
-		return strings.TrimSpace(s.settings.GetString(ctx, "mail.smtp.host", "WEKNORA_SMTP_HOST", "")) != "" &&
-			strings.TrimSpace(s.settings.GetString(ctx, "mail.smtp.from", "WEKNORA_SMTP_FROM", "")) != ""
-	case "wecom":
-		return strings.TrimSpace(s.settings.GetString(ctx, "mail.wecom.corp_id", "WEKNORA_WECOM_CORP_ID", "")) != "" &&
-			strings.TrimSpace(s.settings.GetString(ctx, "mail.wecom.agent_secret", "WEKNORA_WECOM_AGENT_SECRET", "")) != ""
-	default:
-		return false
-	}
 }

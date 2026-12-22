@@ -493,6 +493,7 @@ sequenceDiagram
 | --- | --- | --- | --- |
 | `auth.registration_mode` | `self_serve` / `invite_register` / `invite_only` | `self_serve` | 密码注册模式（DB system_settings 可热改） |
 | `auth.registration_otp` | `true` / `false` | `false` | 自助注册与邀请注册是否必须验证邮箱验证码（系统设置保存后即时生效） |
+| `auth.new_device_verification` | `true` / `false` | `false` | 未信任设备密码登录时是否先邮件验证 6 位验证码（r43 起；要求出站邮件可用，邮件不可用时拒绝未信任设备即 fail-closed；对 Web、桌面壳与 CLI/SDK 的 `POST /auth/login` 全部生效，OIDC/CAS/桌面自动初始化/嵌入聊天不受影响；CLI 与 SDK 无法完成验证码步骤） |
 | `auth.default_tenant_mode` | `create_personal` / `tenantless` | `create_personal` | 新用户是否自动建个人租户 |
 | `tenant.enable_rbac` | `true` / `false` | `true` | RBAC 强制执行 / 仅日志模式 |
 | `JWT_SECRET`（环境变量） | 任意字符串 | 随机 32 字节 | JWT HMAC 密钥 |

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -269,4 +270,175 @@ func TestVerifyLoginDeviceRequiresDeviceCookie(t *testing.T) {
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Empty(t, users.verifiedCalls)
+	assert.Empty(t, gate.verifyCalls, "a caller without the device proof must not spend a challenge attempt")
+}
+
+func TestVerifyLoginDeviceRejectsMalformedDeviceCookieWithoutAttempt(t *testing.T) {
+	gate := &deviceGateStub{verifyUID: "user-1"}
+	users := &deviceLoginUserService{verifiedResp: deviceLoginResponse()}
+	h := &AuthHandler{userService: users, loginVerification: gate}
+	r := newDeviceLoginRouter(h)
+
+	req := httptest.NewRequest(http.MethodPost, "/auth/login/verify",
+		bytes.NewBufferString(`{"challenge_id":"challenge-1","code":"123456"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: loginDeviceCookieName, Value: "not-hex"})
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Empty(t, users.verifiedCalls)
+	assert.Empty(t, gate.verifyCalls)
+}
+
+// The desktop shell declares bearer transport and keeps no durable cookies:
+// the login response hands it the device proof in the body and the verify
+// call echoes that token back instead of a cookie.
+func TestLoginDeviceVerificationWorksForBearerTransport(t *testing.T) {
+	gate := &deviceGateStub{challengeID: "challenge-1", required: true, verifyUID: "user-1"}
+	users := &deviceLoginUserService{
+		loginResp:    deviceLoginResponse(),
+		verifiedResp: deviceLoginResponse(),
+	}
+	h := &AuthHandler{userService: users, loginVerification: gate}
+	r := newDeviceLoginRouter(h)
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/auth/login",
+		bytes.NewBufferString(`{"email":"a@example.com","password":"secret"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.Header.Set(sessioncookie.TransportHeader, sessioncookie.TransportBearer)
+	loginRec := httptest.NewRecorder()
+	r.ServeHTTP(loginRec, loginReq)
+
+	require.Equal(t, http.StatusOK, loginRec.Code)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(loginRec.Body.Bytes(), &body))
+	deviceToken, _ := body["device_token"].(string)
+	require.Len(t, deviceToken, 64, "the bearer caller receives the device proof in the body")
+	assert.Equal(t, "challenge-1", body["challenge_id"])
+	assert.NotContains(t, body, "token")
+	for _, c := range loginRec.Result().Cookies() {
+		assert.NotEqual(t, loginDeviceCookieName, c.Name, "no device cookie is planted for bearer transport")
+		assert.NotEqual(t, sessioncookie.AccessCookieName, c.Name)
+	}
+	require.Len(t, gate.prepareCalls, 1)
+	assert.True(t, strings.HasSuffix(gate.prepareCalls[0], loginDeviceHash(deviceToken)))
+
+	verifyReq := httptest.NewRequest(http.MethodPost, "/auth/login/verify",
+		bytes.NewBufferString(`{"challenge_id":"challenge-1","code":"123456","device_token":"`+deviceToken+`"}`))
+	verifyReq.Header.Set("Content-Type", "application/json")
+	verifyReq.Header.Set(sessioncookie.TransportHeader, sessioncookie.TransportBearer)
+	verifyRec := httptest.NewRecorder()
+	r.ServeHTTP(verifyRec, verifyReq)
+
+	require.Equal(t, http.StatusOK, verifyRec.Code)
+	require.Len(t, gate.verifyCalls, 1)
+	assert.True(t, strings.HasSuffix(gate.verifyCalls[0], loginDeviceHash(deviceToken)))
+	var verifyBody map[string]any
+	require.NoError(t, json.Unmarshal(verifyRec.Body.Bytes(), &verifyBody))
+	assert.Equal(t, "access-token", verifyBody["token"], "a bearer caller keeps its session in the body")
+	for _, c := range verifyRec.Result().Cookies() {
+		assert.NotEqual(t, sessioncookie.AccessCookieName, c.Name, "no session cookie is planted for bearer transport")
+	}
+}
+
+func TestLoginDoesNotReturnDeviceTokenToCookieCallers(t *testing.T) {
+	gate := &deviceGateStub{challengeID: "challenge-1", required: true}
+	users := &deviceLoginUserService{loginResp: deviceLoginResponse()}
+	h := &AuthHandler{userService: users, loginVerification: gate}
+	r := newDeviceLoginRouter(h)
+
+	rec := postDeviceJSON(r, "/auth/login", `{"email":"a@example.com","password":"secret"}`)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	assert.NotContains(t, body, "device_token", "browser callers carry the device cookie instead")
+}
+
+func TestVerifyLoginDeviceBearerRejectsMissingOrMalformedToken(t *testing.T) {
+	for _, body := range []string{
+		`{"challenge_id":"challenge-1","code":"123456"}`,
+		`{"challenge_id":"challenge-1","code":"123456","device_token":"short"}`,
+	} {
+		gate := &deviceGateStub{verifyUID: "user-1"}
+		users := &deviceLoginUserService{verifiedResp: deviceLoginResponse()}
+		h := &AuthHandler{userService: users, loginVerification: gate}
+		r := newDeviceLoginRouter(h)
+
+		req := httptest.NewRequest(http.MethodPost, "/auth/login/verify", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(sessioncookie.TransportHeader, sessioncookie.TransportBearer)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusBadRequest, rec.Code, body)
+		assert.Empty(t, users.verifiedCalls, body)
+		assert.Empty(t, gate.verifyCalls, body)
+	}
+}
+
+func TestVerifyLoginDeviceIgnoresBodyTokenForCookieTransport(t *testing.T) {
+	gate := &deviceGateStub{verifyUID: "user-1"}
+	users := &deviceLoginUserService{verifiedResp: deviceLoginResponse()}
+	h := &AuthHandler{userService: users, loginVerification: gate}
+	r := newDeviceLoginRouter(h)
+
+	rec := postDeviceJSON(r, "/auth/login/verify",
+		`{"challenge_id":"challenge-1","code":"123456","device_token":"`+strings.Repeat("ab", 32)+`"}`)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code, "a browser caller must present the device cookie")
+	assert.Empty(t, users.verifiedCalls)
+	assert.Empty(t, gate.verifyCalls)
+}
+
+func TestVerifyLoginDeviceAppliesEmailVerificationGate(t *testing.T) {
+	gate := &deviceGateStub{verifyUID: "user-1"}
+	users := &deviceLoginUserService{verifiedResp: deviceLoginResponse()}
+	verifySvc := &fakeEmailVerificationService{required: true}
+	h := &AuthHandler{userService: users, loginVerification: gate, verificationSvc: verifySvc}
+	r := newDeviceLoginRouter(h)
+
+	req := httptest.NewRequest(http.MethodPost, "/auth/login/verify",
+		bytes.NewBufferString(`{"challenge_id":"challenge-1","code":"123456"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: loginDeviceCookieName, Value: strings.Repeat("ab", 32)})
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	assert.Equal(t, "email_not_verified", body["code"])
+	assert.Equal(t, false, body["success"])
+	assert.NotContains(t, body, "token")
+	assert.ElementsMatch(t, []string{"access-token", "refresh-token"}, users.revokedTokens,
+		"the pair minted after the code must not survive the mailbox gate")
+	for _, c := range rec.Result().Cookies() {
+		assert.NotEqual(t, sessioncookie.AccessCookieName, c.Name)
+	}
+}
+
+func TestVerifyLoginDevicePassesEmailGateWhenAddressVerified(t *testing.T) {
+	gate := &deviceGateStub{verifyUID: "user-1"}
+	resp := deviceLoginResponse()
+	verifiedAt := time.Unix(1_800_000_000, 0)
+	resp.User.EmailVerifiedAt = &verifiedAt
+	users := &deviceLoginUserService{verifiedResp: resp}
+	h := &AuthHandler{
+		userService:       users,
+		loginVerification: gate,
+		verificationSvc:   &fakeEmailVerificationService{required: true},
+	}
+	r := newDeviceLoginRouter(h)
+
+	req := httptest.NewRequest(http.MethodPost, "/auth/login/verify",
+		bytes.NewBufferString(`{"challenge_id":"challenge-1","code":"123456"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: loginDeviceCookieName, Value: strings.Repeat("ab", 32)})
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Empty(t, users.revokedTokens)
 }

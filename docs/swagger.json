@@ -1948,11 +1948,29 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.LoginResponse"
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.AuthLoginResponse"
                         }
                     },
                     "401": {
                         "description": "认证失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "邮箱尚未验证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "429": {
+                        "description": "请求过于频繁",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "503": {
+                        "description": "验证服务不可用",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
                         }
@@ -1988,11 +2006,23 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.LoginResponse"
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.AuthLoginResponse"
                         }
                     },
                     "400": {
                         "description": "验证码无效或过期",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "邮箱尚未验证",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "429": {
+                        "description": "请求过于频繁",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
                         }
@@ -27657,6 +27687,54 @@
                 "ErrKnowledgeEnqueueFailed"
             ]
         },
+        "github_com_Tencent_WeKnora_internal_handler_dto.AuthLoginResponse": {
+            "type": "object",
+            "properties": {
+                "active_tenant": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_handler_dto.TenantResponse"
+                },
+                "challenge_id": {
+                    "type": "string"
+                },
+                "code": {
+                    "description": "Code is a machine-readable failure reason (\"email_not_verified\").",
+                    "type": "string"
+                },
+                "device_token": {
+                    "description": "DeviceToken carries the device proof back to a bearer-transport\ncaller (desktop shell) whose WebView does not persist cookies.",
+                    "type": "string"
+                },
+                "device_verification_required": {
+                    "description": "DeviceVerificationRequired marks a sign-in stopped by the new-device\ngate; ChallengeID identifies the pending code.",
+                    "type": "boolean"
+                },
+                "email_verification_required": {
+                    "description": "EmailVerificationRequired marks a registration that must verify the\naddress before signing in.",
+                    "type": "boolean"
+                },
+                "memberships": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.Membership"
+                    }
+                },
+                "message": {
+                    "type": "string"
+                },
+                "refresh_token": {
+                    "type": "string"
+                },
+                "success": {
+                    "type": "boolean"
+                },
+                "token": {
+                    "type": "string"
+                },
+                "user": {
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.User"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_handler_dto.AuthOIDCCallbackResponse": {
             "type": "object",
             "properties": {
@@ -34097,6 +34175,10 @@
                 },
                 "code": {
                     "description": "Code carries a machine-readable failure reason alongside Message so\nclients can branch on it. Currently only \"email_not_verified\", set\nwhen the credential check passed but the address was never proven.",
+                    "type": "string"
+                },
+                "device_token": {
+                    "description": "DeviceToken is the pending challenge's device proof for a caller that\ndeclared bearer transport (the desktop shell). Those clients keep no\ncookie jar, so they echo this value in POST /auth/login/verify instead\nof presenting a cookie. Empty for every other transport.",
                     "type": "string"
                 },
                 "device_verification_required": {
@@ -41719,7 +41801,16 @@
         "internal_handler.GetAuthConfigResponse": {
             "type": "object",
             "properties": {
+                "allowed_email_domains": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "complex_password_enabled": {
+                    "type": "boolean"
+                },
+                "mail_enabled": {
                     "type": "boolean"
                 },
                 "registration_mode": {
@@ -43002,6 +43093,10 @@
                 "code": {
                     "type": "string",
                     "example": "123456"
+                },
+                "device_token": {
+                    "description": "DeviceToken is required only when the caller declared bearer\ntransport (desktop shell); browser callers present the device cookie.",
+                    "type": "string"
                 }
             }
         },

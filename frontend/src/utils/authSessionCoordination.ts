@@ -680,7 +680,7 @@ export type SessionMutationFacts = {
  * (foreignEndSignal) is checked as a second, asynchronous witness before the
  * commit; the server's session-generation fencing remains the final backstop.
  */
-export async function withSessionMutation<T extends { success?: boolean }>(
+export async function withSessionMutation<T extends { success?: boolean; device_verification_required?: boolean }>(
   kind: 'refresh' | 'replace' | 'logout',
   send: (facts: SessionMutationFacts) => Promise<T>,
   expectedMarker?: string,
@@ -746,6 +746,13 @@ export async function withSessionMutation<T extends { success?: boolean }>(
       settleSessionEnded(logoutToken, logoutGen)
     }
     if (kind === 'replace' && result.success === true) {
+      if (result.device_verification_required === true) {
+        // The password was accepted but the session waits for a mailed code;
+        // no session was minted, so claiming the shared marker here would
+        // make other tabs believe their session was replaced.
+        foreignEndSignal = ''
+        return result
+      }
       // A logout observed at any point of the sign-in window — through the
       // marker, or through its storage event while it was current — rejects
       // the sign-in, with one exception: a logout that was already settled

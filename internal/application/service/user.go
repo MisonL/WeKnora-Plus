@@ -451,8 +451,7 @@ func (s *userService) Login(ctx context.Context, req *types.LoginRequest) (*type
 	// "last active tenant" preference would mint a token for tenant N
 	// but tell the client they're in their home tenant.
 	logger.Info(ctx, "Generating tokens")
-	resolvedTenantID := s.resolveLoginTenantID(ctx, user)
-	accessToken, refreshToken, err := s.generateTokensForTenant(ctx, user, resolvedTenantID)
+	resp, err := s.mintSessionResponse(ctx, user)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to generate tokens: %v", err)
 		return &types.LoginResponse{
@@ -461,6 +460,22 @@ func (s *userService) Login(ctx context.Context, req *types.LoginRequest) (*type
 		}, nil
 	}
 	logger.Info(ctx, "Tokens generated successfully")
+	logger.Info(ctx, "User logged in successfully")
+	return resp, nil
+}
+
+// mintSessionResponse mints a session for an authenticated user and
+// describes it exactly like Login does. Every completed credential path —
+// password plus any second factor — goes through here so the shapes cannot
+// drift apart.
+func (s *userService) mintSessionResponse(
+	ctx context.Context, user *types.User,
+) (*types.LoginResponse, error) {
+	resolvedTenantID := s.resolveLoginTenantID(ctx, user)
+	accessToken, refreshToken, err := s.generateTokensForTenant(ctx, user, resolvedTenantID)
+	if err != nil {
+		return nil, err
+	}
 
 	// Get tenant information. A zero resolved ID is a valid tenantless
 	// identity, not a failed tenant lookup.
@@ -476,7 +491,6 @@ func (s *userService) Login(ctx context.Context, req *types.LoginRequest) (*type
 
 	memberships := s.buildMembershipsForUser(ctx, user, tenant)
 
-	logger.Info(ctx, "User logged in successfully")
 	return &types.LoginResponse{
 		Success:      true,
 		Message:      "Login successful",
@@ -501,29 +515,12 @@ func (s *userService) LoginVerified(ctx context.Context, userID string) (*types.
 		logger.Warn(ctx, "LoginVerified: account is disabled")
 		return &types.LoginResponse{Success: false, Message: "Account is disabled"}, nil
 	}
-	resolvedTenantID := s.resolveLoginTenantID(ctx, user)
-	accessToken, refreshToken, err := s.generateTokensForTenant(ctx, user, resolvedTenantID)
+	resp, err := s.mintSessionResponse(ctx, user)
 	if err != nil {
 		logger.Errorf(ctx, "LoginVerified: token generation failed: %v", err)
 		return nil, err
 	}
-	var tenant *types.Tenant
-	if resolvedTenantID > 0 {
-		tenant, err = s.tenantService.GetTenantByID(ctx, resolvedTenantID)
-		if err != nil {
-			logger.Warn(ctx, "LoginVerified: tenant lookup failed")
-		}
-	}
-	memberships := s.buildMembershipsForUser(ctx, user, tenant)
-	return &types.LoginResponse{
-		Success:      true,
-		Message:      "Login successful",
-		User:         user,
-		ActiveTenant: tenant,
-		Memberships:  memberships,
-		Token:        accessToken,
-		RefreshToken: refreshToken,
-	}, nil
+	return resp, nil
 }
 
 // buildMembershipsForUser returns the user's tenant memberships projected

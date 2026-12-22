@@ -846,6 +846,8 @@ export default {
     forgotResend: '换一个邮箱发送',
     passwordPolicyError: '新密码不符合密码策略',
     tooManyRequests: '尝试过于频繁，请稍候一分钟再试。',
+    tooManyRequestsLater: '尝试过于频繁，请稍后再试。',
+    serviceUnavailable: '服务暂时不可用，请稍后重试。',
     loginError: '登录错误，请检查邮箱或密码',
     loginErrorRetry: '登录错误，请稍后重试',
     registerError: '注册错误，请稍后重试',

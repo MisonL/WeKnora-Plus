@@ -106,10 +106,12 @@ func (s *passwordResetService) RequestReset(ctx context.Context, email, frontend
 	}
 	base := strings.TrimRight(strings.TrimSpace(frontendBaseURL), "/")
 	parsedBase, err := url.Parse(base)
-	if err != nil || parsedBase.Scheme == "" || parsedBase.Host == "" {
-		// A host-relative link is useless in a mail client; never guess
-		// the origin from the request Host header.
-		logger.Warnf(ctx, "[password-reset] FRONTEND_BASE_URL is not absolute; cannot email reset links")
+	if err != nil || parsedBase.Host == "" ||
+		(parsedBase.Scheme != "http" && parsedBase.Scheme != "https") {
+		// A host-relative or non-web link is useless in a mail client;
+		// never guess the origin from the request Host header. The same
+		// http(s)-only rule is enforced at the handler before any work runs.
+		logger.Warnf(ctx, "[password-reset] FRONTEND_BASE_URL is not an absolute http(s) URL; cannot email reset links")
 		return nil
 	}
 	// Look the account up with the SAME identity rule login uses: the

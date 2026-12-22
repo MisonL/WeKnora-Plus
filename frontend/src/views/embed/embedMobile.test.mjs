@@ -26,3 +26,8 @@ test('the embed composer keeps clear of the home indicator without double-counti
 test('the embed composer input is 16px so iOS does not zoom on focus', () => {
   assert.match(inputField, /&__textarea\s*\{[\s\S]*?font-size:\s*var\(--app-text-xl\);/)
 })
+
+test('the embed page keeps clear of the left and right unsafe areas', () => {
+  assert.match(page, /padding-left: env\(safe-area-inset-left, 0px\);/)
+  assert.match(page, /padding-right: env\(safe-area-inset-right, 0px\);/)
+})

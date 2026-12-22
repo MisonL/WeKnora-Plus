@@ -588,3 +588,15 @@ test('registers nothing when visualViewport is unavailable', () => {
     mounted.app.unmount()
   }
 })
+
+test('unmounting drops a queued reveal instead of scrolling after the page is gone', () => {
+  const fake = fakeWindow({ coarse: true })
+  const calls: any[] = []
+  const input = { tagName: 'INPUT', isContentEditable: false, scrollIntoView: (opts: any) => calls.push(opts) }
+  const mounted = mountInset(fake.target)
+  fake.document.activeElement = input
+  fake.emitWindow('focusin', { target: input })
+  mounted.app.unmount()
+  fake.flushRaf()
+  assert.deepEqual(calls, [], 'the owner is gone; the queued frame must not scroll')
+})

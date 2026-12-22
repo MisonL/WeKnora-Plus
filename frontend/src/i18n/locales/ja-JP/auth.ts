@@ -128,6 +128,8 @@ export default {
     forgotResend: '別のアドレスに送信',
     passwordPolicyError: '新しいパスワードがパスワードポリシーを満たしていません',
     tooManyRequests: '試行回数が多すぎます。1 分ほど待ってから再度お試しください。',
+    tooManyRequestsLater: '試行回数が多すぎます。しばらくしてから再度お試しください。',
+    serviceUnavailable: 'サービスが一時的に利用できません。しばらくしてから再度お試しください。',
     loginError: 'ログインに失敗しました。メールアドレスまたはパスワードを確認してください',
     loginErrorRetry: 'ログインに失敗しました。しばらくしてから再試行してください',
     registerError: '登録に失敗しました。しばらくしてから再試行してください',

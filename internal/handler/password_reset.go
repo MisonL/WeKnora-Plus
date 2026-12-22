@@ -34,13 +34,10 @@ const (
 // dropped — the 200 is unchanged, and the user can simply retry.
 var forgotPasswordWorkSlots = make(chan struct{}, 32)
 
-// isTestMailRequest reports whether the caller asked for an operator test
-// mail. The subject is then prefixed so the recipient cannot mistake it for
-// a real transactional message; the request itself stays ordinary.
-func isTestMailRequest(c *gin.Context) bool {
-	value := strings.TrimSpace(c.GetHeader("X-WeKnora-Mail-Test"))
-	return strings.EqualFold(value, "1") || strings.EqualFold(value, "true")
-}
+// forgotPasswordWorkDone, when set, is called after a detached resolution
+// goroutine returns. Tests use it as a completion signal so they can prove
+// a call was skipped without sleeping; production leaves it nil.
+var forgotPasswordWorkDone func()
 
 // PasswordResetHandler serves the public forgot/reset-password flow.
 // Both endpoints are rate-limited by IP at the route layer; the service
@@ -99,8 +96,14 @@ func (h *PasswordResetHandler) ForgotPassword(c *gin.Context) {
 			svc := h.resetSvc
 			base := frontendBaseURLFor(h.configInfo)
 			testMail := isTestMailRequest(c)
+			done := forgotPasswordWorkDone
 			go func() {
 				defer func() { <-forgotPasswordWorkSlots }()
+				defer func() {
+					if done != nil {
+						done()
+					}
+				}()
 				workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forgotPasswordResolveTimeout)
 				defer cancel()
 				if testMail {

@@ -20,6 +20,9 @@ type AuthLoginResponse struct {
 	// gate; ChallengeID identifies the pending code.
 	DeviceVerificationRequired bool   `json:"device_verification_required,omitempty"`
 	ChallengeID                string `json:"challenge_id,omitempty"`
+	// DeviceToken carries the device proof back to a bearer-transport
+	// caller (desktop shell) whose WebView does not persist cookies.
+	DeviceToken string `json:"device_token,omitempty"`
 }
 
 // AuthOIDCCallbackResponse is the HTTP-safe OIDC callback payload shape.
@@ -58,6 +61,7 @@ func NewAuthLoginResponse(resp *types.LoginResponse) *AuthLoginResponse {
 		EmailVerificationRequired:  resp.EmailVerificationRequired,
 		DeviceVerificationRequired: resp.DeviceVerificationRequired,
 		ChallengeID:                resp.ChallengeID,
+		DeviceToken:                resp.DeviceToken,
 	}
 }
 

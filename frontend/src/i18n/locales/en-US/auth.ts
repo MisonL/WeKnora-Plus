@@ -128,6 +128,8 @@ export default {
     forgotResend: 'Send to a different address',
     passwordPolicyError: 'The new password does not meet the password policy.',
     tooManyRequests: 'Too many attempts. Please wait a minute and try again.',
+    tooManyRequestsLater: 'Too many attempts. Please try again later.',
+    serviceUnavailable: 'The service is temporarily unavailable. Please try again later.',
     loginError: 'Login error, please check email or password',
     loginErrorRetry: 'Login error, please try again later',
     registerError: 'Registration error, please try again later',

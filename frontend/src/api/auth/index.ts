@@ -113,6 +113,11 @@ export interface LoginResponse {
   // HTTP status of a failed call, so the view can map 400/503 to localized
   // copy instead of showing the server's English-only message.
   http_status?: number
+  // Server-provided Retry-After, in seconds, for a 429.
+  retry_after?: number
+  // Desktop (bearer transport) device proof returned with a challenge; the
+  // shell keeps no cookies, so verify echoes this instead.
+  device_token?: string
 }
 
 export interface OIDCAuthURLResponse {
@@ -299,6 +304,7 @@ export async function login(data: LoginRequest): Promise<LoginResponse> {
       // This wrapper never throws, so the status has to ride along for the
       // view to map 429/503 onto localized copy.
       http_status: typeof error?.status === 'number' ? error.status : undefined,
+      retry_after: typeof error?.retryAfter === 'number' ? error.retryAfter : undefined,
     }
   }
 }
@@ -306,6 +312,7 @@ export async function login(data: LoginRequest): Promise<LoginResponse> {
 export interface LoginDeviceVerifyRequest {
   challenge_id: string
   code: string
+  device_token?: string
 }
 
 /**
@@ -324,6 +331,7 @@ export async function verifyLoginDevice(data: LoginDeviceVerifyRequest): Promise
       message: sessionCoordinationMessage(error) || error.message || t('error.auth.loginFailed'),
       code: typeof error?.code === 'string' ? error.code : undefined,
       http_status: typeof error?.status === 'number' ? error.status : undefined,
+      retry_after: typeof error?.retryAfter === 'number' ? error.retryAfter : undefined,
     }
   }
 }

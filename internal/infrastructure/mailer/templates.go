@@ -86,17 +86,41 @@ If you did not request this, ignore this email; your password stays unchanged.`,
 		},
 	},
 	TemplateVerificationCode: {
-		"zh": {
+		"zh-CN": {
 			subject: "{{.Brand}} 验证码",
 			body: `你的验证码是：{{.Code}}
 
 {{.ExpiresMinutes}} 分钟内有效。请勿将验证码转发给他人。若非你本人操作，请忽略本邮件。`,
 		},
-		"en": {
+		"zh-TW": {
+			subject: "{{.Brand}} 驗證碼",
+			body: `你的驗證碼是：{{.Code}}
+
+{{.ExpiresMinutes}} 分鐘內有效。請勿將驗證碼轉發給他人。若非你本人操作，請忽略本郵件。`,
+		},
+		"en-US": {
 			subject: "Your {{.Brand}} verification code",
 			body: `Your verification code is: {{.Code}}
 
 It expires in {{.ExpiresMinutes}} minutes. Never share this code. If you did not request it, ignore this email.`,
+		},
+		"ja-JP": {
+			subject: "{{.Brand}} 認証コード",
+			body: `認証コードは次のとおりです：{{.Code}}
+
+{{.ExpiresMinutes}} 分間有効です。認証コードを他の人に転送しないでください。心当たりがない場合は、このメールを無視してください。`,
+		},
+		"ko-KR": {
+			subject: "{{.Brand}} 인증 코드",
+			body: `인증 코드는 다음과 같습니다: {{.Code}}
+
+{{.ExpiresMinutes}}분 동안 유효합니다. 인증 코드를 다른 사람에게 전달하지 마세요. 본인이 요청하지 않았다면 이 이메일을 무시하세요.`,
+		},
+		"ru-RU": {
+			subject: "Код подтверждения {{.Brand}}",
+			body: `Ваш код подтверждения: {{.Code}}
+
+Действует {{.ExpiresMinutes}} минут. Не передавайте код другим. Если вы не запрашивали его, проигнорируйте это письмо.`,
 		},
 	},
 	TemplateRegistrationOTP: {

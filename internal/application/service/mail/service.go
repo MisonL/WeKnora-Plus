@@ -101,6 +101,25 @@ func (s *Service) enabled(ctx context.Context) bool {
 	return s.settings.GetBool(ctx, "mail.enabled", "WEKNORA_MAIL_ENABLED", false)
 }
 
+// Configured reports whether outbound mail can be delivered right now:
+// the enabled switch is on and the selected transport resolves to a valid
+// configuration (including decryptable credentials).
+func (s *Service) Configured(ctx context.Context) bool {
+	if s == nil || s.settings == nil || !s.enabled(ctx) {
+		return false
+	}
+	switch s.transport(ctx) {
+	case TransportSMTP:
+		cfg, err := s.config(ctx)
+		return err == nil && cfg.Validate() == nil
+	case TransportWeCom:
+		cfg, err := s.wecomConfig(ctx)
+		return err == nil && cfg.Validate() == nil
+	default:
+		return false
+	}
+}
+
 // config resolves the SMTP settings (DB > ENV > default) into a mailer
 // config. The password is decrypted here and only lives in memory for the
 // duration of a send.

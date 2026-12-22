@@ -27,10 +27,14 @@ const (
 
 // loginDeviceID reads the long-lived device cookie, minting a fresh id when
 // the caller has none (or a malformed one). The boolean reports whether a new
-// cookie must be written on the response.
+// device id was minted and must be delivered to the caller. A bearer
+// declaration never consults the cookie jar: the desktop shell has no
+// durable cookies and receives the id in the response body instead.
 func loginDeviceID(c *gin.Context) (string, bool) {
-	if value, err := c.Cookie(loginDeviceCookieName); err == nil && isLoginDeviceID(value) {
-		return value, false
+	if !sessioncookie.WantsBearerTransport(c.Request) {
+		if value, err := c.Cookie(loginDeviceCookieName); err == nil && isLoginDeviceID(value) {
+			return value, false
+		}
 	}
 	raw := make([]byte, loginDeviceIDBytes)
 	if _, err := rand.Read(raw); err != nil {
@@ -73,8 +77,10 @@ func loginDeviceHash(id string) string {
 // @Accept       json
 // @Produce      json
 // @Param        request  body      LoginDeviceVerifyRequest  true  "验证参数"
-// @Success      200      {object}  types.LoginResponse
+// @Success      200      {object}  dto.AuthLoginResponse
 // @Failure      400      {object}  errors.AppError  "验证码无效或过期"
+// @Failure      403      {object}  errors.AppError  "邮箱尚未验证"
+// @Failure      429      {object}  errors.AppError  "请求过于频繁"
 // @Failure      503      {object}  errors.AppError  "验证服务不可用"
 // @Router       /auth/login/verify [post]
 func (h *AuthHandler) VerifyLoginDevice(c *gin.Context) {
@@ -94,13 +100,25 @@ func (h *AuthHandler) VerifyLoginDevice(c *gin.Context) {
 		_ = c.Error(errors.NewValidationError("Invalid verification parameters").WithDetails(err.Error()))
 		return
 	}
-	// A caller without the cookie cannot be the device this challenge was
-	// issued to, and minting one here would bind nothing: reject before the
-	// attempt is counted against the challenge.
-	deviceID, fresh := loginDeviceID(c)
-	if deviceID == "" || fresh {
-		_ = c.Error(errors.NewBadRequestError("Verification code is invalid or expired"))
-		return
+	// A caller without the device proof cannot be the device this challenge
+	// was issued to, and minting one here would bind nothing: reject before
+	// the attempt is counted against the challenge. A bearer caller presents
+	// the body token it received with the challenge; everyone else presents
+	// the cookie, and a fresh id means the browser lost it.
+	var deviceID string
+	if sessioncookie.WantsBearerTransport(c.Request) {
+		deviceID = strings.TrimSpace(req.DeviceToken)
+		if !isLoginDeviceID(deviceID) {
+			_ = c.Error(errors.NewBadRequestError("Verification code is invalid or expired"))
+			return
+		}
+	} else {
+		id, fresh := loginDeviceID(c)
+		if id == "" || fresh {
+			_ = c.Error(errors.NewBadRequestError("Verification code is invalid or expired"))
+			return
+		}
+		deviceID = id
 	}
 	userID, err := h.loginVerification.VerifyChallenge(ctx, req.ChallengeID, strings.TrimSpace(req.Code), loginDeviceHash(deviceID))
 	if err != nil {
@@ -124,6 +142,20 @@ func (h *AuthHandler) VerifyLoginDevice(c *gin.Context) {
 	if response == nil || !response.Success {
 		logger.Warnf(ctx, "Login after device verification was refused (ID: %s)", userID)
 		_ = c.Error(errors.NewUnauthorizedError("Login failed"))
+		return
+	}
+	// The mailbox gate applies here exactly as it does to the password
+	// path: a deployment that requires a verified address must not let the
+	// second factor stand in for it. The pair is discarded, never served.
+	if h.verificationSvc != nil && h.verificationSvc.Required(ctx) &&
+		response.User != nil && response.User.EmailVerifiedAt == nil {
+		logger.Warnf(ctx, "Login after device verification blocked, email not verified (ID: %s)", userID)
+		h.discardMintedTokens(ctx, response)
+		c.JSON(http.StatusForbidden, dto.NewAuthLoginResponse(&types.LoginResponse{
+			Success: false,
+			Message: "Email address is not verified",
+			Code:    "email_not_verified",
+		}))
 		return
 	}
 	logger.Infof(ctx, "User logged in after new-device verification (ID: %s)", userID)

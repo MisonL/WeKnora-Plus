@@ -262,6 +262,8 @@ watch(headerTitle, (title) => {
   height: calc(100dvh - var(--app-keyboard-inset, 0px));
   box-sizing: border-box;
   padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
   display: flex;
   flex-direction: column;
   background: var(--td-bg-color-container);

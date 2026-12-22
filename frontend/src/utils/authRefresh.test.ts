@@ -1332,3 +1332,23 @@ test('claiming a generation never rewrites an active marker or resurrects an end
   claimOrAdoptActiveSessionGen()
   assert.equal(store[SESSION_MARKER_KEY], 'ending:1700000000000:3:logout-op', 'a pending logout marker is left untouched')
 })
+
+test('a device-verification challenge is not recorded as a session replacement', async () => {
+  installBrowser()
+  Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true, writable: true })
+  const { readSessionMarker, resetSessionCoordinationForTests, withSessionMutation } =
+    await import('./authSessionCoordination.ts')
+  resetSessionCoordinationForTests()
+  const before = readSessionMarker()
+  const result = await withSessionMutation('replace', async () => ({
+    success: true,
+    device_verification_required: true,
+    challenge_id: 'challenge-1',
+  }))
+  assert.equal(result.success, true)
+  assert.equal(
+    readSessionMarker(),
+    before,
+    'no session was minted, so the shared marker must not advance for other tabs',
+  )
+})

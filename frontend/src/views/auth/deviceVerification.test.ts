@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { isDeviceVerificationCode, maskEmailForHint } from './deviceVerification'
+import { isDeviceVerificationCode, maskEmailForHint, throttledMessageKey } from './deviceVerification'
 
 test('accepts exactly six digits', () => {
   assert.equal(isDeviceVerificationCode('123456'), true)
@@ -22,4 +22,11 @@ test('masks the local part but keeps the domain', () => {
   assert.equal(maskEmailForHint('not-an-email'), 'not-an-email')
   assert.equal(maskEmailForHint(''), '')
   assert.equal(maskEmailForHint(undefined as unknown as string), '')
+})
+
+test('throttled sign-in picks the long-window copy only for hour-scale budgets', () => {
+  assert.equal(throttledMessageKey(undefined), 'auth.tooManyRequests')
+  assert.equal(throttledMessageKey(60), 'auth.tooManyRequests')
+  assert.equal(throttledMessageKey(61), 'auth.tooManyRequestsLater')
+  assert.equal(throttledMessageKey(3600), 'auth.tooManyRequestsLater')
 })

@@ -38,3 +38,29 @@ test('the phone header links also stay below the status bar', () => {
 test('the phone logo stays below the status bar', () => {
   assert.match(phoneStyles, /\.header-logo\s*\{[\s\S]*?top:\s*calc\(env\(safe-area-inset-top, 0px\) \+ 18px\);/)
 })
+
+test('the one-time code fields request a numeric keyboard from the inner input', () => {
+  assert.doesNotMatch(source, /inputmode=/)
+  assert.equal(source.match(/type="tel" autocomplete="one-time-code"/g)?.length, 2)
+})
+
+test('tablet and phone safe-area offsets keep a plain fallback for old webviews', () => {
+  assert.match(tabletStyles, /padding-top:\s*64px;[\s\S]*?padding-top:\s*calc\(env\(safe-area-inset-top, 0px\) \+ 64px\);/)
+  assert.match(tabletStyles, /\.header-logo\s*\{[\s\S]*?top:\s*22px;[\s\S]*?top:\s*calc\(env\(safe-area-inset-top, 0px\) \+ 22px\);/)
+  assert.match(tabletStyles, /\.header-links\s*\{[\s\S]*?top:\s*18px;[\s\S]*?top:\s*calc\(env\(safe-area-inset-top, 0px\) \+ 18px\);/)
+  assert.match(phoneStyles, /\.header-links\s*\{[\s\S]*?top:\s*14px;[\s\S]*?top:\s*calc\(env\(safe-area-inset-top, 0px\) \+ 14px\);/)
+  assert.match(phoneStyles, /\.header-logo\s*\{[\s\S]*?top:\s*18px;[\s\S]*?top:\s*calc\(env\(safe-area-inset-top, 0px\) \+ 18px\);/)
+})
+
+test('the device panel offers registration and carries the bearer device proof', () => {
+  assert.match(source, /class="device-verify__register"[\s\S]*?@click="toggleMode"/)
+  assert.match(source, /v-if="registrationEnabled"[\s\S]*?class="device-verify__register"/)
+  assert.match(source, /\.device-verify__register\s*\{[\s\S]*?min-height:\s*44px;/)
+  assert.match(source, /deviceToken\.value = response\.device_token \|\| ''/)
+  assert.match(source, /device_token: deviceToken\.value/)
+  assert.match(source, /response\.code === 'email_not_verified'[\s\S]*?cancelDeviceVerification\(\)/)
+})
+
+test('throttled sign-in copy follows the server retry-after window', () => {
+  assert.equal(source.match(/throttledMessageKey\(response\.retry_after\)/g)?.length, 2)
+})

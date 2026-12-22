@@ -17,3 +17,15 @@ export function maskEmailForHint(email: string): string {
   if (at <= 0) return trimmed
   return `${trimmed.slice(0, 1)}***${trimmed.slice(at)}`
 }
+
+/**
+ * Copy for a 429 from the sign-in endpoints. The per-IP bucket is a minute
+ * bucket, while the account-wide new-device budget answers with Retry-After
+ * set to the whole rolling hour; telling that user to wait a minute would
+ * send them straight back into a refusal.
+ */
+export function throttledMessageKey(retryAfterSeconds?: number): string {
+  return typeof retryAfterSeconds === 'number' && retryAfterSeconds > 60
+    ? 'auth.tooManyRequestsLater'
+    : 'auth.tooManyRequests'
+}

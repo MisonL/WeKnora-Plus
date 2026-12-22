@@ -181,8 +181,13 @@ func (s *fakeLoginVerificationSettings) GetBoolStrict(_ context.Context, key str
 
 type recordingMailService struct {
 	interfaces.MailService
-	messages []interfaces.MailMessage
-	err      error
+	messages   []interfaces.MailMessage
+	err        error
+	configured bool
+}
+
+func (m *recordingMailService) Configured(_ context.Context) bool {
+	return m.configured
 }
 
 func (m *recordingMailService) EnqueueAsync(_ context.Context, msg interfaces.MailMessage) error {
@@ -222,7 +227,7 @@ func newLoginVerificationForTest(
 
 func TestPrepareChallengeDisabledIssuesNothing(t *testing.T) {
 	repo := newFakeLoginVerificationRepo()
-	mail := &recordingMailService{}
+	mail := &recordingMailService{configured: true}
 	svc := newLoginVerificationForTest(repo, mail, mailReadySettings(false))
 
 	challengeID, required, err := svc.PrepareChallenge(context.Background(), "user-1", "a@example.com", "device-1")
@@ -237,7 +242,7 @@ func TestPrepareChallengeDisabledIssuesNothing(t *testing.T) {
 func TestPrepareChallengeTrustedDeviceSkipsChallenge(t *testing.T) {
 	repo := newFakeLoginVerificationRepo()
 	repo.trusted[repo.key("user-1", "device-1")] = true
-	mail := &recordingMailService{}
+	mail := &recordingMailService{configured: true}
 	svc := newLoginVerificationForTest(repo, mail, mailReadySettings(true))
 
 	challengeID, required, err := svc.PrepareChallenge(context.Background(), "user-1", "a@example.com", "device-1")
@@ -253,10 +258,8 @@ func TestPrepareChallengeTrustedDeviceSkipsChallenge(t *testing.T) {
 func TestPrepareChallengeTrustedDeviceIgnoresMailOutage(t *testing.T) {
 	repo := newFakeLoginVerificationRepo()
 	repo.trusted[repo.key("user-1", "device-1")] = true
-	mail := &recordingMailService{}
-	settings := mailReadySettings(true)
-	settings.bools["mail.enabled"] = false
-	svc := newLoginVerificationForTest(repo, mail, settings)
+	mail := &recordingMailService{configured: false}
+	svc := newLoginVerificationForTest(repo, mail, mailReadySettings(true))
 
 	challengeID, required, err := svc.PrepareChallenge(context.Background(), "user-1", "a@example.com", "device-1")
 
@@ -268,7 +271,7 @@ func TestPrepareChallengeTrustedDeviceIgnoresMailOutage(t *testing.T) {
 
 func TestPrepareChallengeRefusesAfterAttemptBudgetSpent(t *testing.T) {
 	repo := newFakeLoginVerificationRepo()
-	mail := &recordingMailService{}
+	mail := &recordingMailService{configured: true}
 	svc := newLoginVerificationForTest(repo, mail, mailReadySettings(true))
 	ctx := context.Background()
 
@@ -293,7 +296,7 @@ func TestPrepareChallengeRefusesAfterAttemptBudgetSpent(t *testing.T) {
 
 func TestPrepareChallengeBudgetSurvivesChallengeExpiry(t *testing.T) {
 	repo := newFakeLoginVerificationRepo()
-	mail := &recordingMailService{}
+	mail := &recordingMailService{configured: true}
 	svc := newLoginVerificationForTest(repo, mail, mailReadySettings(true))
 	ctx := context.Background()
 	base := time.Unix(1_800_000_000, 0)
@@ -322,7 +325,7 @@ func TestPrepareChallengeBudgetSurvivesChallengeExpiry(t *testing.T) {
 
 func TestPrepareChallengeRefusesAfterIssueBudgetSpent(t *testing.T) {
 	repo := newFakeLoginVerificationRepo()
-	mail := &recordingMailService{}
+	mail := &recordingMailService{configured: true}
 	svc := newLoginVerificationForTest(repo, mail, mailReadySettings(true))
 	ctx := context.Background()
 
@@ -339,7 +342,7 @@ func TestPrepareChallengeRefusesAfterIssueBudgetSpent(t *testing.T) {
 
 func TestPrepareChallengeSendsSealedCode(t *testing.T) {
 	repo := newFakeLoginVerificationRepo()
-	mail := &recordingMailService{}
+	mail := &recordingMailService{configured: true}
 	svc := newLoginVerificationForTest(repo, mail, mailReadySettings(true))
 
 	challengeID, required, err := svc.PrepareChallenge(context.Background(), "user-1", "a@example.com", "device-1")
@@ -364,10 +367,8 @@ func TestPrepareChallengeSendsSealedCode(t *testing.T) {
 
 func TestPrepareChallengeFailsClosedWithoutMail(t *testing.T) {
 	repo := newFakeLoginVerificationRepo()
-	mail := &recordingMailService{}
-	settings := mailReadySettings(true)
-	settings.bools["mail.enabled"] = false
-	svc := newLoginVerificationForTest(repo, mail, settings)
+	mail := &recordingMailService{configured: false}
+	svc := newLoginVerificationForTest(repo, mail, mailReadySettings(true))
 
 	_, required, err := svc.PrepareChallenge(context.Background(), "user-1", "a@example.com", "device-1")
 
@@ -378,7 +379,7 @@ func TestPrepareChallengeFailsClosedWithoutMail(t *testing.T) {
 
 func TestPrepareChallengeFailsClosedOnSettingsError(t *testing.T) {
 	repo := newFakeLoginVerificationRepo()
-	mail := &recordingMailService{}
+	mail := &recordingMailService{configured: true}
 	settings := mailReadySettings(true)
 	settings.strictErr = errors.New("settings backend down")
 	svc := newLoginVerificationForTest(repo, mail, settings)
@@ -403,7 +404,7 @@ func TestPrepareChallengeQueueFailureRetiresChallenge(t *testing.T) {
 
 func TestVerifyChallengeConsumesAndTrustsDevice(t *testing.T) {
 	repo := newFakeLoginVerificationRepo()
-	mail := &recordingMailService{}
+	mail := &recordingMailService{configured: true}
 	svc := newLoginVerificationForTest(repo, mail, mailReadySettings(true))
 	ctx := context.Background()
 
@@ -429,7 +430,7 @@ func TestVerifyChallengeConsumesAndTrustsDevice(t *testing.T) {
 
 func TestVerifyChallengeRejectsWrongCodeAndBurnsAfterLimit(t *testing.T) {
 	repo := newFakeLoginVerificationRepo()
-	mail := &recordingMailService{}
+	mail := &recordingMailService{configured: true}
 	svc := newLoginVerificationForTest(repo, mail, mailReadySettings(true))
 	ctx := context.Background()
 
@@ -454,7 +455,7 @@ func TestVerifyChallengeRejectsWrongCodeAndBurnsAfterLimit(t *testing.T) {
 
 func TestVerifyChallengeRejectsOtherDevice(t *testing.T) {
 	repo := newFakeLoginVerificationRepo()
-	mail := &recordingMailService{}
+	mail := &recordingMailService{configured: true}
 	svc := newLoginVerificationForTest(repo, mail, mailReadySettings(true))
 	ctx := context.Background()
 
@@ -471,7 +472,7 @@ func TestVerifyChallengeRejectsOtherDevice(t *testing.T) {
 
 func TestVerifyChallengeRejectsExpired(t *testing.T) {
 	repo := newFakeLoginVerificationRepo()
-	mail := &recordingMailService{}
+	mail := &recordingMailService{configured: true}
 	svc := newLoginVerificationForTest(repo, mail, mailReadySettings(true))
 	ctx := context.Background()
 
@@ -488,7 +489,7 @@ func TestVerifyChallengeRejectsExpired(t *testing.T) {
 
 func TestVerifyChallengeUnknownID(t *testing.T) {
 	repo := newFakeLoginVerificationRepo()
-	svc := newLoginVerificationForTest(repo, &recordingMailService{}, mailReadySettings(true))
+	svc := newLoginVerificationForTest(repo, &recordingMailService{configured: true}, mailReadySettings(true))
 
 	_, err := svc.VerifyChallenge(context.Background(), "does-not-exist", "123456", "device-1")
 
@@ -497,7 +498,7 @@ func TestVerifyChallengeUnknownID(t *testing.T) {
 
 func TestVerifyChallengeRejectsOverlongCode(t *testing.T) {
 	repo := newFakeLoginVerificationRepo()
-	mail := &recordingMailService{}
+	mail := &recordingMailService{configured: true}
 	svc := newLoginVerificationForTest(repo, mail, mailReadySettings(true))
 	ctx := context.Background()
 
@@ -508,4 +509,58 @@ func TestVerifyChallengeRejectsOverlongCode(t *testing.T) {
 	_, err = svc.VerifyChallenge(ctx, challengeID, code+"00", "device-1")
 
 	assert.ErrorIs(t, err, ErrInvalidLoginVerification)
+}
+
+func TestPrepareChallengeDisabledSkipsWithoutDependencies(t *testing.T) {
+	svc := NewLoginVerificationService(nil, nil, mailReadySettings(false)).(*loginVerificationService)
+
+	challengeID, required, err := svc.PrepareChallenge(context.Background(), "user-1", "a@example.com", "device-1")
+
+	require.NoError(t, err, "a deployment that never enabled the gate must not fail sign-in for missing mail wiring")
+	assert.False(t, required)
+	assert.Empty(t, challengeID)
+}
+
+func TestPrepareChallengeEnabledWithoutDependenciesIsUnavailable(t *testing.T) {
+	svc := NewLoginVerificationService(nil, nil, mailReadySettings(true)).(*loginVerificationService)
+
+	_, _, err := svc.PrepareChallenge(context.Background(), "user-1", "a@example.com", "device-1")
+
+	assert.ErrorIs(t, err, ErrLoginVerificationUnavailable)
+}
+
+func TestVerifyChallengeRejectsCodeAfterGateIsDisabled(t *testing.T) {
+	repo := newFakeLoginVerificationRepo()
+	mail := &recordingMailService{configured: true}
+	settings := mailReadySettings(true)
+	svc := newLoginVerificationForTest(repo, mail, settings)
+	ctx := context.Background()
+
+	challengeID, _, err := svc.PrepareChallenge(ctx, "user-1", "a@example.com", "device-1")
+	require.NoError(t, err)
+	code := mail.messages[0].Vars["Code"]
+
+	settings.enabled = false
+	_, err = svc.VerifyChallenge(ctx, challengeID, code, "device-1")
+
+	assert.ErrorIs(t, err, ErrInvalidLoginVerification, "turning the switch off retires pending codes")
+	assert.False(t, repo.trusted[repo.key("user-1", "device-1")], "a retired code must not trust the device")
+}
+
+func TestVerifyChallengeFailsClosedOnSettingsError(t *testing.T) {
+	repo := newFakeLoginVerificationRepo()
+	mail := &recordingMailService{configured: true}
+	settings := mailReadySettings(true)
+	svc := newLoginVerificationForTest(repo, mail, settings)
+	ctx := context.Background()
+
+	challengeID, _, err := svc.PrepareChallenge(ctx, "user-1", "a@example.com", "device-1")
+	require.NoError(t, err)
+	code := mail.messages[0].Vars["Code"]
+
+	settings.strictErr = errors.New("settings backend down")
+	_, err = svc.VerifyChallenge(ctx, challengeID, code, "device-1")
+
+	assert.ErrorIs(t, err, ErrLoginVerificationUnavailable, "a settings outage must not let an old challenge through")
+	assert.False(t, repo.trusted[repo.key("user-1", "device-1")])
 }

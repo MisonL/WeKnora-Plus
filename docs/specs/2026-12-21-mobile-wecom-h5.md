@@ -53,7 +53,8 @@
 - `EmbedPage`：高度按回退顺序写三条声明：`100vh` →
   `calc(100vh - var(--app-keyboard-inset, 0px))` →
   `calc(100dvh - var(--app-keyboard-inset, 0px))`；不支持 `dvh` 的旧内核仍可用
-  `vh` 版本保留键盘 inset，不会退化为纯 `100vh`。顶部加 `env(safe-area-inset-top)`。
+  `vh` 版本保留键盘 inset，不会退化为纯 `100vh`。安全区补齐顶部与横屏左右两侧：
+  `padding-top/right/left: env(safe-area-inset-*)`。
 - `EmbedInputField` 的 textarea 直接用 `var(--app-text-xl)`（16px）。
 - `EmbedChatCore` 输入区底部为 `max(16px, calc(env(safe-area-inset-bottom, 0px) - var(--app-keyboard-inset, 0px)))`；同样避免键盘 inset 与底部安全区被重复扣除。
   平台壳内的会话输入区 `.chat_composer` 用同一条扣减式（`.main` 高度已减去键盘 inset，
@@ -74,7 +75,9 @@
   `padding-top` 为 `calc(env + 64px)`、`padding-bottom` 为
   `env(safe-area-inset-bottom)`；`.header-logo` 为 `calc(env + 22px)`、
   `.header-links` 为 `calc(env + 18px)`；480px 断点下 `.header-logo` 为
-  `calc(env + 18px)`、`.header-links` 为 `calc(env + 14px)`。
+  `calc(env + 18px)`、`.header-links` 为 `calc(env + 14px)`。每条 `calc(env(...))`
+  之前都保留一条纯像素回退声明（`64px` / `22px` / `18px` / `14px`），不支持
+  `env()` 的旧内核拿到的是原值而不是失效的整条声明。
 
 ### 键盘遮挡（`src/composables/keyboardInset.ts`）
 
@@ -112,6 +115,7 @@
 ### 触控目标
 
 - 登录页 `@media (max-width: 480px)` 的头部图标链接改为最小 44×44。
+- 新设备验证码面板新增「首次使用？创建账户」入口（仅注册开启时显示），与「返回密码登录」同为 44px 最小高度。验证码输入框用 `type="tel" autocomplete="one-time-code"`（TDesign 不向内部 `<input>` 透传 `inputmode`）。
 
 ### 测试基线附带修复
 
@@ -140,11 +144,11 @@
 
 ## 验证
 
-- 定向测试（最终树，2026-12-22）：`npx tsx --test` 跑四个移动端测试文件，51 tests / 51 pass，退出码 0。
-  - `keyboardInset.test.ts` 30 项（纯函数边界、zoom 换算、焦点门控与 focusout 归零、失焦后 resize 不复现、控件间切焦点、挂载时已聚焦与 shadowRoot 下钻、shadow DOM composedPath 取真实元素、指针类型挂载后变化、键盘已开时聚焦当帧滚、键盘晚于 focusin 时再滚一次、键盘收起后再弹仍会滚一次、完全不报视口变化的触屏仍能滚、失焦后作废已排队滚动、一帧内切走的字段不滚、调度后被移除的字段不滚、反序 blur 不清掉新字段、监听注册与清理、宿主/全局/同步三条 rAF 路径、桌面不滚动）。
+- 定向测试（最终树，2026-12-22 评审修复后）：`npx tsx --test` 跑四个移动端测试文件，57 tests / 57 pass，退出码 0。
+  - `keyboardInset.test.ts` 31 项（评审修复新增：卸载后丢弃已排队的 rAF 滚动且复位焦点状态；纯函数边界、zoom 换算、焦点门控与 focusout 归零、失焦后 resize 不复现、控件间切焦点、挂载时已聚焦与 shadowRoot 下钻、shadow DOM composedPath 取真实元素、指针类型挂载后变化、键盘已开时聚焦当帧滚、键盘晚于 focusin 时再滚一次、键盘收起后再弹仍会滚一次、完全不报视口变化的触屏仍能滚、失焦后作废已排队滚动、一帧内切走的字段不滚、调度后被移除的字段不滚、反序 blur 不清掉新字段、监听注册与清理、宿主/全局/同步三条 rAF 路径、桌面不滚动）。
   - `mobileBaseline.test.mjs` 11 项（embed 入口开 cover 而主入口不开、基线样式低优先级选择器与 wiki 例外的 `!important`、16px 阈值的 token 实值、两个入口的 import 顺序、平台壳安全区与键盘 inset 不重复扣除、会话输入区扣减式、浮层 vh→dvh 回退、助手面板底部安全区与高度扣减、上传面板窄屏安全区与 dvh 高度）。
-  - `embedMobile.test.mjs` 4 项（dvh 回退顺序、嵌入入口基线、输入区安全区、16px 输入框）。
-  - `Login.mobile.test.mjs` 6 项（断点样式、calc 安全区、底部安全区与 44px 触控目标）。
+  - `embedMobile.test.mjs` 5 项（dvh 回退顺序、嵌入入口基线、输入区安全区、16px 输入框、横屏左右安全区）。
+  - `Login.mobile.test.mjs` 10 项（断点样式、calc 安全区与其纯像素回退、底部安全区、44px 触控目标、验证码输入 `type=tel` 且不带 `inputmode`、验证码面板注册入口与设备凭据回传、429 文案按 Retry-After 选择）。
 - 先红后绿与故障注入（都是实测，不是推断）：
   - 「键盘晚于 focusin 时仍要再滚一次」「一帧内切走的字段不能被滚」两条用例在改实现前先跑为红
     （27 项中恰好这 2 条 fail、其余 25 绿），把单一闩拆成两个触发点并加元素身份检查后转绿；

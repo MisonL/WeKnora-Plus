@@ -61,6 +61,13 @@ type MailService interface {
 	// disabled it is a silent no-op so business flows never fail because
 	// of mail configuration.
 	EnqueueAsync(ctx context.Context, msg MailMessage) error
+	// Configured reports whether a message could actually be delivered
+	// right now: the enabled switch is on and the selected transport
+	// resolves to a valid configuration. Flows that must fail closed
+	// when mail is required check this instead of reading settings fields
+	// themselves, so a half-filled or unknown transport counts as
+	// unavailable up front rather than failing every delivery later.
+	Configured(ctx context.Context) bool
 	// Status returns the latest delivery state for the settings page.
 	Status() MailStatus
 	// HandleSend is the asynq task handler for types.TypeMailSend.

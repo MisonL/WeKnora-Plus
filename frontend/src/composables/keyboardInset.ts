@@ -210,6 +210,11 @@ export function useKeyboardInset(
     viewport.removeEventListener('scroll', update)
     target.removeEventListener('focusin', focusIn)
     target.removeEventListener('focusout', focusOut)
+    // A reveal queued for the next frame must not scroll after the owner is
+    // gone; clearing the focus state makes the queued callback a no-op.
+    editableHasFocus = false
+    focusedField = null
+    revealedInLastUpdate = false
   })
 
   return inset

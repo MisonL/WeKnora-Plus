@@ -382,8 +382,11 @@ func (h *AuthHandler) Register(c *gin.Context) {
 // @Accept       json
 // @Produce      json
 // @Param        request  body      types.LoginRequest  true  "登录请求参数"
-// @Success      200      {object}  types.LoginResponse
+// @Success      200      {object}  dto.AuthLoginResponse
 // @Failure      401      {object}  errors.AppError  "认证失败"
+// @Failure      403      {object}  errors.AppError  "邮箱尚未验证"
+// @Failure      429      {object}  errors.AppError  "请求过于频繁"
+// @Failure      503      {object}  errors.AppError  "验证服务不可用"
 // @Router       /auth/login [post]
 func (h *AuthHandler) Login(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -477,10 +480,18 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		}
 		if required {
 			h.discardMintedTokens(ctx, response)
+			deviceToken := ""
 			if fresh {
-				// Written only when the check actually applies, so the cookie
-				// is not introduced to accounts that never opted in.
-				setLoginDeviceCookie(c, deviceID)
+				if sessioncookie.WantsBearerTransport(c.Request) {
+					// The desktop shell keeps no durable cookies, so the
+					// device proof travels in the body and comes back on the
+					// verify call. Nothing is planted in its cookie jar.
+					deviceToken = deviceID
+				} else {
+					// Written only when the check actually applies, so the
+					// cookie is not introduced to accounts that never opted in.
+					setLoginDeviceCookie(c, deviceID)
+				}
 			}
 			logger.Infof(ctx, "Login needs new-device verification (ID: %s)", response.User.ID)
 			c.JSON(http.StatusOK, dto.NewAuthLoginResponse(&types.LoginResponse{
@@ -488,6 +499,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 				Message:                    "Device verification required",
 				DeviceVerificationRequired: true,
 				ChallengeID:                challengeID,
+				DeviceToken:                deviceToken,
 				Memberships:                []types.Membership{},
 			}))
 			return

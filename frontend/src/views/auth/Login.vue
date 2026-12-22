@@ -218,7 +218,7 @@
                 <span class="sr-only">{{ $t('auth.deviceCodeLabel') }}</span>
                 <t-input ref="deviceCodeInput" v-model="deviceCode" class="device-verify__code"
                   :placeholder="$t('auth.deviceCodePlaceholder')"
-                  inputmode="numeric" autocomplete="one-time-code" :maxlength="6" size="large"
+                  type="tel" autocomplete="one-time-code" :maxlength="6" size="large"
                   :disabled="deviceVerifying" @enter="handleVerifyDevice" @input="deviceVerifyError = ''" />
               </label>
               <div v-if="deviceVerifyError" role="alert" aria-live="assertive">
@@ -232,6 +232,10 @@
               <t-button theme="default" variant="text" size="large" block class="device-verify__back"
                 :disabled="deviceVerifying" @click="cancelDeviceVerification">
                 {{ $t('auth.deviceBackToSignIn') }}
+              </t-button>
+              <t-button v-if="registrationEnabled" theme="primary" variant="text" size="large" block
+                class="device-verify__register" :disabled="deviceVerifying" @click="toggleMode">
+                {{ $t('auth.firstTime') }} {{ $t('auth.createAccount') }}
               </t-button>
             </div>
 
@@ -347,7 +351,7 @@
               <t-form-item v-if="registrationOTPRequired" :label="$t('auth.registrationCodeLabel')" name="otp">
                 <div class="registration-code-control">
                   <t-input v-model="registerData.otp" :placeholder="$t('auth.registrationCodePlaceholder')"
-                    inputmode="numeric" autocomplete="one-time-code" :maxlength="6" size="large" :disabled="loading" />
+                    type="tel" autocomplete="one-time-code" :maxlength="6" size="large" :disabled="loading" />
                   <t-button type="button" theme="primary" variant="outline" size="large"
                     :loading="registrationCodeSending"
                     :disabled="loading || registrationCodeSending || registrationCodeButtonCoolingDown"
@@ -414,7 +418,7 @@ import { MessagePlugin } from 'tdesign-vue-next'
 import { useRoleLabel } from '@/composables/useRoleLabel'
 import { notifyLoginSuccess } from '@/utils/loginNotify'
 import { canRegister, emailDomainAllowed } from './registrationPolicy'
-import { isDeviceVerificationCode, maskEmailForHint } from './deviceVerification'
+import { isDeviceVerificationCode, maskEmailForHint, throttledMessageKey } from './deviceVerification'
 import { newPasswordRules } from '@/utils/passwordPolicy'
 import { registrationCodeCooldownSeconds } from '@/utils/registrationCodeCooldown'
 import { Swiper, SwiperSlide } from 'swiper/vue'
@@ -516,9 +520,11 @@ let registrationCodeCooldownDeadline = 0
 const emailNotVerified = ref(false)
 const resendLoading = ref(false)
 // Non-empty while a password sign-in waits for the new-device code. Holds the
-// challenge id the verify endpoint redeems; the device binding lives in the
-// HttpOnly cookie the login response set.
+// challenge id the verify endpoint redeems; the device binding is the
+// HttpOnly cookie the login response set, or the device token returned in
+// the body for bearer transport (desktop shell).
 const deviceChallengeId = ref('')
+const deviceToken = ref('')
 const deviceCode = ref('')
 const deviceCodeInput = ref<{ focus?: () => void } | null>(null)
 const deviceVerifying = ref(false)
@@ -893,6 +899,7 @@ const handleLogin = async () => {
           return
         }
         deviceChallengeId.value = response.challenge_id
+        deviceToken.value = response.device_token || ''
         deviceCode.value = ''
         deviceVerifyError.value = ''
         await nextTick()
@@ -906,9 +913,9 @@ const handleLogin = async () => {
       emailNotVerified.value = true
       MessagePlugin.warning(response.message || t('auth.emailNotVerified'))
     } else if (response.http_status === 503) {
-      MessagePlugin.error(t('auth.deviceVerifyUnavailable'))
+      MessagePlugin.error(t('auth.serviceUnavailable'))
     } else if (response.http_status === 429) {
-      MessagePlugin.error(t('auth.tooManyRequests'))
+      MessagePlugin.error(t(throttledMessageKey(response.retry_after)))
     } else {
       MessagePlugin.error(response.message || t('auth.loginError'))
     }
@@ -938,14 +945,26 @@ const handleVerifyDevice = async () => {
   deviceVerifying.value = true
   deviceVerifyError.value = ''
   try {
-    const response = await verifyLoginDevice({ challenge_id: deviceChallengeId.value, code })
+    const response = await verifyLoginDevice({
+      challenge_id: deviceChallengeId.value,
+      code,
+      ...(deviceToken.value ? { device_token: deviceToken.value } : {}),
+    })
     if (!response.success) {
+      if (response.code === 'email_not_verified') {
+        // The deployment turned on the mailbox gate while the challenge was
+        // pending; fall back to the form with its resend banner.
+        cancelDeviceVerification()
+        emailNotVerified.value = true
+        MessagePlugin.warning(response.message || t('auth.emailNotVerified'))
+        return
+      }
       // The server's own copy is English-only; the 400/503 branches use the
       // localized text so the panel stays readable in every UI language.
       if (response.http_status === 503) {
         deviceVerifyError.value = t('auth.deviceVerifyUnavailable')
       } else if (response.http_status === 429) {
-        deviceVerifyError.value = t('auth.tooManyRequests')
+        deviceVerifyError.value = t(throttledMessageKey(response.retry_after))
       } else if (typeof response.http_status === 'number' && response.http_status >= 500) {
         deviceVerifyError.value = t('auth.deviceVerifyUnavailable')
       } else if (typeof response.http_status === 'number') {
@@ -964,6 +983,7 @@ const handleVerifyDevice = async () => {
     // dropped back to a password form with no explanation.
     await finishLogin(response)
     deviceChallengeId.value = ''
+    deviceToken.value = ''
   } catch (error: any) {
     deviceVerifyError.value = error?.status === 503
       ? t('auth.deviceVerifyUnavailable')
@@ -977,6 +997,7 @@ const handleVerifyDevice = async () => {
 // challenge stays live until it expires; the next sign-in retires it anyway.
 const cancelDeviceVerification = () => {
   deviceChallengeId.value = ''
+  deviceToken.value = ''
   deviceCode.value = ''
   deviceVerifyError.value = ''
 }
@@ -2035,6 +2056,7 @@ onMounted(async () => {
     flex-direction: column;
     /* 预留顶部安全区，iOS 独立 Web App 状态栏下内容不被遮挡；
        用 calc 相加，保留原偏移而不是用安全区替换它 */
+    padding-top: 64px;
     padding-top: calc(env(safe-area-inset-top, 0px) + 64px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
     box-sizing: border-box;
@@ -2059,6 +2081,7 @@ onMounted(async () => {
   }
 
   .header-logo {
+    top: 22px;
     top: calc(env(safe-area-inset-top, 0px) + 22px);
     left: 30px;
 
@@ -2087,6 +2110,7 @@ onMounted(async () => {
   }
 
   .header-links {
+    top: 18px;
     top: calc(env(safe-area-inset-top, 0px) + 18px);
     right: 18px;
     gap: 8px;
@@ -2120,6 +2144,7 @@ onMounted(async () => {
   }
 
   .header-logo {
+    top: 18px;
     top: calc(env(safe-area-inset-top, 0px) + 18px);
     left: 20px;
 
@@ -2142,6 +2167,7 @@ onMounted(async () => {
   }
 
   .header-links {
+    top: 14px;
     top: calc(env(safe-area-inset-top, 0px) + 14px);
     right: 14px;
     gap: 6px;
@@ -2263,6 +2289,10 @@ onMounted(async () => {
 
 .device-verify__back {
   color: var(--td-text-color-secondary);
+  min-height: 44px;
+}
+
+.device-verify__register {
   min-height: 44px;
 }
 

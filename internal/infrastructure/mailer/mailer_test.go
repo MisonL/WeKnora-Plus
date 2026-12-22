@@ -556,6 +556,34 @@ func TestRenderTemplates(t *testing.T) {
 	}
 }
 
+func TestVerificationCodeTemplateCoversSixLocales(t *testing.T) {
+	cases := []struct {
+		locale string
+		marker string
+	}{
+		{"zh-CN", "验证码"},
+		{"zh-TW", "驗證碼"},
+		{"en-US", "verification code"},
+		{"ja-JP", "認証コード"},
+		{"ko-KR", "인증 코드"},
+		{"ru-RU", "Код подтверждения"},
+	}
+	for _, tc := range cases {
+		subject, body, err := Render(TemplateVerificationCode, tc.locale, map[string]string{
+			"Code": "123456", "ExpiresMinutes": "10",
+		})
+		if err != nil {
+			t.Fatalf("render %s: %v", tc.locale, err)
+		}
+		if !strings.Contains(subject, tc.marker) {
+			t.Fatalf("%s subject %q does not contain %q", tc.locale, subject, tc.marker)
+		}
+		if !strings.Contains(body, "123456") || !strings.Contains(body, "10") {
+			t.Fatalf("%s body missing code or expiry: %q", tc.locale, body)
+		}
+	}
+}
+
 // A template variable containing a line break would inject headers into
 // the subject; Render must reject it so the queue treats it as a bad
 // payload instead of retrying a send that can never succeed.

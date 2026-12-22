@@ -21,16 +21,21 @@ type RefreshTokenResponse struct {
 
 // GetAuthConfigResponse is the JSON body written by this handler.
 type GetAuthConfigResponse struct {
-	Success                bool   `json:"success" example:"true"`
-	RegistrationMode       string `json:"registration_mode"`
-	ComplexPasswordEnabled bool   `json:"complex_password_enabled"`
-	RegistrationOTP        bool   `json:"registration_otp"`
+	Success                bool     `json:"success" example:"true"`
+	RegistrationMode       string   `json:"registration_mode"`
+	ComplexPasswordEnabled bool     `json:"complex_password_enabled"`
+	MailEnabled            bool     `json:"mail_enabled"`
+	RegistrationOTP        bool     `json:"registration_otp"`
+	AllowedEmailDomains    []string `json:"allowed_email_domains"`
 }
 
 // LoginDeviceVerifyRequest is the body of POST /auth/login/verify.
 type LoginDeviceVerifyRequest struct {
 	ChallengeID string `json:"challenge_id" binding:"required" example:"8f14e45f-ea3b-4b9d-9a55-0e1f2c3d4e5f"`
 	Code        string `json:"code" binding:"required" example:"123456"`
+	// DeviceToken is required only when the caller declared bearer
+	// transport (desktop shell); browser callers present the device cookie.
+	DeviceToken string `json:"device_token,omitempty"`
 }
 
 // ValidateTokenResponse is the JSON body written by this handler.

@@ -228,17 +228,30 @@ func TestResetPasswordMapsPolicyViolation(t *testing.T) {
 // link a mail client could open. The request must stay indistinguishable
 // (200) but no token row or mail may be produced.
 func TestForgotPasswordSkipsWhenBaseIsNotAbsolute(t *testing.T) {
-	t.Setenv("FRONTEND_BASE_URL", "")
-	svc := &fakeResetSvc{}
-	rec := postResetJSON(newResetPwRouter(svc), "/auth/forgot-password", `{"email":"u@example.com"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status: %d body=%s", rec.Code, rec.Body.String())
-	}
-	time.Sleep(150 * time.Millisecond)
-	svc.mu.Lock()
-	defer svc.mu.Unlock()
-	if svc.reqEmail != "" {
-		t.Fatalf("a relative base must not reach the service: %q", svc.reqEmail)
+	for _, base := range []string{"", "/relative", "ftp://portal.example.com"} {
+		t.Run("base="+base, func(t *testing.T) {
+			t.Setenv("FRONTEND_BASE_URL", base)
+			done := make(chan struct{})
+			prev := forgotPasswordWorkDone
+			forgotPasswordWorkDone = func() { close(done) }
+			t.Cleanup(func() { forgotPasswordWorkDone = prev })
+
+			svc := &fakeResetSvc{}
+			rec := postResetJSON(newResetPwRouter(svc), "/auth/forgot-password", `{"email":"u@example.com"}`)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status: %d body=%s", rec.Code, rec.Body.String())
+			}
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("the detached resolution goroutine never finished")
+			}
+			svc.mu.Lock()
+			defer svc.mu.Unlock()
+			if svc.reqEmail != "" {
+				t.Fatalf("a non-http(s) base must not reach the service: %q", svc.reqEmail)
+			}
+		})
 	}
 }
 

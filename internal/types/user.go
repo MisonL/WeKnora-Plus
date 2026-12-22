@@ -342,6 +342,11 @@ type LoginResponse struct {
 	DeviceVerificationRequired bool `json:"device_verification_required,omitempty"`
 	// ChallengeID identifies the pending new-device challenge.
 	ChallengeID string `json:"challenge_id,omitempty"`
+	// DeviceToken is the pending challenge's device proof for a caller that
+	// declared bearer transport (the desktop shell). Those clients keep no
+	// cookie jar, so they echo this value in POST /auth/login/verify instead
+	// of presenting a cookie. Empty for every other transport.
+	DeviceToken string `json:"device_token,omitempty"`
 }
 
 // RegisterResponse represents a registration response
