@@ -2218,7 +2218,9 @@ onBeforeRouteUpdate((to, from, next) => {
     left: 0;
     right: var(--chat-scrollbar-gutter, 0px);
     z-index: 12;
-    padding: 16px 0 max(8px, env(safe-area-inset-bottom));
+    // The shell already takes the keyboard height away from .main, so the
+    // bottom safe area must not be added on top of it.
+    padding: 16px 0 max(8px, calc(env(safe-area-inset-bottom, 0px) - var(--app-keyboard-inset, 0px)));
     background: var(--td-bg-color-container);
 }
 

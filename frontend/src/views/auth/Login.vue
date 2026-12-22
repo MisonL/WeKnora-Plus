@@ -2033,7 +2033,10 @@ onMounted(async () => {
 @media (max-width: 768px) {
   .login-layout {
     flex-direction: column;
-    padding-top: 64px;
+    /* 预留顶部安全区，iOS 独立 Web App 状态栏下内容不被遮挡；
+       用 calc 相加，保留原偏移而不是用安全区替换它 */
+    padding-top: calc(env(safe-area-inset-top, 0px) + 64px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     box-sizing: border-box;
   }
 
@@ -2056,7 +2059,7 @@ onMounted(async () => {
   }
 
   .header-logo {
-    top: 22px;
+    top: calc(env(safe-area-inset-top, 0px) + 22px);
     left: 30px;
 
     .logo-image {
@@ -2084,7 +2087,7 @@ onMounted(async () => {
   }
 
   .header-links {
-    top: 18px;
+    top: calc(env(safe-area-inset-top, 0px) + 18px);
     right: 18px;
     gap: 8px;
 
@@ -2117,7 +2120,7 @@ onMounted(async () => {
   }
 
   .header-logo {
-    top: 18px;
+    top: calc(env(safe-area-inset-top, 0px) + 18px);
     left: 20px;
 
     .logo-image {
@@ -2139,7 +2142,7 @@ onMounted(async () => {
   }
 
   .header-links {
-    top: 14px;
+    top: calc(env(safe-area-inset-top, 0px) + 14px);
     right: 14px;
     gap: 6px;
     flex-wrap: wrap;
@@ -2149,6 +2152,11 @@ onMounted(async () => {
     }
 
     .header-link {
+      /* 触控目标下限 44px，避免图标在手机上难以点中 */
+      box-sizing: border-box;
+      min-width: 44px;
+      min-height: 44px;
+      justify-content: center;
       padding: 7px 10px;
       font-size: var(--app-text-xs);
     }

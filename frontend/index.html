@@ -3,6 +3,10 @@
 <head>
     <title>WeKnora-Plus</title>
     <meta charset="utf-8">
+    <!-- viewport-fit=cover is intentionally left off the platform shell entry:
+         the shell's overlays (settings modal, dialogs, drawers) do not all handle
+         safe-area insets yet, so the browser keeps content inside the safe area.
+         The embed H5 entry opts in; the shell follows in stage 2. -->
     <meta name="viewport" content="width=device-width, initial-scale=1, minimal-ui">
     <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1">
     <meta name="renderer" content="webkit">

@@ -2,6 +2,7 @@
 
 | 规格 | 状态 | 负责人 | 说明 |
 | --- | --- | --- | --- |
+| [2026-12-21-mobile-wecom-h5.md](2026-12-21-mobile-wecom-h5.md) | 阶段 1 本地已验证 | 维护者 | 移动端与企微 H5：视口/安全区/键盘/16px 输入基线；平台窄屏导航与壳入口 edge-to-edge 留阶段 2（待办 #16） |
 | [2026-12-21-new-device-login-verification.md](2026-12-21-new-device-login-verification.md) | implemented | 维护者 | 新设备首次登录二次验证（#17 阶段 3，Phase 1 邮件验证码） |
 | [2026-12-18-oss-ecs-ram-role-credentials.md](2026-12-18-oss-ecs-ram-role-credentials.md) | implemented | 维护者 | OSS 使用 ECS 实例 RAM 角色凭据，支持可选 STS AssumeRole |
 | [2026-12-18-registration-email-otp.md](2026-12-18-registration-email-otp.md) | implemented | 维护者 | 自助注册与邀请注册的邮箱一次性验证码（待办 #17 阶段 1） |

@@ -1,0 +1,32 @@
+// Mobile / embedded-webview baseline. Kept in one file so every view gets the
+// same platform fixes instead of re-declaring them per page.
+
+html {
+  // iOS inflates text in landscape unless the root opts out.
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+// iOS Safari zooms the page when a focused field's font-size is below 16px and
+// does not zoom back out on blur. 16px is the platform threshold, not a visual
+// preference, so it wins over per-view sizing. The query covers narrow windows
+// and touch devices of any width (landscape phones, tablets).
+@media (max-width: 640px), (pointer: coarse) {
+  // :where() keeps this rule's specificity low so per-field display
+  // sizing (see the wiki title exception below) can still win. Readonly
+  // fields stay included: they can still take focus and trigger the same
+  // iOS zoom; disabled fields are inert and the size increase is harmless.
+  :where(input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file'])),
+  :where(textarea),
+  :where(select),
+  :where(.t-input__inner),
+  :where(.t-textarea__inner) {
+    font-size: var(--app-text-xl) !important;
+  }
+
+  // The wiki title editor is a display-sized field, not a form control;
+  // keep its larger size above the 16px floor.
+  .wiki-edit-field--title .t-input__inner {
+    font-size: var(--app-text-4xl) !important;
+  }
+}
